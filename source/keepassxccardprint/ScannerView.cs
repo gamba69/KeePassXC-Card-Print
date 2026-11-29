@@ -28,15 +28,18 @@ public sealed class ScannerView : UserControl
     private readonly TextBlock _settingsTitle = new() { FontSize = 14, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _sourceLabel = new(), _resolutionLabel = new(), _sensitivityLabel = new(), _timeoutLabel = new();
     private readonly RadioButton _cameraSource = new(){GroupName="ScannerInput"}, _fileSource = new(){GroupName="ScannerInput"}, _clipboardSource = new(){GroupName="ScannerInput"};
-    private readonly Grid _cameraActions = new(){ColumnDefinitions=new ColumnDefinitions("*,Auto,Auto"),ColumnSpacing=6,HorizontalAlignment=HorizontalAlignment.Left,MaxWidth=660};
+    private readonly Grid _cameraActions = new(){ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6,HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly WrapPanel _fileActions = new(), _clipboardActions = new();
     private ScannerInputKind _inputKind=ScannerInputKind.Camera;
-    private readonly Button _selectRegion = new(), _clearRegion = new(), _network = new();
+    private readonly Button _clearRegion = new(), _network = new();
     private readonly TextBlock _networkStatus=new(){TextWrapping=TextWrapping.Wrap};
+    private readonly TextBlock _engineInfo=new(){TextWrapping=TextWrapping.Wrap,IsVisible=false};
     private readonly ContentControl _networkProtection=new(){IsVisible=false,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,1,5,0)};
     private readonly TextBlock _decoderNotice=new(){TextWrapping=TextWrapping.Wrap,FontSize=11,IsVisible=false};
     private readonly StackPanel _sourceOverview=new(){Spacing=3};
-    private readonly Grid _sourceLayout=new(){ColumnSpacing=12,RowSpacing=6};
+    private readonly StackPanel _sourceLayout=new(){Spacing=8};
+    private readonly TextBlock _transportText=new(){TextWrapping=TextWrapping.Wrap,FontSize=11,VerticalAlignment=VerticalAlignment.Center};
+    private readonly Grid _transportStatus=new(){ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=4,MaxWidth=210,IsVisible=false};
     private readonly StackPanel _sourceOptions=new(){Spacing=5};
     private string? _streamCodec;
     private string? _codecProfileKey;
@@ -49,11 +52,10 @@ public sealed class ScannerView : UserControl
     private readonly ComboBox _decoderChoice=new();
     private readonly CheckBox _decoderFallback=new();
     private readonly Button _decoderDiagnostics=new();
-    private readonly Button _onvifControls=new(){IsVisible=false,HorizontalAlignment=HorizontalAlignment.Left};
     private readonly ProgressBar _sourceProgress=new(){IsIndeterminate=true,Height=3,IsVisible=false};
     private readonly ContentControl _sourceIcon=new(){VerticalAlignment=VerticalAlignment.Top};
-    private sealed record CameraChoice(string Key,string Label,int LocalIndex,NetworkCameraProfile? Profile)
-    { public override string ToString()=>Label; }
+    private sealed record CameraChoice(string Key,string Name,string Protocol,int LocalIndex,NetworkCameraProfile? Profile)
+    { public override string ToString()=>Name+" · "+Protocol; }
     private List<NetworkCameraProfile> _profiles=[];
     private List<(string Id,string Label)> _decoderChoices=[];
     private CameraChoice? SelectedCamera=>_devices.SelectedItem as CameraChoice;
@@ -128,48 +130,106 @@ public sealed class ScannerView : UserControl
     private Window? Owner => TopLevel.GetTopLevel(this) as Window;
     private static string T(string ru, string uk, string en) => ScannerResultDialog.T(ru, uk, en);
 
+    internal Control PreviewContent { get; }
+    private bool _cameraOpening;
+    private IPointer? _regionPointer;
+    private Point _regionViewStart;
+    private int _regionGeneration;
+    private bool _regionMoved;
+    private readonly Cursor _regionCursor=new(StandardCursorType.Cross);
+    private IPointer? _previewPanPointer;
+    private Point _previewPanStart;
+    private Vector _previewPanOffset;
+    private bool _previewPanMoved;
+    private int _previewPanGeneration;
+    private (Point ImageFraction, Point ViewPoint, int Generation)? _previewZoomAnchor;
+
+    private void UpdateRegionCursor(KeyModifiers modifiers)
+    {
+        _surface.Cursor=_active&&(_selectingRegion||(_surface.IsPointerOver&&_bitmap is not null&&
+            (modifiers&KeyModifiers.Control)!=0))?_regionCursor:null;
+    }
+
+    private void CancelRegionGesture()
+    {
+        var pointer=_regionPointer;_regionPointer=null;_regionStart=null;_dragRegion=null;_selectingRegion=false;_regionMoved=false;
+        if(pointer is not null)pointer.Capture(null);
+        _surface.Cursor=null;
+    }
+
+    private void ZoomPreviewAt(Point viewPoint, double factor)
+    {
+        if (_bitmap is null || _surface.Bounds.Width <= 0 || _surface.Bounds.Height <= 0 ||
+            _surface.TranslatePoint(default, _scroll) is not { } origin) return;
+        double next = Math.Clamp(_zoom * factor, .25, 8);
+        if (Math.Abs(next - _zoom) < 1e-6) return;
+        var fraction = new Point(Math.Clamp((viewPoint.X-origin.X)/_surface.Bounds.Width,0,1),
+                                 Math.Clamp((viewPoint.Y-origin.Y)/_surface.Bounds.Height,0,1));
+        _previewZoomAnchor = (fraction, viewPoint, _generation);
+        _zoom = next;
+        RenderSurface();
+    }
+
+    private void ApplyPreviewZoomAnchor()
+    {
+        if (_previewZoomAnchor is not { } anchor) return;
+        _previewZoomAnchor = null;
+        if (_bitmap is null || anchor.Generation != _generation) return;
+        var local = new Point(anchor.ImageFraction.X*_surface.Bounds.Width,anchor.ImageFraction.Y*_surface.Bounds.Height);
+        if (_surface.TranslatePoint(local,_scroll) is { } actual)
+            _scroll.Offset += actual-anchor.ViewPoint;
+    }
+
     public ScannerView()
     {
         Focusable = true;
-        var root = new Grid { ColumnDefinitions = new ColumnDefinitions("*,4,380"), Margin = new Thickness(8) };
-        root.ColumnDefinitions[0].MinWidth=280; root.ColumnDefinitions[2].MinWidth=300;
-        var left = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), RowSpacing = 6 };
+        var preview = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 6, MinWidth=0, MinHeight=0, ClipToBounds=true };
+        PreviewContent=preview;
         var toolbar = new StackPanel{Spacing=5};
         var sources=new WrapPanel();
         _sourceLabel.VerticalAlignment=VerticalAlignment.Center;_sourceLabel.Margin=new Thickness(0,0,12,0);sources.Children.Add(_sourceLabel);
         foreach(var option in new[]{_cameraSource,_fileSource,_clipboardSource}){option.Margin=new Thickness(0,0,12,0);sources.Children.Add(option);}
         _cameraSource.IsChecked=true;toolbar.Children.Add(sources);
-        _devices.MaxWidth=440;_devices.HorizontalAlignment=HorizontalAlignment.Stretch;
+        _devices.MaxWidth=double.PositiveInfinity;_devices.HorizontalAlignment=HorizontalAlignment.Stretch;
+        _devices.ItemTemplate=new Avalonia.Controls.Templates.FuncDataTemplate<CameraChoice>((choice,_)=>
+        {
+            if(choice is null)return new TextBlock();
+            var row=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=10,HorizontalAlignment=HorizontalAlignment.Stretch};
+            var name=new TextBlock{Text=choice.Name,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};
+            var protocol=new TextBlock{Text=choice.Protocol,FontSize=11,Opacity=.72,VerticalAlignment=VerticalAlignment.Center};
+            ToolTip.SetTip(name,choice.Name);row.Children.Add(name);Grid.SetColumn(protocol,1);row.Children.Add(protocol);return row;
+        });
         _cameraActions.Children.Add(_devices);
         Grid.SetColumn(_network,1);_cameraActions.Children.Add(_network);
-        Grid.SetColumn(_camera,2);_cameraActions.Children.Add(_camera);
         toolbar.Children.Add(_cameraActions);
         _file.Margin=new Thickness(0,0,8,2);_fileActions.Children.Add(_file);
-        _fileActions.Children.Add(_pdfOptions);toolbar.Children.Add(_fileActions);
-        _clipboardActions.Children.Add(_paste);toolbar.Children.Add(_clipboardActions);
-        left.Children.Add(toolbar);
+        _fileActions.Children.Add(_pdfOptions);
+        _clipboardActions.Children.Add(_paste);
         var host = new Grid(); _scroll.Content = _surface; host.Children.Add(_scroll); host.Children.Add(_placeholder);
         var border = new Border { BorderThickness = new Thickness(1), BorderBrush = Brushes.Gray, CornerRadius = new CornerRadius(4), ClipToBounds = true, Child = host };
-        Grid.SetRow(border, 1); left.Children.Add(border);
+        Grid.SetRow(border, 1); preview.Children.Add(border);
         var viewTools = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var c in new[] { _freeze,_rotate,_zoomOut,_fit,_zoomIn,_selectRegion,_clearRegion,_rescan,_clear }) { c.Classes.Add("preview-tool");c.Margin=new Thickness(0,0,5,3); viewTools.Children.Add(c); }
-        Grid.SetRow(viewTools,2);left.Children.Add(viewTools);
-        _status.FontSize=12;Grid.SetRow(_status,3);left.Children.Add(_status);root.Children.Add(left);
-        var splitter=new GridSplitter { HorizontalAlignment=HorizontalAlignment.Stretch, VerticalAlignment=VerticalAlignment.Stretch, Background=Brushes.Transparent };
-        Grid.SetColumn(splitter,1);root.Children.Add(splitter);
-        var right=new StackPanel { Spacing=8,Margin=new Thickness(7,0,5,0) };
+        _camera.Margin=new Thickness(0,0,8,3);viewTools.Children.Add(_camera);
+        viewTools.Children.Add(_fileActions);viewTools.Children.Add(_clipboardActions);
+        foreach (var c in new[] { _freeze,_rotate,_zoomOut,_fit,_zoomIn,_clearRegion,_rescan,_clear }) { c.Classes.Add("preview-tool");c.Margin=new Thickness(0,0,5,3); viewTools.Children.Add(c); }
+        preview.Children.Add(viewTools);
+        _status.FontSize=12;
+        var previewStatusRow=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
+        previewStatusRow.Children.Add(_status);Grid.SetColumn(_previewMetrics,1);previewStatusRow.Children.Add(_previewMetrics);
+        Grid.SetRow(previewStatusRow,2);preview.Children.Add(previewStatusRow);
+        var right=new StackPanel { Spacing=8,Margin=new Thickness(8) };
         var settings = new StackPanel { Spacing = 5 };
-        var source=new StackPanel{Spacing=5};source.Children.Add(_sourceLayout);_sourceOverview.Children.Add(_sourceTitle);
-        var statusRow=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=6};
-        statusRow.Children.Add(_sourceIcon);Grid.SetColumn(_sourceInfo,1);statusRow.Children.Add(_sourceInfo);_sourceOverview.Children.Add(statusRow);_sourceOverview.Children.Add(_sourceProgress);
+        var source=new StackPanel{Spacing=8};source.Children.Add(toolbar);source.Children.Add(_sourceLayout);_sourceOverview.Children.Add(_sourceTitle);
+        var statusRow=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*,Auto"),ColumnSpacing=6};
+        statusRow.Children.Add(_sourceIcon);Grid.SetColumn(_sourceInfo,1);statusRow.Children.Add(_sourceInfo);
+        _transportStatus.Children.Add(_networkProtection);Grid.SetColumn(_transportText,1);_transportStatus.Children.Add(_transportText);
+        Grid.SetColumn(_transportStatus,2);statusRow.Children.Add(_transportStatus);
+        _sourceOverview.Children.Add(statusRow);_sourceOverview.Children.Add(_sourceProgress);
         _modes.MaxWidth=double.PositiveInfinity; _modes.HorizontalAlignment=HorizontalAlignment.Stretch;
         var cameraSettings=new StackPanel{Spacing=4};cameraSettings.Children.Add(Labeled(_resolutionLabel,_modes));
         _sourceOptions.Children.Add(cameraSettings);_cameraSettings=cameraSettings;
-        var formatRow=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*")};
-        var protectionMarker=ActionIconVectors.Create(Icon.Warning,14);
-        protectionMarker.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));
-        _networkProtection.Content=protectionMarker;formatRow.Children.Add(_networkProtection);
-        Grid.SetColumn(_networkStatus,1);formatRow.Children.Add(_networkStatus);_sourceOverview.Children.Add(formatRow);
+        _sourceOverview.Children.Add(_engineInfo);
+        _sourceOverview.Children.Add(_networkStatus);
         var decoderControls=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6,VerticalAlignment=VerticalAlignment.Center};
         _decoderChoice.HorizontalAlignment=HorizontalAlignment.Stretch;_decoderChoice.VerticalAlignment=VerticalAlignment.Center;_decoderChoice.Height=29;_decoderChoice.MinHeight=29;decoderControls.Children.Add(_decoderChoice);
         _decoderDiagnostics.Classes.Add("preview-tool");_decoderDiagnostics.VerticalAlignment=VerticalAlignment.Center;
@@ -177,12 +237,9 @@ public sealed class ScannerView : UserControl
         _decoderSettings.Children.Add(Labeled(_decoderLabel,decoderControls));_decoderSettings.Children.Add(_decoderNotice);
         _decoderSettings.Children.Add(_decoderFallback);_networkSettings.Children.Add(_decoderSettings);
         _sourceOverview.Children.Add(_networkTechnical);_sourceOptions.Children.Add(_networkSettings);
-        _networkSettings.Children.Add(_onvifControls);
         _probeControls.Classes.Add("preview-tool");
         _hardware.Children.Add(_hardwareRows);_hardware.Children.Add(_controlStatus);_sourceOptions.Children.Add(_hardware);
         _sourceLayout.Children.Add(_sourceOverview);_sourceLayout.Children.Add(_sourceOptions);
-        void LayoutSource(double width){bool wide=width>=620;_sourceLayout.ColumnDefinitions=new ColumnDefinitions(wide?"*,*":"*");_sourceLayout.RowDefinitions=new RowDefinitions(wide?"Auto":"Auto,Auto");Grid.SetColumn(_sourceOptions,wide?1:0);Grid.SetRow(_sourceOptions,wide?0:1);}
-        LayoutSource(0);bool sourceWide=false;_sourceLayout.SizeChanged+=(_,e)=>{bool wide=e.NewSize.Width>=620;if(wide!=sourceWide){sourceWide=wide;LayoutSource(e.NewSize.Width);}};
         foreach (var c in new Control[] { _prev, _pageText, _next }) { c.Margin = new Thickness(0,0,5,3); _pdfOptions.Children.Add(c); }
         var sourceCard=new Border{Padding=new Thickness(9),Child=source};sourceCard.Classes.Add("settings-card");right.Children.Add(sourceCard);
         settings.Children.Add(_settingsTitle);
@@ -197,34 +254,100 @@ public sealed class ScannerView : UserControl
         var settingsCard=new Border{Padding=new Thickness(9),Child=settings};settingsCard.Classes.Add("settings-card");right.Children.Add(settingsCard);
         _dashboard=new ScannerDashboard(_diagnosticsText);_diagnosticCard=new Border{Padding=new Thickness(9),Child=_dashboard};_diagnosticCard.Classes.Add("settings-card");right.Children.Add(_diagnosticCard);
         var sidebar=new ScrollViewer{Content=right,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        Grid.SetColumn(sidebar,2);root.Children.Add(sidebar);Content=root;
+        Content=sidebar;
         _scroll.SizeChanged += (_, _) => RenderSurface();
-        _surface.PointerPressed += async (_, e) =>
+        _scroll.LayoutUpdated += (_, _) => ApplyPreviewZoomAnchor();
+        // The preview is hosted outside the scanner's left panel. Observe modifiers at
+        // its actual top level, and remove handlers when the preview is detached.
+        TopLevel? modifierRoot=null;
+        EventHandler<KeyEventArgs> modifiersChanged=(_,e)=>UpdateRegionCursor(e.KeyModifiers);
+        preview.AttachedToVisualTree+=(_,_)=>
         {
-            if (!e.GetCurrentPoint(_surface).Properties.IsLeftButtonPressed || _modal || _busy) return;
+            modifierRoot=TopLevel.GetTopLevel(preview);
+            modifierRoot?.AddHandler(InputElement.KeyDownEvent,modifiersChanged,Avalonia.Interactivity.RoutingStrategies.Tunnel,handledEventsToo:true);
+            modifierRoot?.AddHandler(InputElement.KeyUpEvent,modifiersChanged,Avalonia.Interactivity.RoutingStrategies.Tunnel,handledEventsToo:true);
+        };
+        preview.DetachedFromVisualTree+=(_,_)=>
+        {
+            modifierRoot?.RemoveHandler(InputElement.KeyDownEvent,modifiersChanged);
+            modifierRoot?.RemoveHandler(InputElement.KeyUpEvent,modifiersChanged);
+            modifierRoot=null;CancelRegionGesture();
+        };
+        _surface.PointerEntered+=(_,e)=>UpdateRegionCursor(e.KeyModifiers);
+        _surface.PointerExited+=(_,e)=>UpdateRegionCursor(e.KeyModifiers);
+        _scroll.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            if (!_active || _modal || _busy || _bitmap is null || _regionStart is not null || _previewPanPointer is not null || e.Delta.Y == 0) return;
+            ZoomPreviewAt(e.GetPosition(_scroll), Math.Pow(1.25, e.Delta.Y));
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        _surface.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(_surface).Properties.IsLeftButtonPressed || _modal || _busy || !_active ||
+                _regionPointer is not null || _previewPanPointer is not null) return;
             var pt = e.GetPosition(_surface);
-            if(_selectingRegion && _bitmap is not null)
+            if((e.KeyModifiers&KeyModifiers.Control)!=0)
             {
-                _regionStart=ClampPoint(pt);_dragRegion=null;e.Pointer.Capture(_surface);e.Handled=true;return;
+                if(_bitmap is null)return;
+                _previewZoomAnchor=null;_selectingRegion=true;_regionPointer=e.Pointer;
+                _regionStart=ClampPoint(pt);_regionViewStart=e.GetPosition(_scroll);_regionGeneration=_generation;_regionMoved=false;
+                _dragRegion=null;UpdateRegionCursor(e.KeyModifiers);e.Pointer.Capture(_surface);e.Handled=true;return;
             }
-            var hit = _regions.Where(r => r.Rect.Contains(pt) && r.Hit.Payload.Allowed(_all.IsChecked == true)).OrderBy(r => r.Rect.Width*r.Rect.Height).FirstOrDefault();
-            if (hit.Hit is not null) { e.Handled = true; await Present(hit.Hit, false); }
+            if (_bitmap is null && !_textSource) return;
+            _previewZoomAnchor = null;
+            _previewPanPointer=e.Pointer; _previewPanStart=e.GetPosition(_scroll);
+            _previewPanOffset=_scroll.Offset; _previewPanMoved=false; _previewPanGeneration=_generation;
+            e.Pointer.Capture(_surface);e.Handled=true;
         };
         _surface.PointerMoved += (_, e) =>
         {
-            if(_regionStart is not { } start||!_selectingRegion)return;
-            _dragRegion=RegionFromDisplay(start,ClampPoint(e.GetPosition(_surface)));RenderSurface();e.Handled=true;
+            UpdateRegionCursor(e.KeyModifiers);
+            if (_previewPanPointer == e.Pointer)
+            {
+                var delta=e.GetPosition(_scroll)-_previewPanStart;
+                if(Math.Abs(delta.X)>4 || Math.Abs(delta.Y)>4) _previewPanMoved=true;
+                if(_previewPanMoved && _previewPanGeneration==_generation && _bitmap is not null)
+                    _scroll.Offset=_previewPanOffset-delta;
+                e.Handled=true;return;
+            }
+            if(_regionPointer!=e.Pointer||_regionStart is not { } start||_regionGeneration!=_generation||_bitmap is null)return;
+            var regionDelta=e.GetPosition(_scroll)-_regionViewStart;
+            if(Math.Abs(regionDelta.X)>4||Math.Abs(regionDelta.Y)>4)_regionMoved=true;
+            _dragRegion=_regionMoved?RegionFromDisplay(start,ClampPoint(e.GetPosition(_surface))):null;
+            RenderSurface();e.Handled=true;
         };
         _surface.PointerReleased += async (_, e) =>
         {
-            if(_regionStart is not { } start||!_selectingRegion)return;
+            if(_previewPanPointer == e.Pointer)
+            {
+                var delta=e.GetPosition(_scroll)-_previewPanStart;
+                bool click=!_previewPanMoved && Math.Abs(delta.X)<=4 && Math.Abs(delta.Y)<=4 && _previewPanGeneration==_generation;
+                _previewPanPointer=null;e.Pointer.Capture(null);e.Handled=true;
+                if(click && !_busy && !_modal)
+                {
+                    var pt=e.GetPosition(_surface);
+                    var hit=_regions.Where(r=>r.Rect.Contains(pt)&&r.Hit.Payload.Allowed(_all.IsChecked==true)).OrderBy(r=>r.Rect.Width*r.Rect.Height).FirstOrDefault();
+                    if(hit.Hit is not null)await Present(hit.Hit,false);
+                }
+                return;
+            }
+            if(_regionPointer!=e.Pointer||_regionStart is not { } start)return;
+            var deltaRegion=e.GetPosition(_scroll)-_regionViewStart;
+            bool clickRegion=!_regionMoved&&Math.Abs(deltaRegion.X)<=4&&Math.Abs(deltaRegion.Y)<=4;
+            bool validRegion=_regionGeneration==_generation&&_bitmap is not null;
             var end=ClampPoint(e.GetPosition(_surface));var region=RegionFromDisplay(start,end);
-            _regionStart=null;_dragRegion=null;_selectingRegion=false;e.Pointer.Capture(null);e.Handled=true;
-            if(Math.Abs(end.X-start.X)*_surface.Width>=12&&Math.Abs(end.Y-start.Y)*_surface.Height>=12)await ChangeRegion(region);
-            else { Localize();RenderSurface(); }
+            bool largeEnough=Math.Abs(end.X-start.X)*_surface.Width>=12&&Math.Abs(end.Y-start.Y)*_surface.Height>=12;
+            CancelRegionGesture();e.Handled=true;
+            if(validRegion&&clickRegion)await ChangeRegion(null);
+            else if(validRegion&&largeEnough)await ChangeRegion(region);
+            else RenderSurface();
+            UpdateRegionCursor(e.KeyModifiers);
         };
-        _surface.PointerCaptureLost += (_,_)=>{if(_regionStart is not null){_regionStart=null;_dragRegion=null;_selectingRegion=false;Localize();RenderSurface();}};
-        _selectRegion.Click+=(_,_)=>{_selectingRegion=!_selectingRegion;_regionStart=null;_dragRegion=null;Localize();RenderSurface();};
+        _surface.PointerCaptureLost += (_,_)=>
+        {
+            _previewPanPointer=null;
+            if(_regionPointer is not null){_regionPointer=null;_regionStart=null;_dragRegion=null;_selectingRegion=false;_regionMoved=false;_surface.Cursor=null;RenderSurface();}
+        };
         _clearRegion.Click+=async (_,_)=>await ChangeRegion(null);
         DragDrop.SetAllowDrop(border, true);
         border.AddHandler(DragDrop.DragOverEvent, (_, e) => { e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; });
@@ -236,10 +359,15 @@ public sealed class ScannerView : UserControl
         _cameraSource.Click += async (_,_)=>await SelectInput(ScannerInputKind.Camera);
         _fileSource.Click += async (_,_)=>await SelectInput(ScannerInputKind.File);
         _clipboardSource.Click += async (_,_)=>await SelectInput(ScannerInputKind.Clipboard);
-        _camera.Click += async (_, _) => await Run(ToggleSelectedCamera);
+        _camera.Click += async (_, _) => await Run(async()=>
+        {
+            _cameraOpening=ScannerWorkspace.CameraCommand(Workspace) is ScannerCameraCommand.Start or ScannerCameraCommand.Retry;
+            UpdateSourceSummary();
+            try{await ToggleSelectedCamera();}
+            finally{_cameraOpening=false;UpdateSourceSummary();}
+        });
         _network.Click += async (_, _) => await Run(ManageCameras,true);
         _decoderDiagnostics.Click+=async (_,_)=>await Run(async()=>{if(Owner is { } owner)await VideoDecoderDialog.Show(owner);PopulateDecoder();},true);
-        _onvifControls.Click+=async (_,_)=>await Run(async()=>{if(Owner is { } owner&&SelectedProfile is { HasOnvif:true } profile)await OnvifDialog.Control(owner,profile);},true);
         _decoderChoice.SelectionChanged+=async (_,_)=>await DecoderSelectionChanged(true);
         _decoderFallback.IsCheckedChanged+=async (_,_)=>await DecoderSelectionChanged(false);
         _file.Click += async (_, _) => await Run(PickFile,true);
@@ -252,9 +380,9 @@ public sealed class ScannerView : UserControl
         _prev.Click += async (_, _) => await Run(() => LoadPage(_page - 1));
         _next.Click += async (_, _) => await Run(() => LoadPage(_page + 1));
         _rotate.Click += (_, _) => { _rotation = (_rotation + 1) % 4; RenderSurface(); };
-        _zoomIn.Click += (_, _) => { _zoom = Math.Min(8, _zoom * 1.25); RenderSurface(); };
-        _zoomOut.Click += (_, _) => { _zoom = Math.Max(.25, _zoom / 1.25); RenderSurface(); };
-        _fit.Click += (_, _) => { _zoom = 1; RenderSurface(); };
+        _zoomIn.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),1.25);
+        _zoomOut.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),.8);
+        _fit.Click += (_, _) => { _previewZoomAnchor=null; _zoom = 1; RenderSurface(); _scroll.Offset=default; };
         _devices.SelectionChanged += async (_, _) =>
         {
             if(_configuring||!_active||_busy||_modal)return;
@@ -317,11 +445,11 @@ public sealed class ScannerView : UserControl
     }
     private async Task ChangeRegion(ScannerSearchRegion? region)
     {
-        if(_busy||_modal||!_active||_bitmap is null)return;
-        _selectingRegion=false;_regionStart=null;_dragRegion=null;
+        if(_busy||_modal||!_active||(region is not null&&_bitmap is null))return;
+        CancelRegionGesture();
         Interlocked.Increment(ref _freezeEpoch);_searchRegion=region;ResetSamples();DropHits();_diagnostics=null;_shownAnalyzed=false;
         _quality=_analyzedQuality=null;_selectedBurstCount=0;_dashboard.Clear();_lastSeen.Clear();_suppressed.Clear();Localize();RenderSurface();UpdateControls();
-        if(!_cameraLive||_frozen)await Run(Rescan);
+        if(_bitmap is not null&&(!_cameraLive||_frozen))await Run(Rescan);
     }
     private static void Caption(Button b, Icon icon, string text)
     {
@@ -338,19 +466,16 @@ public sealed class ScannerView : UserControl
     internal void Localize()
     {
         _settingsTitle.Text=T("Распознавание","Розпізнавання","Recognition");
-        _decoderLabel.Text=T("Видеодекодер","Відеодекодер","Video decoder");
+        _decoderLabel.Text=T("Декодер","Декодер","Decoder");
         _decoderFallback.Content=T("Резервирование при отказе","Резервування при відмові","Fallback on failure");
-        ToolIcon(_decoderDiagnostics,Icon.Settings,T("Диагностика видеодекодеров…","Діагностика відеодекодерів…","Video decoder diagnostics…"));
-        Caption(_onvifControls,Icon.Settings,T("Управление ONVIF…","Керування ONVIF…","ONVIF controls…"));
+        ToolIcon(_decoderDiagnostics,Icon.Pulse,T("Диагностика декодеров…","Діагностика декодерів…","Decoder diagnostics…"));
         _sourceLabel.Text=T("Источник","Джерело","Source");
         _cameraSource.Content=T("Камера","Камера","Camera");_fileSource.Content=T("Файл","Файл","File");_clipboardSource.Content=T("Буфер обмена","Буфер обміну","Clipboard");
         _resolutionLabel.Text=T("Разрешение","Роздільність","Resolution");_sensitivityLabel.Text=T("Режим поиска","Режим пошуку","Search mode");_timeoutLabel.Text=T("Очистка буфера","Очищення буфера","Clipboard clear");
-        string regionTitle=_selectingRegion?T("Отменить выделение","Скасувати виділення","Cancel selection"):T("Область поиска","Ділянка пошуку","Search region");
-        ToolIcon(_selectRegion,_selectingRegion?Icon.Dismiss:Icon.QrCode,regionTitle,_selectingRegion?regionTitle:regionTitle+" — "+T("выделите QR вместе с белыми полями мышью","виділіть QR разом із білими полями мишею","drag around the QR including its quiet zone"));
-        ToolIcon(_clearRegion,Icon.DismissCircle,T("Весь кадр — снять ограничение области поиска","Увесь кадр — зняти обмеження ділянки пошуку","Full frame — clear search region"));
+        ToolIcon(_clearRegion,Icon.DismissCircle,T("Весь кадр — снять ограничение области поиска","Увесь кадр — зняти обмеження ділянки пошуку","Full frame — clear search region"),T("Ctrl + перетаскивание — область поиска; Ctrl + щелчок — весь кадр","Ctrl + перетягування — ділянка пошуку; Ctrl + клацання — увесь кадр","Ctrl + drag — search region; Ctrl + click — full frame"));
         _dashboard.Localize();
         string manage=T("Управление камерами…","Керування камерами…","Manage cameras…");
-        _network.Content=ActionIconVectors.Create(Icon.Settings);
+        _network.Content=ActionIconVectors.Create(Icon.CameraEdit);
         ToolTip.SetTip(_network,manage);Avalonia.Automation.AutomationProperties.SetName(_network,manage);
         ShowNetworkState();
         Caption(_file, Icon.FolderOpen, T("Открыть файл…", "Відкрити файл…", "Open file…"));
@@ -425,12 +550,12 @@ public sealed class ScannerView : UserControl
     {
         var actions=ScannerWorkspace.InputActions(_inputKind);
         _cameraSource.IsChecked=actions.Camera;_fileSource.IsChecked=actions.File;_clipboardSource.IsChecked=actions.Clipboard;
-        _cameraActions.IsVisible=actions.Camera;_fileActions.IsVisible=actions.File;_clipboardActions.IsVisible=actions.Clipboard;
+        _cameraActions.IsVisible=_camera.IsVisible=actions.Camera;_fileActions.IsVisible=actions.File;_clipboardActions.IsVisible=actions.Clipboard;
         _placeholder.Text=_inputKind switch
         {
             ScannerInputKind.File=>T("Откройте изображение или PDF либо перетащите файл сюда.","Відкрийте зображення або PDF чи перетягніть файл сюди.","Open an image or PDF, or drop a file here."),
             ScannerInputKind.Clipboard=>T("Нажмите «Вставить» или Ctrl+V для чтения изображения или текста.","Натисніть «Вставити» або Ctrl+V, щоб прочитати зображення чи текст.","Press Paste or Ctrl+V to read an image or text."),
-            _=>SelectedCamera is null?T("Добавьте сетевую камеру через шестерёнку или подключите локальную.","Додайте мережеву камеру через шестерню або підключіть локальну.","Use the settings button to add a network camera or connect a local camera."):
+            _=>SelectedCamera is null?T("Добавьте сетевую камеру через управление камерами или подключите локальную.","Додайте мережеву камеру через керування камерами або підключіть локальну.","Use Manage cameras to add a network camera or connect a local camera."):
                 _cameraLive?T("Ожидание изображения…","Очікування зображення…","Waiting for image…"):T("Выберите камеру и нажмите «Запустить».","Оберіть камеру й натисніть «Запустити».","Choose a camera and press Start.")
         };
     }
@@ -455,8 +580,8 @@ public sealed class ScannerView : UserControl
     private void PopulateCameras(string? key)
     {
         bool was=_configuring;_configuring=true;
-        var choices=_descriptors.Select((d,i)=>new CameraChoice(d.Name,d.Name+" · "+T("локальная","локальна","local"),i,null))
-            .Concat(_profiles.Select(p=>new CameraChoice("network:"+p.Id,p.Name+" · "+T("сетевая","мережева","network"),-1,p))).ToList();
+        var choices=_descriptors.Select((d,i)=>new CameraChoice(d.Name,d.Name,T("локальная","локальна","local"),i,null))
+            .Concat(_profiles.Select(p=>new CameraChoice("network:"+p.Id,p.DisplayName(_profiles),p.ProtocolLabel,-1,p))).ToList();
         _devices.ItemsSource=choices;int index=choices.FindIndex(c=>c.Key==key);_devices.SelectedIndex=index>=0?index:choices.Count>0?0:-1;
         _configuring=was;PopulateModes();PopulateDecoder();UpdateControls();
     }
@@ -472,47 +597,64 @@ public sealed class ScannerView : UserControl
         if(choice.Profile is null&&_settings.ScannerCameraName!=choice.Key){_settings.ScannerCameraName=choice.Key;_preferencesChanged?.Invoke();}
     }
     private VideoCharacteristics[] Characteristics()=>LocalIndex>=0&&LocalIndex<_descriptors.Length?_descriptors[LocalIndex].Characteristics:[];
-    private bool UsesSharpRtsp=>SelectedProfile is { Engine:"sharp" } p&&Uri.TryCreate(p.Address,UriKind.Absolute,out var u)&&(u.Scheme is "rtsp" or "rtsps");
-    private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine;
+    private bool UsesSharpRtsp=>SelectedProfile is { Engine:"sharp" } p&&Uri.TryCreate(p.Address,UriKind.Absolute,out var u)&&(p.WebRtc||u.Scheme is "rtsp" or "rtsps");
+    private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine+"\n"+p.WebRtc+"\n"+p.WebRtcCodec+"\n"+p.WebRtcSignalingMode;
     private string? CurrentStreamCodec=>SelectedProfile is { } p&&_codecProfileKey==CodecKey(p)?_streamCodec:null;
-    private void PopulateDecoder()
+    private int _decoderRefreshVersion;
+    private bool _decoderRefreshPending;
+    private void PopulateDecoder() => _ = PopulateDecoderAsync();
+    private async Task PopulateDecoderAsync()
     {
-        bool fallback=SelectedProfile?.DecoderFallback==true;
+        int request=++_decoderRefreshVersion;
+        if(!UsesSharpRtsp||SelectedProfile is not { } profile)
+        {
+            _decoderRefreshPending=false;_loadingDecoder=true;
+            try{_decoderChoices=[];_decoderChoice.ItemsSource=null;}
+            finally{_loadingDecoder=false;}
+            return;
+        }
+        string key=CodecKey(profile);var codec=CurrentStreamCodec;
+        _decoderRefreshPending=true;
+        _decoderChoice.IsEnabled=_decoderFallback.IsEnabled=false;_decoderNotice.IsVisible=false;
+        // Inventory may wait for a concurrent native decoder probe. Never wait on the UI thread.
+        VideoDecoderCandidate[] available=[];
+        try{available=await Task.Run(()=>VideoDecoderManager.Available(codec));}catch{}
+        if(request!=_decoderRefreshVersion)return;
+        _decoderRefreshPending=false;
+        if(!_active||SelectedProfile is not { } selected||CodecKey(selected)!=key||CurrentStreamCodec!=codec)return;
+        bool fallback=selected.DecoderFallback;
         _loadingDecoder=true;
         try
         {
             _decoderChoices=[];
-            if(!UsesSharpRtsp||SelectedProfile is not { } profile){_decoderChoice.ItemsSource=null;return;}
-            var codec=CurrentStreamCodec;
-            VideoDecoderCandidate[] available=[];
-            try{available=VideoDecoderManager.Available(codec);}catch{}
             if(codec!="JPEG")_decoderChoices.Add(("auto",T("Автоматически","Автоматично","Automatic")));
             if(available.Any(c=>c.Hardware))_decoderChoices.Add(("hardware",T("Только аппаратные","Лише апаратні","Hardware only")));
             if(available.Any(c=>!c.Hardware))_decoderChoices.Add(("software",T("Только программные","Лише програмні","Software only")));
             _decoderChoices.AddRange(available.Select(c=>(c.Id,c.Label)));
-            var wanted=profile.Decoder;
+            var wanted=selected.Decoder;
             _decoderChoice.ItemsSource=_decoderChoices.Select(c=>c.Label).ToArray();
             _decoderChoice.SelectedIndex=_decoderChoices.FindIndex(c=>c.Id==wanted);
             _decoderFallback.IsChecked=fallback&&_decoderChoice.SelectedIndex>=0&&ManualDecoder;
             UpdateDecoderNotice();
         }
         finally{_loadingDecoder=false;}
+        UpdateControls();
     }
     private string DecoderId=>_decoderChoice.SelectedIndex>=0&&_decoderChoice.SelectedIndex<_decoderChoices.Count?_decoderChoices[_decoderChoice.SelectedIndex].Id:"auto";
     private void UpdateDecoderNotice()
     {
         string? codec=CurrentStreamCodec;
-        _decoderNotice.Text=codec=="JPEG"?T("JPEG: видеодекодер не нужен.","JPEG: відеодекодер не потрібний.","JPEG: no video decoder needed."):
+        _decoderNotice.Text=codec=="JPEG"?T("JPEG: декодер не нужен.","JPEG: декодер не потрібний.","JPEG: no decoder needed."):
             _decoderChoice.SelectedIndex<0?T("Сохранённый декодер недоступен. Выберите другой.","Збережений декодер недоступний. Оберіть інший.","Saved decoder unavailable. Choose another."):
-            codec is null?T("Формат уточняется при подключении; список будет отфильтрован.","Формат уточнюється під час підключення; список буде відфільтровано.","Format is detected on connection; choices will be filtered."):"";
-        _decoderNotice.IsVisible=_decoderNotice.Text.Length>0;
+            "";
+        _decoderNotice.IsVisible=!_decoderRefreshPending&&_decoderNotice.Text.Length>0;
     }
     private bool ManualDecoder=>DecoderId is not ("auto" or "hardware" or "software");
     // Only user changes are committed. Probe refreshes, stream-codec discovery and
     // camera-list updates may change SelectedIndex without changing preferences.
     private async Task DecoderSelectionChanged(bool choiceChanged)
     {
-        if(_loadingDecoder||_configuring||!_active||_busy||_modal||!_profileStoreOk||!UsesSharpRtsp||CurrentStreamCodec=="JPEG"||_decoderChoice.SelectedIndex<0||SelectedProfile is not { } old)return;
+        if(_decoderRefreshPending||_loadingDecoder||_configuring||!_active||_busy||_modal||!_profileStoreOk||!UsesSharpRtsp||CurrentStreamCodec=="JPEG"||_decoderChoice.SelectedIndex<0||SelectedProfile is not { } old)return;
         if(choiceChanged&&old.Decoder!=DecoderId)
         {
             _loadingDecoder=true;
@@ -567,17 +709,16 @@ public sealed class ScannerView : UserControl
         _cameraSettings.IsVisible=actions.Camera&&LocalIndex>=0&&!NetworkLive;
         _modes.IsEnabled=ready&&actions.Camera&&!_cameraLive;
         _networkSettings.IsVisible=actions.Camera&&SelectedProfile is not null;
-        _decoderSettings.IsVisible=UsesSharpRtsp;_decoderChoice.IsEnabled=ready&&_profileStoreOk&&_decoderChoices.Count>0;UpdateDecoderNotice();
-        _decoderFallback.IsVisible=CurrentStreamCodec!="JPEG"&&_decoderChoice.SelectedIndex>=0&&ManualDecoder;_decoderFallback.IsEnabled=ready&&_profileStoreOk&&_decoderFallback.IsVisible;
+        _decoderSettings.IsVisible=UsesSharpRtsp;_decoderChoice.IsEnabled=ready&&!_decoderRefreshPending&&_profileStoreOk&&_decoderChoices.Count>0;UpdateDecoderNotice();
+        _decoderFallback.IsVisible=CurrentStreamCodec!="JPEG"&&_decoderChoice.SelectedIndex>=0&&ManualDecoder;_decoderFallback.IsEnabled=ready&&!_decoderRefreshPending&&_profileStoreOk&&_decoderFallback.IsVisible;
         _decoderDiagnostics.IsEnabled=ready;
-        _onvifControls.IsVisible=actions.Camera&&SelectedProfile is { HasOnvif:true };_onvifControls.IsEnabled=ready&&_onvifControls.IsVisible;
         _networkTechnical.IsVisible=actions.Camera&&NetworkLive&&_networkTechnical.Text?.Length>0;
-        _selectRegion.IsEnabled=ready&&hasImage;_clearRegion.IsEnabled=ready&&hasImage&&_searchRegion is not null;
+        _clearRegion.IsEnabled=ready&&_searchRegion is not null;
         _freeze.IsVisible=_cameraLive&&!NetworkFailed;_freeze.IsEnabled=ready&&_cameraLive&&(_frozen||_quality is not null);
         _hardware.IsVisible=actions.Camera&&_cameraLive&&!NetworkLive;_hardware.IsEnabled=ready&&!_frozen;
         foreach(var c in new[]{_rotate,_zoomOut,_fit,_zoomIn}){c.IsVisible=hasImage;c.IsEnabled=ready;}
         _rescan.IsVisible=hasImage&&(!_cameraLive||_frozen);_rescan.IsEnabled=ready&&hasImage&&(!_cameraLive||_frozen);
-        _selectRegion.IsVisible=_clearRegion.IsVisible=hasImage;
+        _clearRegion.IsVisible=hasImage||_searchRegion is not null;
         _pdfOptions.IsVisible=actions.File&&_pdf is not null;
         _prev.IsEnabled=ready&&_page>0;_next.IsEnabled=ready&&_pdf is not null&&_page+1<_pdf.Count;
         _pageText.Text=_pdf is null?"":$"{_page+1} / {_pdf.Count}";
@@ -587,16 +728,22 @@ public sealed class ScannerView : UserControl
     }
     private void UpdateSourceSummary()
     {
+        UpdatePreviewStatus();
+        _sourceTitle.IsVisible=_inputKind!=ScannerInputKind.Camera;
         _sourceTitle.Text=_inputKind switch
         {
             ScannerInputKind.File=>_pdf is not null?T("PDF-документ","PDF-документ","PDF document"):T("Файл","Файл","File"),
             ScannerInputKind.Clipboard=>T("Буфер обмена","Буфер обміну","Clipboard"),
-            _=>SelectedCamera?.Label??T("Камера не выбрана","Камеру не обрано","No camera selected")
+            _=>""
         };
+        UpdateTransportSummary();
+        UpdateEngineSummary();
         bool warning=_sourceError.Length>0||NetworkFailed;
         var iconState=(warning?Icon.Warning:_cameraLive?Icon.Camera:_inputKind==ScannerInputKind.Clipboard?Icon.ClipboardPaste:_inputKind==ScannerInputKind.File?Icon.DocumentOnePage:Icon.Camera,warning?"#C58A24":"");
         if(_sourceIconState is not { } previousIcon||previousIcon!=iconState){var glyph=ActionIconVectors.Create(iconState.Item1);if(iconState.Item2.Length>0)glyph.Foreground=new SolidColorBrush(Color.Parse(iconState.Item2));_sourceIcon.Content=glyph;_sourceIconState=iconState;}
-        _sourceProgress.IsVisible=_busy||NetworkLive&&!_networkEnded&&(_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying);
+        _sourceProgress.IsVisible=_active&&_inputKind==ScannerInputKind.Camera&&_sourceError.Length==0&&
+            ((_cameraOpening&&!NetworkLive&&(!_cameraLive||_bitmap is null))||
+             (NetworkLive&&!_networkEnded&&(_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying)));
         _sourceInfo.Text=_sourceError.Length>0?_sourceError:_busy&&!_keepPreview?T("Выполняется операция…","Виконується операція…","Working…"):StaticSource?(_staticSource+(_bitmap is null?"":$" · {_bitmap.PixelSize.Width} × {_bitmap.PixelSize.Height}")):
             NetworkLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):NetworkCameraDialog.StateText(_networkState))+(_networkWidth>0?$" · {_networkWidth}×{_networkHeight}":"")+(_networkFps is { } fps?$" · {fps:F1} FPS":""):_cameraLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):_bitmap is null?T("Ожидание кадра…","Очікування кадру…","Waiting for frame…"):T("Камера работает","Камера працює","Camera running")+$" · {_bitmap.PixelSize.Width} × {_bitmap.PixelSize.Height}"):
             _inputKind==ScannerInputKind.File?T("Файл не открыт","Файл не відкрито","No file open"):
@@ -617,17 +764,94 @@ public sealed class ScannerView : UserControl
         ScanPass.Enlarged => T("Увеличение", "Збільшення", "Upscale"),
         _ => T("Уменьшение", "Зменшення", "Downscale")
     };
+    // The preview footer is a user-facing state, not a trace of recognition passes.
+    private const long PreviewStatusHoldMs=3000;
+    private readonly TextBlock _previewMetrics=new(){FontSize=11,VerticalAlignment=VerticalAlignment.Center,Opacity=0.75,IsVisible=false};
+    private int _previewStatusGeneration=-1,_previewStatusEpoch=-1,_previewResultCount;
+    private long _previewResultUntil,_previewLocatedUntil,_previewErrorUntil;
+    private string _previewError="";
+    private bool _previewScanInProgress;
+
+    private void ResetPreviewStatusScope()
+    {
+        if(_previewStatusGeneration==_generation&&_previewStatusEpoch==_freezeEpoch)return;
+        _previewStatusGeneration=_generation;_previewStatusEpoch=_freezeEpoch;
+        _previewResultCount=0;_previewResultUntil=_previewLocatedUntil=_previewErrorUntil=0;_previewError="";_previewScanInProgress=false;
+    }
+    private void SetPreviewStatus(string text)
+    {
+        if(_status.Text!=text)_status.Text=text;
+    }
+    private void ReportPreviewError(string text)
+    {
+        ResetPreviewStatusScope();_previewError=text;_previewErrorUntil=Environment.TickCount64+PreviewStatusHoldMs;
+        _previewScanInProgress=false;UpdatePreviewStatus();
+    }
+    private void UpdatePreviewStatus()
+    {
+        ResetPreviewStatusScope();
+        long now=Environment.TickCount64;
+        if(!_busy)_previewScanInProgress=false;
+        string search=_searchRegion is not null?T("Поиск в выделенной области…","Пошук у виділеній ділянці…","Searching selected region…"):
+            T("Поиск QR-кодов…","Пошук QR-кодів…","Searching for QR codes…");
+        string text;
+        if(_sourceError.Length>0)text=_sourceError;
+        else if(NetworkFailed)text=NetworkCameraDialog.StateText(_networkState);
+        else if(NetworkLive&&_networkState==NetworkCameraState.Retrying)text=NetworkCameraDialog.StateText(_networkState);
+        else if(NetworkLive&&_networkState==NetworkCameraState.Connecting||_cameraOpening&&!_cameraLive)
+            text=T("Подключение к камере…","Підключення до камери…","Connecting to camera…");
+        else if(now<_previewErrorUntil)text=_previewError;
+        else if(_cameraLive&&!_frozen)
+        {
+            if(_hits.Count>0&&now>=_previewResultUntil)
+            {
+                _previewResultCount=_hits.Count;_previewResultUntil=now+PreviewStatusHoldMs;
+            }
+            if(_bitmap is null)text=T("Ожидание первого кадра…","Очікування першого кадру…","Waiting for first frame…");
+            else if(_previewResultCount>0&&now<_previewResultUntil)
+                text=T("Распознано QR-кодов","Розпізнано QR-кодів","QR codes recognized")+$": {_previewResultCount}";
+            else if(now<_previewLocatedUntil)
+                text=T("QR-код обнаружен, данные не прочитаны","QR-код виявлено, дані не прочитано","QR code detected; not decoded");
+            else text=search;
+        }
+        else if(_previewScanInProgress)
+            text=_frozen?T("Стоп-кадр · Распознавание…","Стоп-кадр · Розпізнавання…","Frozen frame · Recognizing…"):search;
+        else if(_hits.Count>0)
+        {
+            int valid=_hits.Count(h=>h.Payload.Allowed(_all.IsChecked==true));
+            int invalid=_hits.Count(h=>h.Payload.Kind==ScannerKind.Invalid);
+            text=T("Распознано QR-кодов","Розпізнано QR-кодів","QR codes recognized")+$": {_hits.Count} · "+T("Подходящих","Відповідних","Eligible")+$": {valid} · "+T("Некорректных","Некоректних","Invalid")+$": {invalid}"+(valid>0?" · "+T("Нажмите на QR-код","Натисніть на QR-код","Select a QR code"):"");
+        }
+        else if(_bitmap is not null)
+            text=_diagnostics is {Located:true}?T("QR обнаружен, данные не прочитаны","QR виявлено, дані не прочитано","QR detected; decoding failed"):
+                _diagnostics is null?search:T("QR-коды не найдены","QR-коди не знайдено","No QR codes found");
+        else text=_inputKind==ScannerInputKind.Camera?T("Камера остановлена","Камеру зупинено","Camera stopped"):
+            T("Ожидание данных","Очікування даних","Waiting for input");
+        if(_frozen&&!_previewScanInProgress&&_sourceError.Length==0&&!NetworkFailed&&now>=_previewErrorUntil)
+            text=T("Стоп-кадр","Стоп-кадр","Frozen frame")+" · "+text;
+        SetPreviewStatus(text);
+        string metrics=_bitmap is { } bitmap?$"{bitmap.PixelSize.Width} × {bitmap.PixelSize.Height}":"";
+        if(metrics.Length>0&&NetworkLive&&!_frozen&&_networkState==NetworkCameraState.Receiving&&_networkFps is { } fps)
+            metrics+=$" · {fps:F1} FPS";
+        if(_previewMetrics.Text!=metrics)_previewMetrics.Text=metrics;
+        _previewMetrics.IsVisible=metrics.Length>0;
+    }
     private void UpdateStatus()
     {
-        if (_hits.Count > 0)
+        ResetPreviewStatusScope();_previewScanInProgress=false;
+        long now=Environment.TickCount64;
+        if(_cameraLive&&!_frozen&&_hits.Count==0&&_diagnostics is {Located:true})
+            _previewLocatedUntil=now+PreviewStatusHoldMs;
+        if(_cameraLive&&!_frozen&&_hits.Count>0)
         {
-            int valid = _hits.Count(h => h.Payload.Allowed(_all.IsChecked == true));
-            int invalid = _hits.Count(h => h.Payload.Kind == ScannerKind.Invalid);
-            _status.Text = T("Декодировано", "Декодовано", "Decoded") + $": {_hits.Count} · " + T("Подходящих", "Відповідних", "Eligible") + $": {valid} · " + T("Некорректных", "Некоректних", "Invalid") + $": {invalid}" + (valid > 0 ? " · " + T("Нажмите на QR-код", "Натисніть на QR-код", "Select a QR code") : " · " + T("Нет подходящих данных", "Немає відповідних даних", "No eligible payloads"));
+            _previewLocatedUntil=0;
+            // Retain the last displayed count across short misses and unstable counts.
+            // A different count can replace it after the minimum display interval.
+            if(_hits.Count==_previewResultCount||now>=_previewResultUntil)
+            {
+                _previewResultCount=_hits.Count;_previewResultUntil=now+PreviewStatusHoldMs;
+            }
         }
-        else if (_diagnostics is { } d)
-            _status.Text = d.Located ? T("QR локализован, но данные не прочитаны", "QR локалізовано, але дані не прочитано", "QR located; decoding failed") : d.FinderPoints > 0 ? T("Найдены возможные ориентиры, QR не локализован", "Знайдено можливі орієнтири, QR не локалізовано", "Possible finder patterns; QR not located") : T("QR не обнаружен", "QR не виявлено", "No QR detected");
-        else _status.Text = _cameraLive ? T("Ожидание кадра…", "Очікування кадру…", "Waiting for frame…") : _bitmap is not null ? T("QR-коды не найдены", "QR-коди не знайдено", "No QR codes found") : T("Ожидание данных", "Очікування даних", "Waiting for input");
         ShowDiagnostics(_diagnostics); _dashboard.Mode(_cameraLive,_frozen);UpdateSourceSummary();
         _dashboard.FilterChanged(_hits.Count(h=>h.Payload.Allowed(_all.IsChecked==true)),_hits.Count(h=>h.Payload.Kind==ScannerKind.Invalid));
     }
@@ -635,16 +859,24 @@ public sealed class ScannerView : UserControl
     {
         _diagnosticsText.IsVisible = value is not null;
         if (value is not { } d) { _diagnosticsText.Text = ""; return; }
-        _diagnosticsText.Text = T("Метод","Метод","Method")+": "+PassName(d.Pass)+" · "+T("Попыток","Спроб","Attempts")+$": {d.Attempts} · {d.Milliseconds} ms"+(d.SuccessfulPass is { } success?" · "+T("Успех","Успіх","Success")+": "+PassName(success):"");
-        if (!d.Complete) _status.Text = T("Распознавание", "Розпізнавання", "Recognizing") + ": " + PassName(d.Pass) + (d.Located ? " · " + T("QR локализован", "QR локалізовано", "QR located") : d.FinderPoints > 0 ? " · " + T("Поиск по ориентирам", "Пошук за орієнтирами", "Finder search") : "");
+        string detail=T("Метод","Метод","Method")+": "+PassName(d.Pass)+" · "+T("Попыток","Спроб","Attempts")+$": {d.Attempts} · {d.Milliseconds} ms"+(d.SuccessfulPass is { } success?" · "+T("Успех","Успіх","Success")+": "+PassName(success):"");
+        if(_diagnosticsText.Text!=detail)_diagnosticsText.Text=detail;
     }
     private Action<ScanDiagnostics> Progress(int generation, bool live, int epoch = -1)
     {
-        long last = 0;
-        return d => {
-            long now = Environment.TickCount64;
-            if (now-last < 90) return; last = now;
-            Dispatcher.UIThread.Post(() => { if (_active && generation == _generation && !_modal && (!live || Current(generation,epoch))) ShowDiagnostics(d); });
+        // Live scans publish only completed diagnostics via InstallFrame/UpdateStatus.
+        // No per-pass dispatcher traffic competes with camera preview and connection animation.
+        if(live)return _=>{};
+        int scope=Volatile.Read(ref _freezeEpoch);
+        long last=0;
+        return d=>{
+            long now=Environment.TickCount64;
+            if(last!=0&&now-last<250)return;last=now;
+            Dispatcher.UIThread.Post(()=>{
+                if(!_active||generation!=_generation||scope!=_freezeEpoch||_modal||!_busy)return;
+                if(!d.Complete){ResetPreviewStatusScope();_previewScanInProgress=true;UpdatePreviewStatus();}
+                ShowDiagnostics(d);
+            });
         };
     }
     private void DropHits()
@@ -659,8 +891,13 @@ public sealed class ScannerView : UserControl
     private async Task ClearSource()
     {
         Interlocked.Increment(ref _generation); _cameraLive = false; _frozen = false; Interlocked.Increment(ref _freezeEpoch);
+        CancelRegionGesture();
+        _previewZoomAnchor=null;
+        var panPointer=_previewPanPointer;_previewPanPointer=null;
+        if(panPointer is not null)panPointer.Capture(null);
+        _scroll.Offset=default;
         ResetSamples(); _quality = _analyzedQuality = null; _selectedBurstCount = 0;
-        _searchRegion=_dragRegion=null;_regionStart=null;_selectingRegion=false;_dashboard.Clear();
+        _searchRegion=null;_dashboard.Clear();
         _cameraIdentity = null; _focusControl = _exposureControl = null; _hardwareProbed = _hardwareError = false;
         var cancel=_networkCancel;var networkTask=_networkTask;_networkCancel=null;_networkTask=null;
         cancel?.Cancel();_networkState=NetworkCameraState.Stopped;_networkProtocol=_networkEngine=_networkFormat="";_networkTls=false;_networkRetries=0;
@@ -713,7 +950,7 @@ public sealed class ScannerView : UserControl
         }
         int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
         int generation=_generation;_cameraLive=true;_lastPreview=0;_scanSequence=0;RememberCamera();
-        _networkDetail="";_networkProtocol=uri.Scheme.ToUpperInvariant();_networkEngine=uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
+        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
         Localize();UpdateControls();
         _networkTask=Task.Run(async ()=>
@@ -757,23 +994,67 @@ public sealed class ScannerView : UserControl
         // A retry-counter change does not change the workspace or its camera command.
         if(previous!=state&&!(wasWaiting&&waiting))UpdateControls();
     }
+    private void UpdateEngineSummary()
+    {
+        string engine="";
+        if(_inputKind==ScannerInputKind.Camera)
+        {
+            if(SelectedProfile is { } profile)
+                engine=profile.ProtocolLabel switch
+                {
+                    "WebRTC"=>"SIPSorcery",
+                    "RTSP" or "RTSPS"=>profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP",
+                    "HTTP" or "HTTPS"=>T("Встроенный (HTTP)","Вбудований (HTTP)","Built-in (HTTP)"),
+                    _=>""
+                };
+            else if(LocalIndex>=0)engine="Media Foundation";
+        }
+        _engineInfo.IsVisible=engine.Length>0;
+        string text=engine.Length==0?"":T("Транспорт","Транспорт","Transport")+": "+engine;
+        if(_inputKind==ScannerInputKind.Camera&&SelectedProfile is { WebRtc:true } web)
+            text+="\n"+T("Сигнализация","Сигналізація","Signaling")+": WebRTC + "+web.WebRtcSignalingLabel;
+        if(_engineInfo.Text!=text)_engineInfo.Text=text;
+    }
+    private void UpdateTransportSummary()
+    {
+        var profile=SelectedProfile;
+        _transportStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&profile is not null;
+        if(!_transportStatus.IsVisible||profile is null){_networkProtection.IsVisible=false;return;}
+        string protocol=profile.ProtocolLabel;
+        if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;return;}
+        bool plain=protocol is "HTTP" or "RTSP";
+        bool unverified=protocol=="RTSPS"&&profile.Engine=="ffmpeg";
+        bool verified=!plain&&!unverified&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
+        string configured=protocol=="WebRTC"?"HTTPS + DTLS-SRTP":"TLS";
+        string message=plain?T("Без шифрования","Без шифрування","Unencrypted"):
+            unverified?T("Защита не подтверждена","Захист не підтверджено","Protection unverified"):
+            verified?T("Защита проверена","Захист перевірено","Protection verified"):
+            configured+" · "+T("не проверено","не перевірено","not verified");
+        string detail=plain?T("Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Frames and credentials can be intercepted. Demo cards only."):message;
+        if(_transportText.Text==message&&_networkProtection.Content is not null){_networkProtection.IsVisible=true;return;}
+        _transportText.Text=message;
+        var glyph=ActionIconVectors.Create(plain||unverified?Icon.Warning:Icon.Shield,14);
+        if(plain||unverified)glyph.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));
+        _networkProtection.Content=glyph;_networkProtection.IsVisible=true;
+        ToolTip.SetTip(_transportStatus,detail);
+        Avalonia.Automation.AutomationProperties.SetName(_transportStatus,detail);
+    }
     private void ShowNetworkState()
     {
-        _networkStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&NetworkLive;
-        if(!NetworkLive){_networkStatus.Text=_networkTechnical.Text="";_networkProtection.IsVisible=_networkTechnical.IsVisible=false;ToolTip.SetTip(_networkProtection,null);ToolTip.SetTip(_networkStatus,null);return;}
+        _networkStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&NetworkLive&&_networkFormat.Length>0;
+        if(!NetworkLive){_networkStatus.Text=_networkTechnical.Text="";_networkTechnical.IsVisible=false;ToolTip.SetTip(_networkStatus,null);UpdateTransportSummary();return;}
         bool plain=_networkProtocol is "HTTP" or "RTSP";bool unverified=_networkProtocol=="RTSPS"&&_networkEngine=="FFmpeg";
         string protection=unverified?T("Защита потока не подтверждена.","Захист потоку не підтверджено.","Transport protection is not verified."):
             plain?T("Без шифрования. Кадры и учётные данные могут быть перехвачены.","Без шифрування. Кадри й облікові дані можуть бути перехоплені.","Unencrypted. Frames and credentials may be intercepted."):
             _networkTls?T("TLS проверен","TLS перевірено","TLS verified"):T("TLS ещё не подтверждён","TLS ще не підтверджено","TLS not yet verified");
-        // The format already includes the engine when emitted by SharpRTSP or FFmpeg.
-        // Keep transport, actual decoder and essential stream facts, without repeated labels.
-        string format=_networkFormat.Length==0?_networkEngine:_networkFormat;
-        if(!format.StartsWith(_networkEngine+" / ",StringComparison.OrdinalIgnoreCase)&&format!=_networkEngine)
-            format=_networkEngine+" / "+format;
-        _networkStatus.Text=$"{_networkProtocol} · {format}";
-        _networkProtection.IsVisible=plain||unverified;
-        ToolTip.SetTip(_networkProtection,_networkProtection.IsVisible?protection:null);
-        Avalonia.Automation.AutomationProperties.SetName(_networkProtection,protection);
+        // The protocol is already visible in the selector. Only display observed format.
+        string format=_networkFormat;
+        foreach(string prefix in new[]{_networkProtocol,_networkEngine})
+        {
+            if(prefix.Length>0&&format.StartsWith(prefix+" / ",StringComparison.OrdinalIgnoreCase))
+                format=format[(prefix.Length+3)..];
+        }
+        _networkStatus.Text=format;
         bool retrying=_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying;
         ToolTip.SetTip(_networkStatus,protection+(_networkDecodeMs is { } ms?"\n"+T("Декодирование и BGRA","Декодування та BGRA","Decoding and BGRA")+$": {ms:F1} ms":"")+
             (retrying&&_networkDetail.Length>0?"\n"+_networkDetail:""));
@@ -787,7 +1068,7 @@ public sealed class ScannerView : UserControl
     {
         // Keep telemetry and preview bounded; the network reader never queues image buffers.
         long now=Environment.TickCount64;
-        if(_active&&generation==Volatile.Read(ref _generation)&&!_frozen&&now-Interlocked.Read(ref _networkLastTelemetry)>=250&&Interlocked.CompareExchange(ref _networkTelemetryPending,1,0)==0)
+        if(_active&&generation==Volatile.Read(ref _generation)&&!_frozen&&now-Interlocked.Read(ref _networkLastTelemetry)>=1000&&Interlocked.CompareExchange(ref _networkTelemetryPending,1,0)==0)
         {
             Interlocked.Exchange(ref _networkLastTelemetry,now);
             Dispatcher.UIThread.Post(()=>
@@ -911,12 +1192,12 @@ public sealed class ScannerView : UserControl
                     _analyzedQuality=quality; _selectedBurstCount=burst;
                     InstallFrame(result); await AutoPresent(true);
                 }
-                catch { if(Current(generation,epoch))_status.Text=T("Ошибка распознавания","Помилка розпізнавання","Recognition failed"); }
+                catch { if(Current(generation,epoch))ReportPreviewError(T("Ошибка распознавания","Помилка розпізнавання","Recognition failed")); }
                 finally { result.Dispose(); Interlocked.Exchange(ref _pending,0); }
             });
             frame=null;
         }
-        catch { frame?.Dispose(); Interlocked.Exchange(ref _pending,0); Dispatcher.UIThread.Post(()=>{if(Current(generation,epoch))_status.Text=T("Ошибка обработки кадра","Помилка обробки кадру","Frame processing failed");}); }
+        catch { frame?.Dispose(); Interlocked.Exchange(ref _pending,0); Dispatcher.UIThread.Post(()=>{if(Current(generation,epoch))ReportPreviewError(T("Ошибка обработки кадра","Помилка обробки кадру","Frame processing failed"));}); }
         finally { pixels.Dispose(); }
     }
     private async Task ToggleFreeze()
@@ -933,7 +1214,7 @@ public sealed class ScannerView : UserControl
         {
             // Prefer a recent best candidate, but never use a stale previous burst.
             long now=Environment.TickCount64;
-            if(now-_latestSampleAt>2000) { _status.Text=T("Нет свежего кадра камеры","Немає свіжого кадру камери","No recent camera frame"); return; }
+            if(now-_latestSampleAt>2000) { ReportPreviewError(T("Нет свежего кадра камеры","Немає свіжого кадру камери","No recent camera frame")); return; }
             bool useBest=_bestPixels is not null && now-_burstStarted<=500;
             pixels=(useBest?_bestPixels:_latestPixels)?.Share(); quality=useBest?_bestQuality:_latestQuality;
         }
@@ -946,7 +1227,7 @@ public sealed class ScannerView : UserControl
             if(!_active||gen!=_generation||!_frozen)return;
             var preview=CreatePreview(pixels.Bitmap);
             DropImage();_bitmap=preview;_displayPixels=pixels.Share();RenderSurface();
-            _status.Text=T("Стоп-кадр: глубокое распознавание…","Стоп-кадр: глибоке розпізнавання…","Frozen frame: deep recognition…");
+            ResetPreviewStatusScope();_previewScanInProgress=true;UpdatePreviewStatus();
             using var result=await Task.Run(()=>DecodeBitmap(pixels.Bitmap,ScannerSensitivity.Maximum,false,0,Progress(gen,false),_searchRegion,pixels));
             if(!_active||gen!=_generation||!_frozen)return;
             InstallFrame(result);await AutoPresent(true);
@@ -1159,7 +1440,7 @@ public sealed class ScannerView : UserControl
             if (valid.Count > 1) { foreach (var id in visible) _suppressed.Add(id); return; }
             if (valid.Count == 1 && _suppressed.Contains(valid[0].Payload.Fingerprint)) return;
         }
-        if (valid.Count == 1 && !_selectingRegion) await Present(valid[0], true);
+        if (valid.Count == 1 && !_selectingRegion && _previewPanPointer is null) await Present(valid[0], true);
     }
     private async Task Present(ScannerHit hit, bool automatic)
     {
@@ -1173,7 +1454,7 @@ public sealed class ScannerView : UserControl
             if (automatic && _sound.IsChecked == true) ScannerNative.Beep();
             await ScannerResultDialog.ShowAsync(owner, payload, _settings);
         }
-        catch { if (_active) _status.Text = T("Не удалось открыть результат", "Не вдалося відкрити результат", "Could not open result"); }
+        catch { if (_active) ReportPreviewError(T("Не удалось открыть результат", "Не вдалося відкрити результат", "Could not open result")); }
         finally { _modal = false; UpdateControls(); }
     }
     private Rect Rotate(ScannerHit h) => Rotate(new ScannerSearchRegion(h.X,h.Y,h.Width,h.Height));

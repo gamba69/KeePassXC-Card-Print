@@ -11,7 +11,7 @@ namespace KeePassXCCardPrint.Services;
 
 internal enum NetworkCameraState { Connecting, Receiving, Retrying, Stopped, Authentication, Certificate, DecoderMissing, SystemCodecMissing, VideoInitializationFailed, VideoDecodeFailed, Unsupported, Timeout, Error }
 internal sealed record NetworkCameraSample(int Bytes, double ReceiveMs, double? IntervalMs, double? Fps, double? Kbps, int Reconnects, string Format, bool Tls, int Width, int Height, double? DecodeMs=null);
-internal sealed class NetworkCameraException(NetworkCameraState state,string detail="") : IOException { internal NetworkCameraState State { get; } = state; internal string Detail { get; } = detail; }
+internal sealed class NetworkCameraException(NetworkCameraState state,string detail="") : IOException { internal NetworkCameraState State { get; } = state; internal string Detail { get; } = detail; internal string? RejectedHttpsLeafPin { get; init; } }
 
 internal static class NetworkCameraSource
 {
@@ -56,7 +56,8 @@ internal static class NetworkCameraSource
                     }
                     finally { if (!handedOff) ScannerPixels.ClearAndDispose(bitmap); }
                 }
-                if (rtsp && profile.Engine=="sharp") await SharpNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
+                if (profile.WebRtc) await WebRtcNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
+                else if (rtsp && profile.Engine=="sharp") await SharpNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
                 else if (rtsp) await ReadRtsp(profile,uri,Emit,ct).ConfigureAwait(false);
                 else await ReadHttp(profile,uri,Emit,ct).ConfigureAwait(false);
                 if (once && received) return;
@@ -73,12 +74,13 @@ internal static class NetworkCameraSource
                     _ => NetworkCameraState.Error
                 };
                 if (ct.IsCancellationRequested) return;
-                diagnostic?.Invoke(ex is NetworkCameraException error?error.Detail:"");
+                string detail=ex is NetworkCameraException error?error.Detail:SafeFailure(ex);
+                diagnostic?.Invoke(detail);
                 // Publish only the final outcome, never an intermediate error followed by Retrying.
                 if (once || !ShouldReconnect(profile.Reconnect,state))
                 {
                     status(state,reconnects);
-                    if (once) throw ex is NetworkCameraException known?known:new NetworkCameraException(state);
+                    if (once) throw ex is NetworkCameraException known?known:new NetworkCameraException(state,detail);
                     return;
                 }
             }
@@ -118,22 +120,46 @@ internal static class NetworkCameraSource
         return now >= cert.NotBefore.ToUniversalTime() && now <= cert.NotAfter.ToUniversalTime() &&
             string.Equals(cert.GetCertHashString(HashAlgorithmName.SHA256),pin,StringComparison.OrdinalIgnoreCase);
     }
-    // An explicit certificate-only probe: no HTTP request, no credentials, no acceptance persisted here.
+    // Report exception types/codes, never raw messages that might contain URL credentials or tokens.
+    internal static string SafeFailure(Exception ex)
+    {
+        var parts=new List<string>();
+        for(Exception? current=ex;current is not null&&parts.Count<4;current=current.InnerException)
+            parts.Add(current.GetType().Name+" (0x"+current.HResult.ToString("X8")+")"+(current is System.Net.Sockets.SocketException socket?" / "+socket.SocketErrorCode:""));
+        return string.Join(" → ",parts);
+    }
+    // A certificate-only HTTPS probe. Capture the exact leaf presented to HttpClient,
+    // then deliberately abort TLS. No HTTP headers, credentials or trust changes.
     internal static async Task<string> ReadPeerPin(Uri uri, int timeout, CancellationToken ct)
     {
-        if (uri.Scheme != "https") throw new NetworkCameraException(NetworkCameraState.Unsupported);
+        if (uri.Scheme != "https" || uri.UserInfo.Length != 0) throw new NetworkCameraException(NetworkCameraState.Unsupported);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
-        using var tcp=new System.Net.Sockets.TcpClient();
-        await tcp.ConnectAsync(uri.IdnHost,uri.Port,deadline.Token).ConfigureAwait(false);
         string? fingerprint=null;
-        using var ssl=new SslStream(tcp.GetStream(),false,(_,cert,_,_)=>
+        using var handler=new HttpClientHandler { AllowAutoRedirect=false,UseProxy=false,UseCookies=false,
+            SslProtocols=System.Security.Authentication.SslProtocols.Tls12|System.Security.Authentication.SslProtocols.Tls13 };
+        handler.ServerCertificateCustomValidationCallback=(_,cert,_,_)=>
         {
-            if (cert is null) return false;
-            fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256); return true;
-        });
-        await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost=uri.IdnHost, EnabledSslProtocols=System.Security.Authentication.SslProtocols.Tls12|System.Security.Authentication.SslProtocols.Tls13 },deadline.Token).ConfigureAwait(false);
-        return fingerprint ?? throw new NetworkCameraException(NetworkCameraState.Certificate);
+            if(cert is not null)fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);
+            return false; // Intentional: even a matching certificate is not accepted by this probe.
+        };
+        using var client=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
+        using var request=new HttpRequestMessage(HttpMethod.Head,uri);
+        try
+        {
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token).ConfigureAwait(false);
+            throw new NetworkCameraException(NetworkCameraState.Certificate,"HTTPS/TLS: unexpected successful probe");
+        }
+        catch(HttpRequestException) when(fingerprint is not null && !ct.IsCancellationRequested){return fingerprint!;}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch(OperationCanceledException){throw new NetworkCameraException(NetworkCameraState.Timeout,"HTTPS certificate probe: timeout");}
+        catch(NetworkCameraException){throw;}
+        catch(HttpRequestException ex)
+        {
+            var state=ex.HttpRequestError==HttpRequestError.SecureConnectionError?NetworkCameraState.Certificate:NetworkCameraState.Error;
+            throw new NetworkCameraException(state,"HTTPS certificate probe: "+ex.HttpRequestError+" · "+SafeFailure(ex));
+        }
+        catch(Exception ex){throw new NetworkCameraException(NetworkCameraState.Error,"HTTPS certificate probe: "+SafeFailure(ex));}
     }
     private static CancellationTokenSource Deadline(NetworkCameraProfile p,CancellationToken ct)
     { var c=CancellationTokenSource.CreateLinkedTokenSource(ct);c.CancelAfter(TimeSpan.FromSeconds(p.TimeoutSeconds));return c; }

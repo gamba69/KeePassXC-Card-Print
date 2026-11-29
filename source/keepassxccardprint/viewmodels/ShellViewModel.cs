@@ -139,7 +139,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     public const int SettingsTabIndex = 3;
     public const int AboutTabIndex = 4;
     public bool PrintPreviewActive => ActiveTab != ScannerTabIndex;
-    public int ScannerColumnSpan => PrintPreviewActive ? 1 : 3;
+    public bool ScannerPreviewActive => ActiveTab == ScannerTabIndex;
     public int ActiveTab
     {
         get => _activeTab;
@@ -150,7 +150,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             _settings.ActiveTab = value;
             Changed();
             Changed(nameof(PrintPreviewActive));
-            Changed(nameof(ScannerColumnSpan));
+            Changed(nameof(ScannerPreviewActive));
             OnTemplateEditorTabChanged();
             PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }

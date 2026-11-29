@@ -39,7 +39,25 @@ internal static class ScannerSelfTests
                 Require(NetworkCameraSource.ShouldReconnect(true,state)&&!NetworkCameraSource.ShouldReconnect(false,state),"Network retry policy: "+state);
             foreach(var state in new[]{NetworkCameraState.Authentication,NetworkCameraState.Certificate,NetworkCameraState.DecoderMissing,NetworkCameraState.SystemCodecMissing,NetworkCameraState.VideoInitializationFailed,NetworkCameraState.VideoDecodeFailed,NetworkCameraState.Unsupported})
                 Require(!NetworkCameraSource.ShouldReconnect(true,state),"Terminal network failure: "+state);
-            OnvifSelfTests.Run();
+            // The native compiler must retain normal logging without a dynamic configuration adapter.
+            Require(Common.Logging.LogManager.Adapter is Common.Logging.Simple.NoOpLoggerFactoryAdapter,
+                "Common.Logging default adapter is AOT-safe and silent");
+            var mdnsLogger=Common.Logging.LogManager.GetLogger(typeof(ScannerSelfTests));
+            Require(!mdnsLogger.IsDebugEnabled&&!mdnsLogger.IsInfoEnabled,
+                "Common.Logging logger works without reflection-based configuration");
+            WebRtcNetworkCameraSource.SignalingSelfTest();
+            // Removed control-channel fields must not invalidate saved stream profiles.
+            var legacyCamera=System.Text.Json.JsonSerializer.Deserialize(
+                "[{\"Name\":\"Legacy camera\",\"Address\":\"https://127.0.0.1/demo\",\"OnvifAddress\":\"http://127.0.0.1/control\",\"OnvifProfileToken\":\"old\"}]",
+                NetworkCameraJson.Default.ListNetworkCameraProfile);
+            Require(legacyCamera is {Count:1}&&legacyCamera[0].Validate(out _),"Legacy camera profile remains usable without ONVIF");
+            var sameNameCameras=new List<NetworkCameraProfile>{
+                new(){Id="00000000000000000000000000000001",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcCodec="h264"},
+                new(){Id="00000000000000000000000000000002",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcCodec="h265"}};
+            var sameNameJson=System.Text.Json.JsonSerializer.Serialize(sameNameCameras,NetworkCameraJson.Default.ListNetworkCameraProfile);
+            var roundTrip=System.Text.Json.JsonSerializer.Deserialize(sameNameJson,NetworkCameraJson.Default.ListNetworkCameraProfile)!;
+            Require(roundTrip.Count==2&&roundTrip.All(p=>p.Validate(out _))&&roundTrip[0].Id!=roundTrip[1].Id,"Duplicate camera names and URLs retain distinct IDs");
+            Require(roundTrip[0].DisplayName(roundTrip)!=roundTrip[1].DisplayName(roundTrip)&&roundTrip.All(p=>p.Name=="Same"),"Disambiguated display labels do not rename profiles");
             // RFC 6238, Appendix B: public test vectors, never a user's secret.
             string prefix = "otpauth:" + "//totp/Test?";
             using var totp = ScannerPayload.Parse(prefix + "secret=" + "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" + "&digits=8");

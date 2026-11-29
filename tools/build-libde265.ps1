@@ -28,7 +28,7 @@ $generator = switch ($major) { 17 { 'Visual Studio 17 2022' } 18 { 'Visual Studi
 $build = Join-Path $root 'compiled'
 $install = Join-Path $root 'installed'
 # Use the same MSVC installation as the native bridges; /MT avoids an extra runtime installer.
-& $cmake -S $source -B $build -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$VsInstall" '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW' '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded' '-DBUILD_SHARED_LIBS=ON' '-DENABLE_DECODER=OFF' '-DENABLE_ENCODER=OFF' '-DENABLE_SDL=OFF' '-DENABLE_SHERLOCK265=OFF' '-DENABLE_AVX512=OFF' '-DDE265_LOG_LEVEL=none' "-DCMAKE_INSTALL_PREFIX=$install"
+& $cmake -S $source -B $build -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$VsInstall" '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded' '-DBUILD_SHARED_LIBS=ON' '-DENABLE_DECODER=OFF' '-DENABLE_ENCODER=OFF' '-DENABLE_SDL=OFF' '-DENABLE_SHERLOCK265=OFF' '-DENABLE_AVX512=OFF' '-DDE265_LOG_LEVEL=none' "-DCMAKE_INSTALL_PREFIX=$install"
 if ($LASTEXITCODE -ne 0) { throw 'libde265 CMake configuration failed.' }
 & $cmake --build $build --config Release --target de265 --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'libde265 compilation failed.' }

@@ -19,22 +19,31 @@ internal sealed class NetworkCameraProfile
     public int TimeoutSeconds { get; set; } = 10;
     public bool Reconnect { get; set; } = true;
     public string Engine { get; set; } = "sharp";
+    public bool WebRtc { get; set; }
+    // Empty only for legacy profiles: retain the previous endpoint-based choice.
+    public string WebRtcSignaling { get; set; } = "";
+    public string WebRtcCodec { get; set; } = "auto";
+    public string WebRtcCaCertificate { get; set; } = ""; // verified CA DER, base64; inside the device-local DPAPI profile
     public string Decoder { get; set; } = "auto";
     public bool DecoderFallback { get; set; } = false;
     public bool RtspUdp { get; set; } // plaintext RTSP only; never available for RTSPS
-    // ONVIF is an optional, independently authenticated device-control channel.
-    public string OnvifAddress { get; set; } = "";
-    public string OnvifUser { get; set; } = "";
-    public string OnvifPassword { get; set; } = "";
-    public bool OnvifAllowHttp { get; set; }
-    public string OnvifProfileToken { get; set; } = "";
-    public string OnvifMediaService { get; set; } = "";
-    public string OnvifIdentity { get; set; } = "";
-    internal bool HasOnvif=>OnvifAddress.Length>0&&OnvifProfileToken.Length>0;
-    internal void CopyOnvif(NetworkCameraProfile other)
+
+    internal string ProtocolLabel => WebRtc ? "WebRTC" : Uri.TryCreate(Address,UriKind.Absolute,out var uri) ? uri.Scheme.ToUpperInvariant() : "?";
+    internal static bool IsGuardianEyeViewer(Uri uri) => uri.AbsolutePath.EndsWith("/ge/webrtc/",StringComparison.Ordinal);
+    internal string WebRtcSignalingMode => !string.IsNullOrEmpty(WebRtcSignaling)?WebRtcSignaling:
+        Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&IsGuardianEyeViewer(uri)?"guardian-eye":"whep";
+    internal string WebRtcSignalingLabel => WebRtcSignalingMode=="guardian-eye"?"Guardian Eye (JSON ICE)":"WHEP";
+
+    // Names are labels, never identities. Disambiguate only colliding display names.
+    internal string DisplayName(IReadOnlyList<NetworkCameraProfile> profiles)
     {
-        OnvifAddress=other.OnvifAddress;OnvifUser=other.OnvifUser;OnvifPassword=other.OnvifPassword;OnvifAllowHttp=other.OnvifAllowHttp;
-        OnvifProfileToken=other.OnvifProfileToken;OnvifMediaService=other.OnvifMediaService;OnvifIdentity=other.OnvifIdentity;
+        var peers=profiles.Where(p=>string.Equals(p.Name,Name,StringComparison.CurrentCultureIgnoreCase)&&p.ProtocolLabel==ProtocolLabel)
+            .OrderBy(p=>p.Id,StringComparer.Ordinal).ToArray();
+        if(peers.Length<2)return Name;
+        int index=Array.FindIndex(peers,p=>p.Id==Id);
+        if(index<0)return Name;
+        string codec=WebRtc?(WebRtcCodec switch{"h264"=>" · H.264","h265"=>" · H.265",_=>""}):"";
+        return $"{Name}{codec} · #{index+1}";
     }
 
     internal NetworkCameraProfile WithDecoder(string decoder,bool fallback)
@@ -60,6 +69,11 @@ internal sealed class NetworkCameraProfile
             User.Any(char.IsControl) || Password.Any(char.IsControl) || (User.Length == 0 && Password.Length > 0) ||
             User.Contains(':') || (parsed.Scheme is "http" or "rtsp") && !AllowPlaintext) return false;
         if (Engine is not ("sharp" or "ffmpeg")) return false;
+        if (WebRtcCodec is not ("auto" or "h264" or "h265")) return false;
+        if (WebRtcSignaling is not ("" or "whep" or "guardian-eye")) return false;
+        if (WebRtc && WebRtcSignalingMode=="guardian-eye" && !IsGuardianEyeViewer(parsed)) return false;
+        if (WebRtc && (parsed.Scheme != "https" || AllowPlaintext || RtspUdp || Engine != "sharp")) return false;
+        if (WebRtcCaCertificate.Length != 0 && (!WebRtc || !WebRtcNetworkCameraSource.ValidStoredCa(WebRtcCaCertificate,Pin))) return false;
         if (!VideoDecoderManager.ValidSelection(Decoder)) return false;
         if (Engine=="ffmpeg" && parsed.Scheme=="rtsps" && !AllowPlaintext) return false;
         if (RtspUdp && parsed.Scheme != "rtsp") return false;

@@ -91,7 +91,7 @@ internal static class VideoDecoderDialog
     }
     internal static async Task Show(Window owner)
     {
-        var win=new Window{Title=T("Видеодекодеры","Відеодекодери","Video decoders"),Width=840,MinWidth=540,Height=520,MinHeight=270,MaxHeight=580,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.CenterScreen,ShowInTaskbar=false};
+        var win=new Window{Title=T("Декодеры","Декодери","Decoders"),Width=840,MinWidth=540,Height=520,MinHeight=270,MaxHeight=580,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.CenterScreen,ShowInTaskbar=false};
         PrintWindowIcons.Attach(win);
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
         var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,6,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);

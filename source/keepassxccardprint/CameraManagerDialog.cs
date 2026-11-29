@@ -19,7 +19,7 @@ internal static class CameraManagerDialog
         var win=new Window{Title=T("Управление камерами","Керування камерами","Manage cameras"),Width=650,Height=350,MinWidth=460,MinHeight=270,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         PrintWindowIcons.Attach(win);
         var root=new Grid{Margin=new Thickness(12),RowDefinitions=new RowDefinitions("Auto,Auto,*,Auto,Auto"),RowSpacing=6};win.Content=root;
-        var help=new TextBlock{Text=T("Локальные камеры обнаруживаются автоматически. Сетевые камеры: ONVIF или прямой адрес. Выбор камеры не запускает её.","Локальні камери виявляються автоматично. Мережеві камери: ONVIF або пряма адреса. Вибір камери не запускає її.","Local cameras are detected automatically. Network cameras: ONVIF or direct URL. Choosing a camera does not start it."),TextWrapping=TextWrapping.Wrap};root.Children.Add(help);
+        var help=new TextBlock{Text=T("Локальные камеры обнаруживаются автоматически. Сетевые камеры добавляются по адресу. Выбор камеры не запускает её.","Локальні камери виявляються автоматично. Мережеві камери додаються за адресою. Вибір камери не запускає її.","Local cameras are detected automatically. Add network cameras by URL. Choosing a camera does not start it."),TextWrapping=TextWrapping.Wrap};root.Children.Add(help);
         var actions=new WrapPanel();Grid.SetRow(actions,1);root.Children.Add(actions);
         Button Button(string title,Icon icon,Panel panel){var b=PrintDialogButtons.Create(title,ActionIconVectors.Create(icon));b.Margin=new Thickness(0,0,5,2);panel.Children.Add(b);return b;}
         Button Tool(string title,Icon icon)
@@ -28,8 +28,7 @@ internal static class CameraManagerDialog
             button.Classes.Add("preview-tool");ToolTip.SetTip(button,title);Avalonia.Automation.AutomationProperties.SetName(button,title);actions.Children.Add(button);return button;
         }
         var add=Tool(T("Добавить сетевую камеру","Додати мережеву камеру","Add network camera"),Icon.Add);
-        var addOnvif=Tool(T("Поиск и добавление ONVIF","Пошук і додавання ONVIF","Discover and add ONVIF"),Icon.Link);
-        var edit=Tool(T("Изменить камеру","Змінити камеру","Edit camera"),Icon.Rename);
+        var edit=Tool(T("Изменить камеру","Змінити камеру","Edit camera"),Icon.Edit);
         var delete=Tool(T("Удалить камеру","Видалити камеру","Delete camera"),Icon.Delete);
         var refresh=Tool(T("Обновить список локальных камер","Оновити список локальних камер","Refresh local cameras"),Icon.ArrowSync);
         if(refreshLocal is null)ToolTip.SetTip(refresh,T("Для обновления остановите работающую камеру.","Для оновлення зупиніть активну камеру.","Stop the running camera before refreshing."));
@@ -45,11 +44,11 @@ internal static class CameraManagerDialog
         var changed=new HashSet<string>();string? chosen=null;List<NetworkCameraProfile> profiles=[];List<Item> items=[];bool storeOk=true,busy=false;
         try{profiles=NetworkCameraProfiles.Load();}catch{storeOk=false;feedback.Text=T("Не удалось открыть хранилище сетевых камер. Существующие данные не изменены.","Не вдалося відкрити сховище мережевих камер. Наявні дані не змінено.","Could not open network camera storage. Existing data has not been changed.");}
         Item? Current()=>list.SelectedIndex>=0&&list.SelectedIndex<items.Count?items[list.SelectedIndex]:null;
-        void Controls(){refresh.IsEnabled=refreshLocal is not null&&!busy;add.IsEnabled=addOnvif.IsEnabled=storeOk&&!busy;edit.IsEnabled=delete.IsEnabled=storeOk&&!busy&&Current()?.Profile is not null;choose.IsEnabled=!busy&&Current() is not null;list.IsEnabled=!busy;close.IsEnabled=!busy;}
+        void Controls(){refresh.IsEnabled=refreshLocal is not null&&!busy;add.IsEnabled=storeOk&&!busy;edit.IsEnabled=delete.IsEnabled=storeOk&&!busy&&Current()?.Profile is not null;choose.IsEnabled=!busy&&Current() is not null;list.IsEnabled=!busy;close.IsEnabled=!busy;}
         void Reload(string? key)
         {
             items=local.Select(name=>new Item(name,name,T("Локальная","Локальна","Local"),T("Обнаружена","Виявлена","Detected"),null))
-                .Concat(profiles.Select(p=>new Item("network:"+p.Id,p.Name,Uri.TryCreate(p.Address,UriKind.Absolute,out var uri)?uri.Scheme.ToUpperInvariant():T("Сетевая","Мережева","Network"),T("Сохранена","Збережена","Saved"),p))).ToList();
+                .Concat(profiles.Select(p=>new Item("network:"+p.Id,p.DisplayName(profiles),p.ProtocolLabel,T("Сохранена","Збережена","Saved"),p))).ToList();
             list.ItemsSource=items.Select(item=>
             {
                 var row=new Grid{ColumnDefinitions=new ColumnDefinitions("16,*,100,100"),ColumnSpacing=8,Margin=new Thickness(6,2)};row.Children.Add(ActionIconVectors.Create(item.Profile is null?Icon.Camera:Icon.Link));
@@ -65,12 +64,12 @@ internal static class CameraManagerDialog
             try{NetworkCameraProfiles.Save(next);profiles=next;return true;}
             catch{feedback.Text=T("Не удалось сохранить список камер. Изменения не применены.","Не вдалося зберегти список камер. Зміни не застосовано.","Could not save the camera list. Changes were not applied.");return false;}
         }
-        async Task Edit(NetworkCameraProfile? old,bool startOnvif=false)
+        async Task Edit(NetworkCameraProfile? old)
         {
             if(busy||!storeOk)return;busy=true;Controls();
             try
             {
-                var p=await NetworkCameraDialog.Edit(win,old,profiles,updated=>Save(profiles.Where(x=>x.Id!=updated.Id).Append(updated).OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList()),startOnvif);if(p is null)return;
+                var p=await NetworkCameraDialog.Edit(win,old,profiles,updated=>Save(profiles.Where(x=>x.Id!=updated.Id).Append(updated).OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList()));if(p is null)return;
                 changed.Add(p.Id);feedback.Text=T("Камера сохранена. Для запуска выберите её на вкладке «Сканирование».","Камеру збережено. Для запуску оберіть її на вкладці «Сканування».","Camera saved. Select it on the Scan tab to start.");Reload("network:"+p.Id);
             }
             finally{busy=false;Controls();}
@@ -83,7 +82,6 @@ internal static class CameraManagerDialog
             finally{busy=false;Controls();}
         };
         add.Click+=async (_,_)=>await Edit(null);edit.Click+=async (_,_)=>{if(Current()?.Profile is { } p)await Edit(p);};
-        addOnvif.Click+=async (_,_)=>await Edit(null,true);
         delete.Click+=async (_,_)=>
         {
             if(busy||!storeOk||Current()?.Profile is not { } p)return;
@@ -92,7 +90,7 @@ internal static class CameraManagerDialog
             {
                 var confirm=new Window{Title=T("Удалить камеру?","Видалити камеру?","Delete camera?"),Width=420,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};PrintWindowIcons.Attach(confirm);
                 var body=new StackPanel{Margin=new Thickness(12),Spacing=10};confirm.Content=body;
-                body.Children.Add(new TextBlock{Text=T("Удалить сохранённый профиль камеры и её учётные данные?","Видалити збережений профіль камери та її облікові дані?","Delete the saved camera profile and its credentials?")+"\n"+p.Name,TextWrapping=TextWrapping.Wrap});
+                body.Children.Add(new TextBlock{Text=T("Удалить сохранённый профиль камеры и её учётные данные?","Видалити збережений профіль камери та її облікові дані?","Delete the saved camera profile and its credentials?")+"\n"+p.DisplayName(profiles)+" · "+p.ProtocolLabel,TextWrapping=TextWrapping.Wrap});
                 var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);bool yes=false;
                 Button(T("Удалить","Видалити","Delete"),Icon.Dismiss,buttons).Click+=(_,_)=>{yes=true;confirm.Close();};Button(T("Отмена","Скасувати","Cancel"),Icon.Dismiss,buttons).Click+=(_,_)=>confirm.Close();
                 await confirm.ShowDialog(win);

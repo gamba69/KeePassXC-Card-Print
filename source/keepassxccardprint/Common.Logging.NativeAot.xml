@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<linker>
+  <!-- Common.Logging 3.4.1: Card Print does not use external logging configuration.
+       Preserve the default configuration reader and silent adapter.
+       Native AOT 10 cannot stub reference-returning methods (including GetSection).
+       Remove only the unused reflection-based adapter creation path; the normal
+       GetLogger and explicitly assigned adapter paths remain unchanged. -->
+  <assembly fullname="Common.Logging">
+    <type fullname="Common.Logging.LogManager">
+      <method signature="Common.Logging.ILoggerFactoryAdapter BuildLoggerFactoryAdapterFromLogSettings(Common.Logging.Configuration.LogSetting)" body="remove" />
+    </type>
+  </assembly>
+</linker>

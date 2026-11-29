@@ -1,5 +1,102 @@
 # Changelog
 
+## [11.5.23] - 2026-11-29
+
+- Standardize localized camera terminology: Transport, Decoder and Codec. Separate the preview status from recognition-pass diagnostics, retain successful live results for at least three seconds, and limit network telemetry refresh to once per second.
+
+## [11.5.22] - 2026-11-29
+
+- Select WebRTC signaling explicitly: WHEP or the Guardian Eye JSON ICE extension. Preserve legacy profiles and show the chosen signaling alongside the video engine. Run blocking WebRTC operations on a dedicated worker and refresh decoder inventory asynchronously to avoid UI stalls.
+
+## [11.5.21] - 2026-11-29
+
+- Fix Native AOT IL1013 by removing the unsupported reference-returning Common.Logging method stub; retain the targeted removal of dynamic adapter construction and full warning diagnostics.
+
+## [11.5.20] - 2026-11-29
+
+- Exclude unused reflection-based Common.Logging configuration from Native AOT compilation, retain the default silent adapter, and expand any remaining warnings from that dependency without suppressing them.
+
+## [11.5.19] - 2026-11-29
+
+- Use Ctrl+drag to replace the scanner search region and Ctrl+click or the clear action to restore full-frame recognition. Keep ordinary drag and QR clicks independent. Show the configured video engine before connection and keep observed stream details separate.
+
+## [11.5.18] - 2026-11-29
+
+- Simplify scanner camera status, separate camera names and protocols, display configured versus verified transport security, and allow multiple named profiles with distinct IDs.
+
+## [11.5.17] - 2026-11-29
+
+- Zoom the scan preview around the mouse pointer and drag it with the left button; preserve QR click and region selection behaviour. Remove the unused libde265 CMake policy argument and add opt-in detailed trim diagnostics.
+
+## [11.5.16] - 2026-11-29
+
+- Align the camera selector with its management button, group network camera settings into themed sections with Fluent icons, and remove redundant plaintext consent controls for explicit HTTP and RTSP profiles. Keep the security warning and explicit consent for unverified RTSPS via FFmpeg.
+
+## [11.5.15] - 2026-11-29
+
+- Share the main preview column and splitter between card preview and scanning; place source selection, recognition settings and diagnostics in the left pane and scan controls above the right-hand image. Keep the chosen pane width. Show the saved network protocol even when the camera is stopped, expose HTTP, HTTPS, RTSP, RTSPS and WebRTC individually, and animate the source indicator only during camera connection or retry.
+
+## [11.5.14] - 2026-11-29
+
+- Remove ONVIF discovery, device controls, profile fields and runtime code while preserving saved direct stream profiles. Use distinct Fluent camera management, edit and decoder diagnostics icons. Apply the owner theme, shared footer and compact certificate section to the network camera editor.
+
+## [11.5.13] - 2026-11-29
+
+- Implement the observed direct viewer ICE signaling contract: JSON PATCH to the session /ice resource for each local UDP host RTP candidate and cursor-based GET polling for remote candidates. Stop polling after ICE connects; preserve encrypted transport, existing decoder selection and direct WHEP support. Add JSON framing, cursor and session-path regression checks.
+
+## [11.5.12] - 2026-11-29
+
+- When a viewer session rejects candidate PATCH with HTTP 405 or 501, close the first session and retry once using a fresh peer and a normalized complete ICE offer with real local candidates. Keep TLS and DTLS verification unchanged; report whether the server supplies remote candidates if ICE/DTLS fails. Add complete-offer framing regression checks.
+
+## [11.5.11] - 2026-11-29
+
+- Normalize the actual viewer SDP after the accepted browser-shaped control: preserve native ICE/DTLS identity and codec payload mappings, remove duplicate ICE options and unsupported feedback, use conventional receive-only SDP framing, and correct ICE fragment attribute scope. If rejected, compare H.264-only and H.264/RTX diagnostic offers without negotiating those sessions. Preserve certificate verification and add signaling self-test coverage.
+
+## [11.5.10] - 2026-11-29
+
+- On a viewer H.264 HTTP 415, perform one diagnostic comparison using the observed Firefox-shaped SDP with the current peer identity and the same authenticated HTTP client. Never negotiate the test session; attempt same-origin DELETE when accepted. Report its HTTP status and the native SDP structure with identifiers redacted. Keep real codec negotiation and all certificate checks unchanged.
+
+## [11.5.9] - 2026-11-29
+
+- Preserve the original WebRTC SDP offer and buffer local ICE candidates. For the observed viewer endpoint, send a candidate-free offer and exchange gathered candidates via a bounded, same-origin RFC 8840 PATCH; keep full offers for direct WHEP endpoints. Preserve TLS and DTLS verification, add protocol-stage diagnostics and synthetic signaling regression coverage.
+
+## [11.5.8] - 2026-11-28
+
+- Diagnose WebRTC HTTP 415 using the actual outgoing HTTP/1.1 framing, safe server error text and a non-sensitive SDP shape summary. Keep certificate checks and codec policies unchanged; never record credentials, SDP secrets or media.
+
+## [11.5.7] - 2026-11-28
+
+- Use explicit HTTP/1.1 SDP byte framing and a browser-compatible H.264 offer. On HTTP 415, retry automatic codec negotiation once using H.264 only and a fresh peer; preserve strict manual codec selection and all certificate checks. Report sanitized offer diagnostics and bounded server error hints.
+
+## [11.5.6] - 2026-11-28
+
+- Improve WebRTC viewer CSRF token discovery in headers, named HTML values and endpoint-scoped cookies; distinguish viewer authentication from session authorization and report missing tokens before sending a session request. Preserve all TLS checks and do not expose secrets in diagnostics.
+
+## [11.5.5] - 2026-11-28
+
+- Simplify certificate setup: move manual tools into a collapsed section, offer explicit trust of the actual HTTPS leaf during WebRTC connection testing, and retry once using the confirmed pin. Keep CA import optional and reject later certificate changes.
+
+## [11.5.4] - 2026-11-28
+
+- Offer one-time import of a fingerprint-verified local CA after WebRTC HTTPS certificate mismatch. Store the CA in the device-local DPAPI profile and verify the TLS chain and hostname without changing Windows trust.
+
+## [11.5.3] - 2026-11-28
+
+- Support WebRTC HTTPS trust by exact leaf pin or verified pinned CA chain. Add explicit confirmation of the observed leaf fingerprint without global certificate installation; never silently accept a changed certificate.
+
+## [11.5.2] - 2026-11-28
+
+- Probe the HTTPS peer certificate through the same HTTP TLS stack without sending credentials or accepting the certificate. Show expected and observed SHA-256 fingerprints beside the certificate controls and directly in connection failures; never replace a saved pin automatically.
+
+## [11.5.1] - 2026-11-28
+
+- Show WebRTC certificate controls before entering a URL, place codec selection under video, and report distinct certificate probe and HTTPS validation diagnostics without weakening certificate trust.
+
+## [11.5.0] - 2026-11-28
+
+- Add an experimental receive-only native WebRTC camera transport with HTTPS signaling, existing certificate policy and shared H.264/H.265 decoder pipeline. Browser and FFmpeg are not required.
+- WHEP-style session creation and full local ICE offer; vendor-specific trickle signaling and Native AOT compatibility require validation before release.
+
 ## [11.4.3] - 2026-11-28
 
 - Keep diagnostic card rows complete at responsive widths, add a scan-time card, and align measurement groups on a shared compact grid. Retain hidden secondary metrics and provide an all-metrics view.

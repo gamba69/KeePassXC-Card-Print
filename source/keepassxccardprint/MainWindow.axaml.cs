@@ -221,6 +221,8 @@ public partial class MainWindow : Window
         if(vertical is not null)vertical.ValueChanged+=OnPreviewVerticalScroll;
         _panels = this.FindControl<Grid>("MainPanels")
             ?? throw new InvalidOperationException("MainPanels was not created.");
+        if(this.FindControl<ScannerView>("ApplicationScannerView") is { } scanner && this.FindControl<ContentControl>("ScannerPreviewHost") is { } scannerHost)
+            scannerHost.Content=scanner.PreviewContent;
         // Explicitly keep ordinary system chrome; never enter FullScreen.
         WindowDecorations = WindowDecorations.Full;
         ExtendClientAreaToDecorationsHint = false;
@@ -388,7 +390,11 @@ public partial class MainWindow : Window
             {
                 UiText.Apply(this, translateText: false);
                 if (_vm.ActiveTab == ShellViewModel.ScannerTabIndex && this.FindControl<ScannerView>("ApplicationScannerView") is { } scanner)
+                {
+                    if(this.FindControl<ContentControl>("ScannerPreviewHost") is { } host && !ReferenceEquals(host.Content,scanner.PreviewContent))
+                        host.Content=scanner.PreviewContent;
                     await scanner.ActivateAsync(_settings, () => PreferencesChanged(this, EventArgs.Empty));
+                }
             }, DispatcherPriority.Loaded);
         }
         if (e.PropertyName == nameof(ShellViewModel.SelectedLanguage))
@@ -1336,9 +1342,13 @@ public partial class MainWindow : Window
         RefreshPreviewScrollbars();
     }
 
+    // Do not let the hidden card viewport's zero size change its zoom or pan.
+    private Size? _lastPrintViewportSize;
     private void OnPreviewViewportSizeChanged(object? sender,SizeChangedEventArgs e)
     {
-        if(sender is not Canvas viewport)return;
+        if(!_vm.PrintPreviewActive||sender is not Canvas viewport||e.NewSize.Width<=0||e.NewSize.Height<=0)return;
+        var previous=_lastPrintViewportSize??(e.PreviousSize.Width>0&&e.PreviousSize.Height>0?e.PreviousSize:e.NewSize);
+        _lastPrintViewportSize=e.NewSize;
         if(!_previewOriginInitialized)
         {
             EnsurePreviewOrigin(viewport);
@@ -1351,11 +1361,11 @@ public partial class MainWindow : Window
         }
         // Keep the same document position at the centre while resizing a pane.
         _previewZoomAnchor=new Point(
-            _previewZoomAnchor.X+(e.NewSize.Width-e.PreviousSize.Width)/2d,
-            _previewZoomAnchor.Y+(e.NewSize.Height-e.PreviousSize.Height)/2d);
+            _previewZoomAnchor.X+(e.NewSize.Width-previous.Width)/2d,
+            _previewZoomAnchor.Y+(e.NewSize.Height-previous.Height)/2d);
         _previewOrigin=new Point(
-            _previewOrigin.X+(e.NewSize.Width-e.PreviousSize.Width)/2d,
-            _previewOrigin.Y+(e.NewSize.Height-e.PreviousSize.Height)/2d);
+            _previewOrigin.X+(e.NewSize.Width-previous.Width)/2d,
+            _previewOrigin.Y+(e.NewSize.Height-previous.Height)/2d);
         ApplyPreviewOrigin();
     }
 
