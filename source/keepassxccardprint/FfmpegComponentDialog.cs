@@ -18,7 +18,7 @@ internal static class FfmpegComponentDialog
         var win=new Window{Title="FFmpeg",Width=520,MinWidth=420,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,WindowDecorations=WindowDecorations.Full,ShowInTaskbar=false};
         PrintWindowIcons.Attach(win);
         var stack=new StackPanel{Spacing=9,Margin=new Thickness(14)};win.Content=stack;
-        stack.Children.Add(new TextBlock{Text=T("Альтернативный движок сетевых камер. Не нужен для встроенного SharpRTSP / Media Foundation.","Альтернативний рушій мережевих камер. Не потрібний для вбудованого SharpRTSP / Media Foundation.","Optional network-camera engine. Not required by built-in SharpRTSP / Media Foundation."),TextWrapping=TextWrapping.Wrap});
+        stack.Children.Add(new TextBlock{Text=T("Альтернативный движок RTSP и SRT. Не нужен для встроенных транспортов и декодеров.","Альтернативний рушій RTSP та SRT. Не потрібний для вбудованих транспортів і декодерів.","Alternative RTSP and SRT engine. Not required by built-in transports and decoders."),TextWrapping=TextWrapping.Wrap});
         var installed=new TextBlock();stack.Children.Add(installed);
         stack.Children.Add(new TextBlock{Text=T("Доступная версия: ","Доступна версія: ","Available version: ")+NetworkFfmpegManager.Version});
         stack.Children.Add(new TextBlock{Text=T("Загрузка: ","Завантаження: ","Download: ")+$"{NetworkFfmpegManager.ArchiveBytes/1024.0/1024:0.#} MiB · SHA-256 · LGPL",TextWrapping=TextWrapping.Wrap,FontSize=11});

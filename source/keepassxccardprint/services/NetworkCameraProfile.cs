@@ -27,6 +27,31 @@ internal sealed class NetworkCameraProfile
     public string Decoder { get; set; } = "auto";
     public bool DecoderFallback { get; set; } = false;
     public bool RtspUdp { get; set; } // plaintext RTSP only; never available for RTSPS
+    public string SrtPassphrase { get; set; } = ""; // separate DPAPI-protected field, never part of the saved URL
+    public int SrtLatencyMs { get; set; } = 500;
+    internal bool Srt => Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&uri.Scheme=="srt";
+    internal bool SrtEncrypted => Srt&&SrtPassphrase.Length>0;
+    internal bool UsesFfmpeg => !WebRtc&&Engine=="ffmpeg"&&Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&(uri.Scheme is "rtsp" or "rtsps" or "srt");
+    internal bool UsesNativeVideoDecoder => Srt&&Engine=="srt"||Engine=="sharp"&&(WebRtc||Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&(uri.Scheme is "rtsp" or "rtsps"));
+    internal const int SrtMinPassphraseBytes=10, SrtMaxPassphraseBytes=80;
+    internal enum SrtPassphraseIssue { None, TooShort, TooLong, InvalidCharacters }
+    // SRTO_PASSPHRASE takes an explicit byte length; count UTF-8, not UTF-16 chars.
+    internal static SrtPassphraseIssue CheckSrtPassphrase(string value,out int byteCount)
+    {
+        byteCount=0;
+        if(value.Length==0)return SrtPassphraseIssue.None;
+        if(value.Any(char.IsControl))return SrtPassphraseIssue.InvalidCharacters;
+        try{byteCount=new System.Text.UTF8Encoding(false,true).GetByteCount(value);}
+        catch(System.Text.EncoderFallbackException){return SrtPassphraseIssue.InvalidCharacters;}
+        if(byteCount<SrtMinPassphraseBytes)return SrtPassphraseIssue.TooShort;
+        if(byteCount>SrtMaxPassphraseBytes)return SrtPassphraseIssue.TooLong;
+        return SrtPassphraseIssue.None;
+    }
+    internal static bool ValidSrtPassphrase(string value)=>CheckSrtPassphrase(value,out _)==SrtPassphraseIssue.None;
+    internal static bool ValidSrtEndpoint(Uri? uri)=>uri is {IsAbsoluteUri:true,Scheme:"srt"}&&
+        !string.IsNullOrWhiteSpace(uri.Host)&&uri.HostNameType!=UriHostNameType.Unknown&&
+        uri.Port is >=1 and <=65535&&uri.UserInfo.Length==0&&uri.Fragment.Length==0&&
+        uri.Query.Length==0&&uri.AbsolutePath is "" or "/";
 
     internal string ProtocolLabel => WebRtc ? "WebRTC" : Uri.TryCreate(Address,UriKind.Absolute,out var uri) ? uri.Scheme.ToUpperInvariant() : "?";
     internal static bool IsGuardianEyeViewer(Uri uri) => uri.AbsolutePath.EndsWith("/ge/webrtc/",StringComparison.Ordinal);
@@ -63,12 +88,21 @@ internal sealed class NetworkCameraProfile
     {
         uri = null!;
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 80 || Address.Length > 2048 || User.Length > 128 || Password.Length > 512 ||
-            !Uri.TryCreate(Address.Trim(), UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https" or "rtsp" or "rtsps") ||
+            !Uri.TryCreate(Address.Trim(), UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https" or "rtsp" or "rtsps" or "srt") ||
             string.IsNullOrWhiteSpace(parsed.Host) || parsed.UserInfo.Length != 0 || parsed.Fragment.Length != 0 ||
             parsed.HostNameType == UriHostNameType.Unknown || parsed.Port == 0 || Fps is < 1 or > 12 || TimeoutSeconds is < 3 or > 60 ||
             User.Any(char.IsControl) || Password.Any(char.IsControl) || (User.Length == 0 && Password.Length > 0) ||
             User.Contains(':') || (parsed.Scheme is "http" or "rtsp") && !AllowPlaintext) return false;
-        if (Engine is not ("sharp" or "ffmpeg")) return false;
+        if (Engine is not ("sharp" or "ffmpeg" or "srt")) return false;
+        if (parsed.Scheme=="srt")
+        {
+            // Only a caller endpoint; never allow URI options to override encryption or mode.
+            if(WebRtc||Engine is not ("srt" or "ffmpeg")||!ValidSrtEndpoint(parsed)||
+                User.Length!=0||Password.Length!=0||RtspUdp||
+                Pin.Length!=0||CaFile.Length!=0||WebRtcCaCertificate.Length!=0||
+                SrtLatencyMs is <20 or >10000||!ValidSrtPassphrase(SrtPassphrase))return false;
+        }
+        else if(SrtPassphrase.Length!=0||Engine=="srt")return false;
         if (WebRtcCodec is not ("auto" or "h264" or "h265")) return false;
         if (WebRtcSignaling is not ("" or "whep" or "guardian-eye")) return false;
         if (WebRtc && WebRtcSignalingMode=="guardian-eye" && !IsGuardianEyeViewer(parsed)) return false;

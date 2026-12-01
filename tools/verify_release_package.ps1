@@ -32,11 +32,23 @@ try {
             $names = @($archive.Entries | ForEach-Object { $_.FullName })
             foreach ($required in @('KeePassXCCardPrint.exe', 'KpcXpsBridge.dll',
                 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'KpcVideoBridge.dll', 'libde265.dll',
-                'KpcVendorVideo.dll', 'libvpl.dll', 'licenses/vendor-video/oneVPL-LICENSE.txt',
-                'licenses/vendor-video/oneVPL-third-party-programs.txt', 'licenses/vendor-video/AMF-LICENSE.txt',
-                'licenses/vendor-video/NVIDIA-dynlink_cuda.h.txt', 'licenses/vendor-video/NVIDIA-dynlink_cuviddec.h.txt', 'licenses/vendor-video/NVIDIA-dynlink_nvcuvid.h.txt',
-                'licenses/libde265/COPYING.txt', 'licenses/libde265/libde265-1.1.3.tar.gz', 'licenses/libde265/build-libde265.ps1')) {
+                'KpcVendorVideo.dll', 'libvpl.dll', 'KpcSrtBridge.dll')) {
                 if ($names -cnotcontains $required) { throw "Missing packaged file: $required" }
+            }
+            $noticeEntry = $archive.GetEntry('THIRD_PARTY_NOTICES.md')
+            $noticeReader = [System.IO.StreamReader]::new($noticeEntry.Open())
+            try { $noticeText = $noticeReader.ReadToEnd() }
+            finally { $noticeReader.Dispose() }
+            foreach ($requiredNotice in @('## libde265 1.1.3 - COPYING',
+                'GNU LESSER GENERAL PUBLIC LICENSE', 'GNU GENERAL PUBLIC LICENSE',
+                '## Intel oneVPL - LICENSE', '## Intel oneVPL - third-party-programs.txt',
+                '## AMD AMF - LICENSE', '## NVIDIA - dynlink_cuda.h',
+                '## NVIDIA - dynlink_cuviddec.h', '## NVIDIA - dynlink_nvcuvid.h',
+                'https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz',
+                'tools/build-libde265.ps1', '## SRT dependency - libsrt',
+                '## SRT dependency - openssl', 'tools/build-srt.ps1',
+                'ed403b337098c6dab8fbdf4dfdba9ec89612eb27')) {
+                if (-not $noticeText.Contains($requiredNotice)) { throw "Missing video license/source notice: $requiredNotice" }
             }
             $fontEntries = @($names | Where-Object { $_ -match '^fonts/[^/]+[.]ttf$' })
             if ($fontEntries.Count -ne 8) {
@@ -51,6 +63,10 @@ try {
             foreach ($entry in $archive.Entries) {
                 $name = $entry.FullName
                 if (-not $unique.Add($name)) { throw "Duplicate ZIP entry: $name" }
+                if ($name -match '(?i)^licenses/' -or
+                    $name -match '(?i)[.](?:ps1|psm1|psd1|bat|cmd|sh|c|cc|cpp|h|hpp|cs|zip|tar|gz|7z|rar)$') {
+                    throw "Development or obsolete license entry in binary ZIP: $name"
+                }
                 $absolutePath = $name.StartsWith('/') -or ($name -match '^[A-Za-z]:')
                 $parentTraversal = $name -match '(?:^|/)[.][.](?:/|$)'
                 $backslashPath = $name.Contains('\')

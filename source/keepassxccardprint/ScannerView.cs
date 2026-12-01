@@ -597,7 +597,7 @@ public sealed class ScannerView : UserControl
         if(choice.Profile is null&&_settings.ScannerCameraName!=choice.Key){_settings.ScannerCameraName=choice.Key;_preferencesChanged?.Invoke();}
     }
     private VideoCharacteristics[] Characteristics()=>LocalIndex>=0&&LocalIndex<_descriptors.Length?_descriptors[LocalIndex].Characteristics:[];
-    private bool UsesSharpRtsp=>SelectedProfile is { Engine:"sharp" } p&&Uri.TryCreate(p.Address,UriKind.Absolute,out var u)&&(p.WebRtc||u.Scheme is "rtsp" or "rtsps");
+    private bool UsesSharpRtsp=>SelectedProfile?.UsesNativeVideoDecoder==true;
     private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine+"\n"+p.WebRtc+"\n"+p.WebRtcCodec+"\n"+p.WebRtcSignalingMode;
     private string? CurrentStreamCodec=>SelectedProfile is { } p&&_codecProfileKey==CodecKey(p)?_streamCodec:null;
     private int _decoderRefreshVersion;
@@ -943,14 +943,14 @@ public sealed class ScannerView : UserControl
     private async Task StartNetwork(NetworkCameraProfile profile)
     {
         if(!_active||!_profileStoreOk||!profile.Validate(out var uri)){_sourceError=T("Проверьте профиль через шестерёнку рядом со списком камер.","Перевірте профіль через шестерню біля списку камер.","Check the profile using the settings button next to the camera list.");return;}
-        if(profile.Engine=="ffmpeg"&&(uri.Scheme is "rtsp" or "rtsps")&&!NetworkFfmpegManager.IsReady)
+        if(profile.UsesFfmpeg&&!NetworkFfmpegManager.IsReady)
         {
             if(Owner is not { } owner)return;
             await FfmpegComponentDialog.Show(owner);if(!NetworkFfmpegManager.IsReady||!_active)return;
         }
         int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
         int generation=_generation;_cameraLive=true;_lastPreview=0;_scanSequence=0;RememberCamera();
-        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
+        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":profile.Srt?(profile.UsesFfmpeg?"FFmpeg":"Haivision SRT"):uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
         Localize();UpdateControls();
         _networkTask=Task.Run(async ()=>
@@ -1003,6 +1003,7 @@ public sealed class ScannerView : UserControl
                 engine=profile.ProtocolLabel switch
                 {
                     "WebRTC"=>"SIPSorcery",
+                    "SRT"=>profile.UsesFfmpeg?"FFmpeg / SRT":"Haivision SRT",
                     "RTSP" or "RTSPS"=>profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP",
                     "HTTP" or "HTTPS"=>T("Встроенный (HTTP)","Вбудований (HTTP)","Built-in (HTTP)"),
                     _=>""
@@ -1022,10 +1023,10 @@ public sealed class ScannerView : UserControl
         if(!_transportStatus.IsVisible||profile is null){_networkProtection.IsVisible=false;return;}
         string protocol=profile.ProtocolLabel;
         if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;return;}
-        bool plain=protocol is "HTTP" or "RTSP";
+        bool plain=(protocol is "HTTP" or "RTSP")||protocol=="SRT"&&!profile.SrtEncrypted;
         bool unverified=protocol=="RTSPS"&&profile.Engine=="ffmpeg";
         bool verified=!plain&&!unverified&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
-        string configured=protocol=="WebRTC"?"HTTPS + DTLS-SRTP":"TLS";
+        string configured=protocol=="WebRTC"?"HTTPS + DTLS-SRTP":protocol=="SRT"?"SRT / AES":"TLS";
         string message=plain?T("Без шифрования","Без шифрування","Unencrypted"):
             unverified?T("Защита не подтверждена","Захист не підтверджено","Protection unverified"):
             verified?T("Защита проверена","Захист перевірено","Protection verified"):
@@ -1043,10 +1044,10 @@ public sealed class ScannerView : UserControl
     {
         _networkStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&NetworkLive&&_networkFormat.Length>0;
         if(!NetworkLive){_networkStatus.Text=_networkTechnical.Text="";_networkTechnical.IsVisible=false;ToolTip.SetTip(_networkStatus,null);UpdateTransportSummary();return;}
-        bool plain=_networkProtocol is "HTTP" or "RTSP";bool unverified=_networkProtocol=="RTSPS"&&_networkEngine=="FFmpeg";
+        bool plain=(_networkProtocol is "HTTP" or "RTSP")||_networkProtocol=="SRT"&&SelectedProfile?.SrtEncrypted!=true;bool unverified=_networkProtocol=="RTSPS"&&_networkEngine=="FFmpeg";
         string protection=unverified?T("Защита потока не подтверждена.","Захист потоку не підтверджено.","Transport protection is not verified."):
             plain?T("Без шифрования. Кадры и учётные данные могут быть перехвачены.","Без шифрування. Кадри й облікові дані можуть бути перехоплені.","Unencrypted. Frames and credentials may be intercepted."):
-            _networkTls?T("TLS проверен","TLS перевірено","TLS verified"):T("TLS ещё не подтверждён","TLS ще не підтверджено","TLS not yet verified");
+            _networkProtocol=="SRT"?(_networkTls?T("SRT: шифрование проверено","SRT: шифрування перевірено","SRT: encryption verified"):T("SRT: шифрование ещё не проверено","SRT: шифрування ще не перевірено","SRT: encryption not yet verified")):_networkTls?T("TLS проверен","TLS перевірено","TLS verified"):T("TLS ещё не подтверждён","TLS ще не підтверджено","TLS not yet verified");
         // The protocol is already visible in the selector. Only display observed format.
         string format=_networkFormat;
         foreach(string prefix in new[]{_networkProtocol,_networkEngine})

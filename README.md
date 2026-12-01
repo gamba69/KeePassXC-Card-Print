@@ -115,11 +115,14 @@ and its Windows access permissions.
 
 **Build from source:** Windows x64; a patched .NET 10 SDK; Visual Studio 2022
 or newer Build Tools with MSVC x64 and the Windows SDK; PowerShell 5.1; and
-internet access for NuGet packages. All eight specialist variable TTF fonts
+internet access for NuGet and pinned native dependencies on cache misses. All eight specialist variable TTF fonts
 and their OFL licenses are included in this repository; no font downloads occur. Refer to [Building](docs/building.md) for precise steps.
 
 A local `build.bat` publishes the runnable application to `publish/` and the
 verified portable ZIP plus SHA-256 to `dist/` (both excluded from Git).
+It uses Native AOT and reuses unchanged native libraries, skipping functional
+self-tests. Use `build.bat release` for all tests, `build.bat clean` to rebuild
+from scratch, and `clean.bat` to delete generated files without building.
 GitHub Actions automatically builds and tests pushes and pull requests on
 Windows; releases are created and published only through the separate manual
 [release procedure](docs/releasing.md).

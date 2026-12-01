@@ -37,10 +37,14 @@ if ($LASTEXITCODE -ne 0) { throw 'libde265 installation failed.' }
 $dll = Join-Path $install 'bin\libde265.dll'
 if (-not (Test-Path $dll -PathType Leaf)) { throw 'libde265 shared DLL missing.' }
 Copy-Item -LiteralPath $dll -Destination (Join-Path $PublishDirectory 'libde265.dll') -Force
-# Include complete corresponding source, licence and exact build recipe in every release.
-$notices = Join-Path $PublishDirectory 'licenses\libde265'
-New-Item -ItemType Directory -Path $notices -Force | Out-Null
-Copy-Item -LiteralPath $archive -Destination $notices -Force
-Copy-Item -LiteralPath (Join-Path $source 'COPYING') -Destination (Join-Path $notices 'COPYING.txt') -Force
-Copy-Item -LiteralPath $PSCommandPath -Destination $notices -Force
-Write-Host "[PASS] libde265 $version shared decoder, source and LGPL licence packaged." -ForegroundColor Green
+# Keep development files in the build tree. COPYING contains both the LGPLv3
+# and GPLv3 texts; preserve it verbatim in the consolidated release notices.
+$copying = [System.IO.File]::ReadAllText((Join-Path $source 'COPYING'))
+if ($copying -notmatch 'GNU LESSER GENERAL PUBLIC LICENSE' -or
+    $copying -notmatch 'GNU GENERAL PUBLIC LICENSE') {
+    throw 'libde265 COPYING must contain both LGPL and GPL license texts.'
+}
+$notice = "## libde265 $version - COPYING`n`n$copying`n"
+[System.IO.File]::WriteAllText((Join-Path $BuildDirectory 'libde265-notices.txt'),
+    $notice, [System.Text.UTF8Encoding]::new($false))
+Write-Host "[PASS] libde265 $version shared decoder and full license notices prepared." -ForegroundColor Green

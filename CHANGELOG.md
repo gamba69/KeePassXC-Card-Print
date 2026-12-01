@@ -1,5 +1,33 @@
 # Changelog
 
+## [11.5.30] - 2026-12-01
+
+- Retry pinned vcpkg tool downloads using fresh HTTPS asset URLs and alternate download methods, validate the official release asset digest before execution, and preserve valid port checkouts and native caches on download failure. Support verified manual recovery.
+
+## [11.5.29] - 2026-12-01
+
+- Compile XPS and Media Foundation bridges outside the native cache payload directory; stage only the validated DLL, excluding MSVC import libraries and export files. Preserve strict cache validation and all build modes.
+
+## [11.5.28] - 2026-12-01
+
+- Add fast incremental Native AOT builds, release and clean modes, verified per-component native caches, persistent local vcpkg caches, safe cleanup-only command, build timings, and trusted CI cache reuse. Preserve all security and release-package checks in every build mode.
+
+## [11.5.27] - 2026-12-01
+
+- Clarify SRT endpoint and passphrase validation with immediate feedback, support the actual libsrt 10–80 UTF-8 byte passphrase range across managed and native layers, and hide FFmpeg controls for the native transport.
+
+## [11.5.26] - 2026-12-01
+
+- Add native SRT network cameras: bundled encrypted Haivision libsrt transport, bounded MPEG-TS demux and existing adaptive H.264/HEVC decoder selection. FFmpeg is optional. Add per-profile passphrase and latency, receive key-state verification, loopback and demux regression tests, and consolidated licensing. No plaintext fallback.
+
+## [11.5.25] - 2026-12-01
+
+- Retry transient native build directory cleanup failures on Windows. If the previous tree remains locked, build in a fresh isolated directory without reusing stale native binaries, then clean the temporary tree after successful release verification.
+
+## [11.5.24] - 2026-12-01
+
+- Restore compatibility with the existing strict updater file policy: ship video runtime DLLs and consolidated full license notices, not source archives, SDK headers or build scripts. Provide exact LGPL source and matching build recipe links. Verify the final release ZIP and checksum with the production Native AOT updater before publication.
+
 ## [11.5.23] - 2026-11-29
 
 - Standardize localized camera terminology: Transport, Decoder and Codec. Separate the preview status from recognition-pass diagnostics, retain successful live results for at least three seconds, and limit network telemetry refresh to once per second.

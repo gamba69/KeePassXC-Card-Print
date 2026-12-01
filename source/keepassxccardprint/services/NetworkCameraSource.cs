@@ -25,6 +25,7 @@ internal static class NetworkCameraSource
         if (!profile.Validate(out var uri)) throw new NetworkCameraException(NetworkCameraState.Unsupported);
         bool rtsp = uri.Scheme is "rtsp" or "rtsps";
         bool tls = uri.Scheme is "https" or "rtsps";
+        bool srt=uri.Scheme=="srt";
         int reconnects = 0;
         if (ct.IsCancellationRequested) return;
         diagnostic?.Invoke("");status(NetworkCameraState.Connecting,reconnects);
@@ -46,11 +47,12 @@ internal static class NetworkCameraSource
                         long now = watch.ElapsedMilliseconds;
                         double? interval = received ? Math.Max(1,now-previous) : null;
                         double? fps = interval is double ms ? 1000/ms : null;
-                        double? kbps = !rtsp && interval is double dt ? payloadBytes*8.0/dt : null;
+                        double? kbps = !rtsp && !srt && interval is double dt ? payloadBytes*8.0/dt : null;
                         previous = now;
                         if(!received){diagnostic?.Invoke("");status(NetworkCameraState.Receiving,reconnects);}
                         received = true;
-                        frame(bitmap,new(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,tls && !(rtsp && profile.Engine=="ffmpeg"),w,h,decodeMs));
+                        // Native SRT verifies receive KM state on every read; optional FFmpeg requires enforced encryption.
+                        frame(bitmap,new(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,(tls && !(rtsp && profile.Engine=="ffmpeg")) || (srt && profile.SrtEncrypted),w,h,decodeMs));
                         handedOff = true;
                         return once;
                     }
@@ -58,7 +60,8 @@ internal static class NetworkCameraSource
                 }
                 if (profile.WebRtc) await WebRtcNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
                 else if (rtsp && profile.Engine=="sharp") await SharpNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
-                else if (rtsp) await ReadRtsp(profile,uri,Emit,ct).ConfigureAwait(false);
+                else if (srt&&profile.Engine=="srt") await SrtNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec).ConfigureAwait(false);
+                else if (rtsp||srt) await ReadFfmpeg(profile,uri,Emit,ct).ConfigureAwait(false);
                 else await ReadHttp(profile,uri,Emit,ct).ConfigureAwait(false);
                 if (once && received) return;
                 throw new NetworkCameraException(NetworkCameraState.Error);
@@ -213,26 +216,45 @@ internal static class NetworkCameraSource
         }
     }
 
-    private static async Task ReadRtsp(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct)
+    // Keep protocol options separate from the endpoint; no URL query can override them.
+    internal static string[] SrtInputOptions(NetworkCameraProfile p)
+    {
+        var culture=System.Globalization.CultureInfo.InvariantCulture;
+        var options=new List<string>{"-protocol_whitelist","srt,udp,pipe","-mode","caller","-transtype","live",
+            "-latency",(p.SrtLatencyMs*1000L).ToString(culture),
+            "-connect_timeout",(p.TimeoutSeconds*1000L).ToString(culture),
+            "-timeout",(p.TimeoutSeconds*1_000_000L).ToString(culture),"-enforced_encryption","1"};
+        // FFmpeg CLI arguments can be inspected locally; never expose them in app diagnostics.
+        if(p.SrtEncrypted)options.AddRange(["-passphrase",p.SrtPassphrase]);
+        options.AddRange(["-f","mpegts"]);
+        return options.ToArray();
+    }
+    private static async Task ReadFfmpeg(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct)
     {
         using var lease=NetworkFfmpegManager.AcquireRuntime();
-        // No shell, no PATH resolution, no external files as output. Video only; TCP interleaved.
+        if(p.Srt)await NetworkFfmpegManager.RequireSrtAsync(ct).ConfigureAwait(false);
+        // No shell, no PATH resolution, no external files as output. Video only.
         var start=new ProcessStartInfo(Decoder){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=Path.GetDirectoryName(Decoder)!};
         // Avoid inherited proxy/debug/FFmpeg report settings.
         foreach(var key in start.Environment.Keys.Where(k=>k.Contains("proxy",StringComparison.OrdinalIgnoreCase)||k.Equals("FFREPORT",StringComparison.OrdinalIgnoreCase)||k.Equals("SSLKEYLOGFILE",StringComparison.OrdinalIgnoreCase)).ToArray())start.Environment.Remove(key);
         void Add(params string[] args){foreach(var arg in args)start.ArgumentList.Add(arg);}
-        Add("-hide_banner","-loglevel","error","-nostdin","-nostats","-rtsp_transport",p.RtspUdp?"udp":"tcp","-allowed_media_types","video","-timeout",(p.TimeoutSeconds*1_000_000L).ToString(System.Globalization.CultureInfo.InvariantCulture),"-max_pixels",MaxPixels.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        Add("-protocol_whitelist",p.RtspUdp?"rtsp,rtsps,tcp,tls,rtp,udp,pipe":"rtsp,rtsps,tcp,tls,rtp,pipe","-f","rtsp");
-        if(p.RtspUdp)Add("-rtsp_flags","filter_src");
-        if(uri.Scheme=="rtsps")
+        Add("-hide_banner","-loglevel","error","-nostdin","-nostats","-max_pixels",MaxPixels.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if(p.Srt)Add(SrtInputOptions(p));
+        else
         {
-            Add("-tls_verify","1","-verifyhost",uri.IdnHost);
-            if(p.CaFile.Length>0)Add("-ca_file",p.CaFile);
+            Add("-rtsp_transport",p.RtspUdp?"udp":"tcp","-allowed_media_types","video","-timeout",(p.TimeoutSeconds*1_000_000L).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Add("-protocol_whitelist",p.RtspUdp?"rtsp,rtsps,tcp,tls,rtp,udp,pipe":"rtsp,rtsps,tcp,tls,rtp,pipe","-f","rtsp");
+            if(p.RtspUdp)Add("-rtsp_flags","filter_src");
+            if(uri.Scheme=="rtsps")
+            {
+                Add("-tls_verify","1","-verifyhost",uri.IdnHost);
+                if(p.CaFile.Length>0)Add("-ca_file",p.CaFile);
+            }
         }
         // FFmpeg accepts RTSP Basic/Digest credentials in the input URI; visible to local process inspectors.
         var address=new UriBuilder(uri);
         if(p.User.Length>0){address.UserName=Uri.EscapeDataString(p.User);address.Password=Uri.EscapeDataString(p.Password);}
-        Add("-i",address.Uri.AbsoluteUri,"-map","0:v:0","-an","-sn","-dn","-vf",$"select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1/{p.Fps})","-fps_mode","passthrough","-c:v","bmp","-pix_fmt","bgra","-f","image2pipe","pipe:1");
+        Add("-i",p.Srt?uri.GetLeftPart(UriPartial.Authority):address.Uri.AbsoluteUri,"-map","0:v:0","-an","-sn","-dn","-vf",$"select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1/{p.Fps})","-fps_mode","passthrough","-c:v","bmp","-pix_fmt","bgra","-f","image2pipe","pipe:1");
         using var process=Process.Start(start)??throw new NetworkCameraException(NetworkCameraState.DecoderMissing);
         void Kill(){try{if(!process.HasExited)process.Kill(entireProcessTree:true);}catch{}}
         using var registration=ct.Register(Kill);
@@ -270,7 +292,7 @@ internal static class NetworkCameraSource
             {
                 var s=new string(chunk,0,n);
                 if(s.Contains("certificate",StringComparison.OrdinalIgnoreCase)||s.Contains("TLS",StringComparison.OrdinalIgnoreCase))state=NetworkCameraState.Certificate;
-                else if(s.Contains("401 Unauthorized",StringComparison.OrdinalIgnoreCase)||s.Contains("403 Forbidden",StringComparison.OrdinalIgnoreCase))state=NetworkCameraState.Authentication;
+                else if(s.Contains("Incorrect passphrase",StringComparison.OrdinalIgnoreCase)||s.Contains("password required or unexpected",StringComparison.OrdinalIgnoreCase)||s.Contains("BADSECRET",StringComparison.OrdinalIgnoreCase)||s.Contains("401 Unauthorized",StringComparison.OrdinalIgnoreCase)||s.Contains("403 Forbidden",StringComparison.OrdinalIgnoreCase))state=NetworkCameraState.Authentication;
                 else if(s.Contains("timed out",StringComparison.OrdinalIgnoreCase))state=NetworkCameraState.Timeout;
             }
         }

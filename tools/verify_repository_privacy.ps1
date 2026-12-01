@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 
 try {
     $rootPath = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).Path
-    $skipDirectories = @('.git', '.vs', '.idea', 'bin', 'obj', 'publish', 'dist',
+    $skipDirectories = @('.git', '.vs', '.idea', 'bin', 'obj', 'publish', 'dist', '.build-cache',
                          'data', 'out', 'backups', 'templates', 'print-tracking',
                          'logs', 'screenshots', 'captures', 'debug-dumps')
     $blockedExact = @('ui-shell.json', 'vault-state.json', 'appearance.json',

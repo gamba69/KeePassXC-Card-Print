@@ -167,6 +167,40 @@ internal static class ScannerSelfTests
             // Network source contract: profile policy, split JPEG/MJPEG and concatenated PNGs.
             var profile=new NetworkCameraProfile{Name="Synthetic",Address="rtsp://127.0.0.1:8554/demo"};
             Require(profile.Engine=="sharp","native RTSP is default");
+            var srt=new NetworkCameraProfile{Name="SRT",Address="srt://127.0.0.1:9000",Engine="srt"};
+            Require(srt.Validate(out _)&&!srt.SrtEncrypted&&!srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"SRT native plaintext caller");
+            srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
+            srt.Engine="ffmpeg";Require(srt.Validate(out _)&&srt.UsesFfmpeg&&!srt.UsesNativeVideoDecoder,"SRT optional FFmpeg caller");
+            var srtArgs=NetworkCameraSource.SrtInputOptions(srt);
+            Require(srtArgs.Contains("-enforced_encryption")&&srtArgs[Array.IndexOf(srtArgs,"-enforced_encryption")+1]=="1"&&
+                srtArgs[Array.IndexOf(srtArgs,"-passphrase")+1]==srt.SrtPassphrase&&srtArgs.Contains("500000"),"SRT enforced encryption and latency");
+            srt.SrtPassphrase="short";Require(!srt.Validate(out _),"SRT rejects short password");
+            foreach(string engineId in new[]{"srt","ffmpeg"})
+            {
+                srt.Engine=engineId;
+                foreach(int count in new[]{0,9,10,64,65,80,81})
+                {
+                    srt.SrtPassphrase=new string('x',count);
+                    bool expected=count==0||count is >=10 and <=80;
+                    Require(srt.Validate(out _)==expected,"SRT passphrase boundary: "+engineId+" / "+count);
+                }
+                srt.SrtPassphrase=new string('я',40);Require(srt.Validate(out _),"SRT 80 UTF-8 bytes");
+                srt.SrtPassphrase=new string('я',41);Require(!srt.Validate(out _),"SRT rejects 82 UTF-8 bytes");
+                srt.SrtPassphrase="0123456789\u0000";Require(!srt.Validate(out _),"SRT rejects embedded NUL");
+                srt.SrtPassphrase="0123456789\ud800";Require(!srt.Validate(out _),"SRT rejects invalid Unicode");
+            }
+            Require(NetworkCameraProfile.CheckSrtPassphrase("12345678",out int srtBytes)==NetworkCameraProfile.SrtPassphraseIssue.TooShort&&srtBytes==8,"SRT exact length diagnostic");
+            Require(NetworkCameraProfile.CheckSrtPassphrase(new string('x',81),out srtBytes)==NetworkCameraProfile.SrtPassphraseIssue.TooLong&&srtBytes==81,"SRT exact maximum diagnostic");
+            Require(NetworkCameraProfile.ValidSrtEndpoint(new Uri("srt://127.0.0.1:9000")),"SRT valid endpoint");
+            foreach(string address in new[]{"srt://127.0.0.1","srt://127.0.0.1:0","srt://127.0.0.1:9000?mode=listener","srt://user@127.0.0.1:9000","srt://127.0.0.1:9000/path","srt://127.0.0.1:9000#fragment"})
+                Require(!NetworkCameraProfile.ValidSrtEndpoint(new Uri(address)),"SRT rejects invalid endpoint");
+            srt.SrtPassphrase="";Require(!NetworkCameraSource.SrtInputOptions(srt).Contains("-passphrase"),"SRT empty password");
+            srt.Address="srt://127.0.0.1:9000?enforced_encryption=0";Require(!srt.Validate(out _),"SRT rejects URL option override");
+            srt.Address="srt://127.0.0.1";Require(!srt.Validate(out _),"SRT explicit port");
+            srt.Address="srt://127.0.0.1:9000";srt.SrtLatencyMs=0;Require(!srt.Validate(out _),"SRT latency limits");
+            srt.SrtLatencyMs=500;srt.Engine="sharp";Require(!srt.Validate(out _),"SRT rejects RTSP engine");
+            srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
+            SrtDemuxSelfTests.Run();
             Require(!profile.Validate(out _),"plaintext camera requires opt-in");
             profile.AllowPlaintext=true;Require(profile.Validate(out _),"explicit plaintext camera");
             profile.RtspUdp=true;Require(profile.Validate(out _),"plaintext RTSP UDP");

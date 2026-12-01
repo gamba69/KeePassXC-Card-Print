@@ -172,6 +172,27 @@ No frames are intentionally written to disk. Profile settings do not roam.
   TLS verification and TCP but the RTSP demuxer can follow redirects, so transport
   protection is not asserted by Card Print; requires explicit demo-only permission.
   No automatic fallback or removal of an existing TLS pin occurs.
+- SRT (11.5.26): set the camera (for example, CyanCamera) to SRT Listener and
+  Card Print connects as Caller. Enter `srt://192.168.1.100:9000` with the actual
+  host and port, without credentials, path or query options. The default engine
+  is built-in Haivision libsrt 1.5.7 (encrypted), a bounded MPEG-TS demultiplexer
+  and the existing adaptive AVC/HEVC decoder pipeline (Media Foundation, NVDEC,
+  Quick Sync, AMF, libde265). The first program and its first H.264/HEVC stream are
+  selected; 188-byte MPEG-TS packets only, no audio or other containers. FFmpeg
+  is an alternative engine when installed, not a required component. No automatic
+  transport or decoder-engine fallback to FFmpeg. Configure latency in milliseconds
+  (default 500), FPS limit, timeout and reconnect as usual. Leave the separate
+  passphrase field empty only for unencrypted demo streams; otherwise enter the
+  camera's passphrase (10–80 UTF-8 bytes). Profiles are local and DPAPI-protected.
+  The native engine does not put the passphrase in any process command line; the
+  optional FFmpeg engine does. Both ends must agree on encryption; the native
+  bridge requires SRTO_ENFORCEDENCRYPTION and checks SRTO_RCVKMSTATE before
+  returning any bytes. FFmpeg requires enforced_encryption=1. Wrong or missing
+  passphrases must fail rather than fall back to plaintext. A configured passphrase
+  is marked verified only after a frame is received. This is SRT AES, not TLS
+  certificate authentication. Test both engines with H.264 and HEVC, matching,
+  mismatched and empty passwords, start/stop and reconnect; the native loopback
+  and offline demux tests also run during the Windows build.
 - Plain HTTP/RTSP is blocked unless explicitly permitted per profile. Use only
   synthetic/demo cards on unencrypted streams. Disable WAN/UPnP/cloud/recording
   features in the phone app. Card Print cannot audit third-party phone software.

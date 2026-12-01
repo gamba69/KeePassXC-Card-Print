@@ -121,7 +121,15 @@ internal static class NetworkFfmpegManager
         }
         if(i==0)throw new IOException("Missing FFmpeg licensing notices.");
     }
-    private static async Task ValidateRuntime(string stage,CancellationToken ct)
+    // Probe the actual installed, pinned binary (including installations made before SRT support).
+    // No download, no network and no camera credentials are needed for this capability check.
+    internal static async Task RequireSrtAsync(CancellationToken ct)
+    {
+        try{await ValidateRuntime(Installed,ct,true).ConfigureAwait(false);}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch{throw new NetworkCameraException(NetworkCameraState.DecoderMissing,"The installed FFmpeg does not provide the required libsrt options.");}
+    }
+    private static async Task ValidateRuntime(string stage,CancellationToken ct,bool srtOnly=false)
     {
         async Task<string> Run(params string[] args)
         {
@@ -134,6 +142,13 @@ internal static class NetworkFfmpegManager
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             var text=(await output.ConfigureAwait(false))+(await error.ConfigureAwait(false));
             if(process.ExitCode!=0)throw new IOException("FFmpeg runtime validation failed.");return text;
+        }
+        if(srtOnly)
+        {
+            var srt=await Run("-hide_banner","-h","protocol=srt").ConfigureAwait(false);
+            foreach(var option in new[]{"passphrase","enforced_encryption","mode","caller","latency","connect_timeout","timeout","transtype"})
+                if(!srt.Contains(option,StringComparison.Ordinal))throw new IOException("FFmpeg SRT options unavailable.");
+            return;
         }
         var version=await Run("-hide_banner","-version").ConfigureAwait(false);
         if(!version.Contains("836df4e858",StringComparison.Ordinal))throw new IOException("Unexpected FFmpeg version.");

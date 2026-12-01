@@ -97,14 +97,16 @@ two spaces before the ZIP basename.
 
 ## Building locally
 
-`build.bat` always builds, tests and creates the same named ZIP and checksum.
+`build.bat` creates the Native AOT ZIP and checksum without functional tests.
+Use `build.bat release` for the full release test suite; `build.bat clean`
+forces a complete rebuild. `clean.bat` only removes generated output and caches.
 Double-clicking `build.bat` pauses after success **or failure**, leaving its
-results visible. Automation can invoke `build.bat --no-pause` (also accepts
+results visible. Automation can invoke `build.bat release --no-pause` (also accepts
 `/no-pause` and `-nopause`), which exits immediately and preserves the exit
 code. The runnable application is written to `publish/`, and the ZIP plus
 `.sha256` are written to `dist/`. Both directories are overwritten by the
 next build and excluded by `.gitignore`. Build intermediates use the usual
-ignored `bin/` and `obj/` paths; there is no latest-build index.
+ignored `bin/`, `obj/` and `.build-cache/` paths; there is no latest-build index.
 
 Running `build.bat` locally never uploads files or creates a GitHub release.
 

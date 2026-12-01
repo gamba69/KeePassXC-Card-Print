@@ -33,12 +33,16 @@ internal static class UpdateSelfTests
         Test("owned nested files and traversal protection",()=>
         {
             foreach(var p in new[]{"KeePassXCCardPrint.exe","fonts/IBM-Plex.ttf",
-                "fonts/licenses/IBM-Plex-OFL.txt","KpcXpsBridge.dll"})
+                "fonts/licenses/IBM-Plex-OFL.txt","KpcXpsBridge.dll",
+                "KpcVideoBridge.dll","KpcVendorVideo.dll","libde265.dll","libvpl.dll","KpcSrtBridge.dll",
+                "THIRD_PARTY_NOTICES.md"})
                 Require(CardPrintUpdatePolicy.IsOwnedFile(p),p);
             foreach(var p in new[]{"fonts/../../evil.dll","fonts//evil.ttf", "fonts/../evil.ttf",
                 "fonts\\x.ttf","C:/evil.dll","fonts/licenses/.env","settings.json",
                 "database.kdbx","fonts/CON.ttf","fonts/licenses/file.txt:stream",
-                "fonts/licenses/evil.txt/other","fonts/x.ttf/","evil.ps1","fonts/shortcut.lnk"})
+                "fonts/licenses/evil.txt/other","fonts/x.ttf/","evil.ps1","fonts/shortcut.lnk",
+                "licenses/libde265/build-libde265.ps1","licenses/libde265/libde265-1.1.3.tar.gz",
+                "licenses/libde265/COPYING.txt","licenses/vendor-video/AMF-LICENSE.txt"})
                 Require(!CardPrintUpdatePolicy.IsOwnedFile(p),p);
         });
         Test("checksum / release naming",()=>
@@ -107,7 +111,8 @@ internal static class UpdateSelfTests
                 using(var archive=ZipFile.Open(source,ZipArchiveMode.Create))
                 {
                     foreach(var f in new[]{"KeePassXCCardPrint.exe","KpcXpsBridge.dll","README.md",
-                        "LICENSE","THIRD_PARTY_NOTICES.md"})Add(archive,f,"new "+f);
+                        "LICENSE","THIRD_PARTY_NOTICES.md","KpcVideoBridge.dll",
+                        "KpcVendorVideo.dll","libde265.dll","libvpl.dll","KpcSrtBridge.dll"})Add(archive,f,"new "+f);
                     for(int i=0;i<8;i++)
                     {
                         Add(archive,$"fonts/test{i}.ttf","font "+i);
@@ -119,7 +124,7 @@ internal static class UpdateSelfTests
                 File.WriteAllText(Path.Combine(stage,"verified.txt"),"7.0.0");
                 WindowsUpdateService.WritePayloadManifest(stage);
                 WindowsUpdateService.VerifyPayloadManifest(stage);
-                Require(WindowsUpdateService.ReadManifest(Path.Combine(stage,"files.txt")).Count==21);
+                Require(WindowsUpdateService.ReadManifest(Path.Combine(stage,"files.txt")).Count==26);
             });
             Test("result journal stays installation-specific and is consumed once",()=>
             {
@@ -164,8 +169,11 @@ internal static class UpdateSelfTests
                 var progress=new List<UpdateOperationProgress>();
                 WindowsUpdateService.ApplyVerifiedFiles(stage,target,updateRoot,
                     onProgress:progress.Add);
-                Require(progress.Count==21);
+                Require(progress.Count==26);
                 Require(progress[^1].Percent==90);
+                Require(File.Exists(Path.Combine(target,"libde265.dll")));
+                Require(File.Exists(Path.Combine(target,"KpcSrtBridge.dll")));
+                Require(File.Exists(Path.Combine(target,"THIRD_PARTY_NOTICES.md")));
                 Require(progress.Any(x=>x.Detail.StartsWith("fonts/licenses/",StringComparison.Ordinal)));
                 Require(File.ReadAllText(Path.Combine(target,"database.kdbx"))=="SECRET");
                 Require(File.ReadAllText(Path.Combine(target,"fonts","licenses","test0.txt"))

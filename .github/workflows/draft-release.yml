@@ -105,9 +105,38 @@ jobs:
             throw "[FAIL] Expected .NET 10 selected by global.json; got: $selectedSdk"
           }
           Write-Host "[PASS] .NET 10 SDK selected: $selectedSdk"
+      # Cache package payloads only, never project obj/, publish/, dist/, or user data.
+      - name: Identify Windows runner image
+        id: runner-image
+        shell: powershell
+        run: |
+          $image = if ([string]::IsNullOrWhiteSpace($env:ImageVersion)) { 'unknown' } else { $env:ImageVersion }
+          "version=$image" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Restore NuGet packages
+        uses: actions/cache/restore@v4
+        id: nuget-cache
+        with:
+          path: ~/.nuget/packages
+          key: kpc-nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', '**/*.csproj', '**/*.props', '**/*.targets', '**/packages.lock.json', '**/NuGet.Config') }}
+          restore-keys: |
+            kpc-nuget-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore native component and vcpkg ABI caches
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: |
+            .build-cache/native
+            .build-cache/vcpkg/binaries
+          key: kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/build-libde265.ps1', 'tools/build-vendor-video.ps1', 'tools/build-srt.ps1', 'source/keepassxccardprint/platforms/windows/native/**') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/build-libde265.ps1', 'tools/build-vendor-video.ps1', 'tools/build-srt.ps1', 'source/keepassxccardprint/platforms/windows/native/**') }}-
+            kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build, run all tests, create ZIP and SHA-256 (no pause)
         shell: cmd
-        run: build.bat --no-pause
+        run: |
+          findstr /C:"BUILD_MODE=fast" build.bat >nul
+          if errorlevel 1 (call build.bat --no-pause) else (call build.bat release --no-pause)
+          exit /b %ERRORLEVEL%
       - name: Verify archive, SHA-256 and privacy-sensitive exclusions
         shell: powershell
         env:

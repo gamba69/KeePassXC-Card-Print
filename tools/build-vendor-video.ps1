@@ -72,13 +72,23 @@ try {
 } finally { Pop-Location }
 Copy-Item -LiteralPath $env:KPC_VENDOR_DLL -Destination (Join-Path $PublishDirectory 'KpcVendorVideo.dll') -Force
 Copy-Item -LiteralPath $vpl[0].FullName -Destination (Join-Path $PublishDirectory 'libvpl.dll') -Force
-$notices = Join-Path $PublishDirectory 'licenses\vendor-video'
-New-Item -ItemType Directory -Path $notices -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $intel 'LICENSE') -Destination (Join-Path $notices 'oneVPL-LICENSE.txt') -Force
-Copy-Item -LiteralPath (Join-Path $intel 'third-party-programs.txt') -Destination (Join-Path $notices 'oneVPL-third-party-programs.txt') -Force
-Copy-Item -LiteralPath (Join-Path $amd 'LICENSE.txt') -Destination (Join-Path $notices 'AMF-LICENSE.txt') -Force
-# NV codec header copyright and permission notices are in the header text.
+# Consolidate upstream notices in the build tree, not the binary payload.
+$notices = [System.Collections.Generic.List[string]]::new()
+$notices.Add("## Intel oneVPL - LICENSE`n`n" + [System.IO.File]::ReadAllText((Join-Path $intel 'LICENSE')))
+$notices.Add("## Intel oneVPL - third-party-programs.txt`n`n" + [System.IO.File]::ReadAllText((Join-Path $intel 'third-party-programs.txt')))
+$notices.Add("## AMD AMF - LICENSE`n`n" + [System.IO.File]::ReadAllText((Join-Path $amd 'LICENSE.txt')))
+# The pinned NVIDIA headers begin with their full copyright/permission block.
+# Retain that block only; never redistribute declarations or SDK source here.
 foreach ($header in @('dynlink_cuda.h','dynlink_cuviddec.h','dynlink_nvcuvid.h')) {
-    Copy-Item -LiteralPath (Join-Path $nv "include\ffnvcodec\$header") -Destination (Join-Path $notices "NVIDIA-$header.txt") -Force
+    $headerText = [System.IO.File]::ReadAllText((Join-Path $nv "include\ffnvcodec\$header"))
+    $match = [regex]::Match($headerText, '\A\s*/\*(?s:.*?)\*/')
+    if (-not $match.Success -or $match.Value -notmatch 'Copyright' -or
+        $match.Value -notmatch 'Permission is hereby granted' -or
+        $match.Value -notmatch 'OTHER DEALINGS IN THE SOFTWARE') {
+        throw "Missing or changed NVIDIA license block: $header"
+    }
+    $notices.Add("## NVIDIA - $header`n`n" + $match.Value)
 }
-Write-Host '[PASS] Direct NVDEC, Quick Sync / oneVPL and AMF bridge, dispatcher and licences packaged.' -ForegroundColor Green
+[System.IO.File]::WriteAllText((Join-Path $BuildDirectory 'vendor-video-notices.txt'),
+    ($notices -join "`n`n"), [System.Text.UTF8Encoding]::new($false))
+Write-Host '[PASS] Direct NVDEC, Quick Sync / oneVPL and AMF bridge, dispatcher and license notices prepared.' -ForegroundColor Green

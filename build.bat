@@ -2,35 +2,47 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "PAUSE_AT_END=1"
 set "RESULT=0"
+set "BUILD_MODE=fast"
+set "MODE_SET=0"
 
+:arguments
+if "%~1"=="" goto :start
+if /I "%~1"=="release" goto :release
+if /I "%~1"=="clean" goto :clean
 if /I "%~1"=="--no-pause" goto :no_pause
 if /I "%~1"=="/no-pause" goto :no_pause
 if /I "%~1"=="-nopause" goto :no_pause
+goto :unknown
+
+:release
+if "%MODE_SET%"=="1" goto :unknown
+set "MODE_SET=1"
+set "BUILD_MODE=release"
+shift
+goto :arguments
+
+:clean
+if "%MODE_SET%"=="1" goto :unknown
+set "MODE_SET=1"
+set "BUILD_MODE=clean"
+shift
 goto :arguments
 
 :no_pause
 set "PAUSE_AT_END=0"
 shift
+goto :arguments
 
-:arguments
-if "%~1"=="" goto :start
+:unknown
 echo [FAIL] BUILD. Unknown argument: %~1
-echo Usage: build.bat [--no-pause]
+echo Usage: build.bat [release ^| clean] [--no-pause]
 set "RESULT=2"
 goto :finish
 
 :start
 cd /d "%~dp0"
 if errorlevel 1 goto :directory_failed
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\check_build_syntax.ps1" "%~dp0tools\build.ps1"
-if errorlevel 1 goto :syntax_failed
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\check_build_syntax.ps1" "%~dp0tools\verify_fonts.ps1"
-if errorlevel 1 goto :syntax_failed
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\check_build_syntax.ps1" "%~dp0tools\verify_release_package.ps1"
-if errorlevel 1 goto :syntax_failed
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\check_build_syntax.ps1" "%~dp0tools\verify_repository_privacy.ps1"
-if errorlevel 1 goto :syntax_failed
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\build.ps1"
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tools\build.ps1" -Mode "%BUILD_MODE%"
 set "RESULT=%ERRORLEVEL%"
 goto :finish
 
@@ -38,10 +50,6 @@ goto :finish
 echo [FAIL] BUILD. Cannot switch to the source directory.
 set "RESULT=1"
 goto :finish
-
-:syntax_failed
-echo [FAIL] BUILD. PowerShell script validation failed.
-set "RESULT=1"
 
 :finish
 echo.

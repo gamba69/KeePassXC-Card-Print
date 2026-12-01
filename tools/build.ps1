@@ -1,13 +1,31 @@
 ﻿# Encoding: UTF-8 with BOM (required by Windows PowerShell 5.1 when script contains Cyrillic).
+param([ValidateSet('fast','release','clean')][string]$Mode = 'fast')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-
+$buildLock = $null
+$nativeBuildDir = $null
+$totalWatch = [Diagnostics.Stopwatch]::StartNew()
+$script:kpcTimings = New-Object 'System.Collections.Generic.List[object]'
 try {
 
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'native-cache.ps1')
+$buildLock = Enter-KpcBuildLock $root
+Assert-KpcBuildScripts $PSScriptRoot
+# CI must never accidentally run the fast path.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $Mode -eq 'fast') { throw 'GitHub Actions must use release or clean mode.' }
+$runTests = $Mode -ne 'fast'
+Write-Host "BUILD MODE: $Mode" -ForegroundColor Cyan
+if ($Mode -eq 'clean') {
+    $phase = [Diagnostics.Stopwatch]::StartNew()
+    Clear-KpcBuildTree $root
+    Add-KpcTiming 'Clean' 'DONE' $phase
+}
+$phase = [Diagnostics.Stopwatch]::StartNew()
 # Check the checkout before restore, Native AOT compilation or release packaging.
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify_repository_privacy.ps1') -Root $root
 if ($LASTEXITCODE -ne 0) { throw 'Repository privacy validation failed.' }
+if ($runTests) {
 # All repository directories must have lowercase names. Check before any build
 # so Windows' case-insensitive filesystem does not hide portability regressions.
 # Generated directories and existing user configuration are excluded.
@@ -19,12 +37,11 @@ foreach ($directoryName in $sourceDirectoryRoots) {
         throw "MISSING SOURCE DIRECTORY: $topDir"
     }
     $directoriesToCheck = @((Get-Item -LiteralPath $topDir -Force))
-    $directoriesToCheck += @(Get-ChildItem -LiteralPath $topDir -Directory -Recurse -Force |
-        Where-Object {
-            $relative = $_.FullName.Substring($topDir.Length).TrimStart('\', '/')
-            $segments = @($relative -split '[\\/]')
-            (@($segments | Where-Object { $ignoredDirectoryNames -ccontains $_ }).Count -eq 0)
-        })
+    # Prune generated subtrees before descending, not after enumerating them.
+    for ($i=0; $i -lt $directoriesToCheck.Count; $i++) {
+        $directoriesToCheck += @(Get-ChildItem -LiteralPath $directoriesToCheck[$i].FullName -Directory -Force |
+            Where-Object { $ignoredDirectoryNames -cnotcontains $_.Name })
+    }
     foreach ($folder in $directoriesToCheck) {
         if ($folder.Name -cne $folder.Name.ToLowerInvariant()) {
             throw "DIRECTORY CASE VIOLATION: $($folder.FullName) (all source folders must be lowercase)"
@@ -32,6 +49,7 @@ foreach ($directoryName in $sourceDirectoryRoots) {
     }
 }
 Write-Host '[PASS] lowercase source-tree directory naming.' -ForegroundColor Green
+}
 
 $sourceRoot = Join-Path $root 'source\keepassxccardprint'
 $nativeSource = Join-Path $sourceRoot 'platforms\windows\native\KpcXpsBridge.cpp'
@@ -60,8 +78,15 @@ if ($runSource -notmatch 'publish\\KeePassXCCardPrint[.]exe' -or
 }
 Write-Host '[PASS] build runner and GitHub release use publish/ and dist/.' -ForegroundColor Green
 
-# Build contract checks for the current source tree.
 $projectText = Get-Content -LiteralPath $project -Raw -Encoding UTF8
+$versionMatch = [regex]::Match($projectText, '<Version>\s*([^<]+)\s*</Version>')
+if (-not $versionMatch.Success) { throw 'Missing project version in KeePassXCCardPrint.csproj.' }
+$sourceVersion = $versionMatch.Groups[1].Value.Trim()
+Write-Host "BUILD SOURCE: $sourceVersion" -ForegroundColor Cyan
+Write-Host "SOURCE ROOT: $root" -ForegroundColor Cyan
+if ($sourceVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version.' }
+if ($runTests) {
+# Build contract checks for the current source tree.
 $programText = Get-Content -LiteralPath (Join-Path $sourceRoot 'platforms\windows\Program.cs') -Raw -Encoding UTF8
 $xpsCanvasText = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\platforms\windows\printing\XpsCardCanvas.cs') -Raw -Encoding UTF8
 $xpsPrinterText = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\platforms\windows\printing\WindowsXpsPrinter.cs') -Raw -Encoding UTF8
@@ -74,11 +99,6 @@ if ($printDialogText -match '_printer\.SelectionChanged\s*\+=\s*\([^)]*\)\s*=>\s
     throw 'PRINT DIALOG HANDLER SYNTAX: invalid selection handler; CS0201 risk.'
 }
 Write-Host '[PASS] printer selection handler syntax.' -ForegroundColor Green
-$versionMatch = [regex]::Match($projectText, '<Version>\s*([^<]+)\s*</Version>')
-if (-not $versionMatch.Success) { throw 'Missing project version in KeePassXCCardPrint.csproj.' }
-$sourceVersion = $versionMatch.Groups[1].Value.Trim()
-Write-Host "BUILD SOURCE: $sourceVersion" -ForegroundColor Cyan
-Write-Host "SOURCE ROOT: $root" -ForegroundColor Cyan
 # Only the project version is authoritative; MSBuild generates AppBuildInfo.
 $mainWindowText = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainWindow.axaml') -Raw -Encoding UTF8
 if ($sourceVersion -notmatch '^\d+\.\d+\.\d+$' -or
@@ -1162,6 +1182,11 @@ if ($aboutViewSource -match '\bclipboard\.SetTextAsync\s*\(' -and
     throw 'AVALONIA 12 CLIPBOARD: AboutView must import Avalonia.Input.Platform for SetTextAsync.'
 }
 Write-Host '[PASS] Avalonia 12 clipboard extension import.' -ForegroundColor Green
+} else {
+    Write-Host '[SKIP] Functional source-contract checks (fast build).'
+}
+Add-KpcTiming 'Source / privacy checks' 'PASS' $phase
+$phase = [Diagnostics.Stopwatch]::StartNew()
 
 
 
@@ -1238,6 +1263,8 @@ if ($ilcVersion.Major -ne 10 -or $ilcVersion -lt [Version]'10.0.14') {
     throw "SECURITY: selected Microsoft.DotNet.ILCompiler $ilcVersionString is vulnerable or unsupported (CVE-2026-111497). Update .NET 10 SDK to 10.0.114 or 10.0.403 (or newer patched) and rebuild: https://dotnet.microsoft.com/download/dotnet/10.0"
 }
 Write-Host "Security OK: Microsoft.DotNet.ILCompiler $ilcVersionString (patched; SDK $sdk)." -ForegroundColor Green
+Add-KpcTiming 'SDK / fonts / NuGet restore' 'PASS' $phase
+$phase = [Diagnostics.Stopwatch]::StartNew()
 
 # Each build replaces the single publish directory and its distribution files.
 # Never delete local portable settings, including settings accidentally created
@@ -1246,31 +1273,18 @@ if (Test-Path -LiteralPath (Join-Path $publish 'data')) {
     throw 'SAFETY: publish/data contains local application state. Move/back it up outside publish before rebuilding.'
 }
 foreach ($generated in @($publish, $dist)) {
-    if (Test-Path -LiteralPath $generated) {
-        $existing = Get-Item -LiteralPath $generated -Force
-        if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "SAFETY: refusing to clean a reparse point: $generated"
-        }
-        if (-not $existing.PSIsContainer) {
-            throw "OUTPUT: expected a directory, found a file: $generated"
-        }
-        Remove-Item -LiteralPath $generated -Force -Recurse
-    }
-    New-Item -Path $generated -ItemType Directory -Force | Out-Null
+    [void](Remove-KpcGeneratedDirectory $generated -ProtectUserData)
+    New-KpcDirectory $generated
 }
 Write-Host '[PASS] clean publish/ and dist/ output directories.' -ForegroundColor Green
+Add-KpcTiming 'Delivery directory cleanup' 'DONE' $phase
 
-
-# Compile the Windows XPS Object Model bridge with the installed Windows SDK.
-# This is genuine XPS OM / Print Document Package API; it is not Skia XPS,
-# GDI bitmaps, RAW WritePrinter or a third-party PDF conversion utility.
-$nativeBuildDir = Join-Path $sourceRoot 'obj\windows-native'
+# Keep the cache outside MSBuild obj/; each invocation has a fresh work area.
+$cacheRoot = Join-Path $root '.build-cache'
+$nativeBuildDir = Join-Path (Join-Path $cacheRoot 'w') ([Guid]::NewGuid().ToString('N').Substring(0,12))
+New-KpcDirectory $nativeBuildDir
 $nativeDll = Join-Path $nativeBuildDir 'KpcXpsBridge.dll'
-# Ensure a failed C++ compile cannot reuse a DLL from the preceding build.
-if (Test-Path -LiteralPath $nativeBuildDir) {
-    Remove-Item -LiteralPath $nativeBuildDir -Force -Recurse
-}
-New-Item -ItemType Directory -Path $nativeBuildDir -Force | Out-Null
+$phase = [Diagnostics.Stopwatch]::StartNew()
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) {
     throw 'Native XPS build requires Visual Studio Build Tools with MSVC and Windows SDK (vswhere missing).'
@@ -1279,29 +1293,17 @@ $vsInstall = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.
 if (-not $vsInstall) { throw 'MSVC C++ compiler was not found. Install Visual Studio C++ build tools.' }
 $vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
 if (-not (Test-Path -LiteralPath $vcvars)) { throw 'MSVC vcvars64.bat is unavailable.' }
-$compileCmd = Join-Path $nativeBuildDir 'compile-xps.cmd'
-# Paths are passed through Unicode environment variables: .cmd remains ASCII,
-# even when the user's portable source folder contains Ukrainian characters.
-$env:KPC_XPS_VCVARS = $vcvars
-$env:KPC_XPS_SOURCE = $nativeSource
-$env:KPC_XPS_DLL = $nativeDll
-@'
-@echo off
-call "%KPC_XPS_VCVARS%" >NUL
-if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /O2 /MT /LD /Fe:"%KPC_XPS_DLL%" "%KPC_XPS_SOURCE%" /link ole32.lib prntvpt.lib uuid.lib
-exit /b %errorlevel%
-'@ | Set-Content -LiteralPath $compileCmd -Encoding Ascii
-Write-Host 'Compiling native Microsoft XPS OM bridge ...'
-Push-Location $nativeBuildDir
-try {
-    & cmd.exe /d /c $compileCmd
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $nativeDll)) {
-        throw 'Native XPS OM bridge compilation failed. See MSVC errors above.'
-    }
-} finally { Pop-Location }
-Write-Host '[PASS] Native XPS OM bridge compiled.' -ForegroundColor Green
+$toolchainKey = Get-KpcToolchainKey $vsInstall $vcvars $vswhere $nativeBuildDir
+Add-KpcTiming 'Native toolchain detection' 'PASS' $phase
+$componentArgs = @{Root=$root; Cache=$cacheRoot; Work=$nativeBuildDir; ToolchainKey=$toolchainKey; Destination=$nativeBuildDir}
+$nativePrefix = 'source/keepassxccardprint/platforms/windows/native/'
+Invoke-KpcNativeComponent @componentArgs -Name 'xps' -Inputs @($nativePrefix + 'KpcXpsBridge.cpp') -Outputs @('KpcXpsBridge.dll') -Build {
+    param($work,$payload)
+    Invoke-KpcMsvcBridge $vcvars $nativeSource (Join-Path $payload 'KpcXpsBridge.dll') $work 'ole32.lib prntvpt.lib uuid.lib'
+}
 
+$phase = [Diagnostics.Stopwatch]::StartNew()
+if ($runTests) {
 # Catch runtime self-test failures BEFORE the expensive Native AOT link.
 # Build a normal self-contained Windows executable from the same sources and
 # run the same deterministic synthetic layout contracts. No vault is opened.
@@ -1339,10 +1341,18 @@ if ($managedUpdate.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $managedUpdat
 }
 Remove-Item -LiteralPath $managedUpdateTestLog -Force
 Write-Host '[PASS] Pre-AOT updater self-tests passed.' -ForegroundColor Green
+Add-KpcTiming 'Managed build and tests' 'PASS' $phase
+} else {
+    Write-Host '[SKIP] Managed build and tests (fast build).'
+    Add-KpcTiming 'Managed build and tests' 'SKIPPED' $phase
+}
+$phase = [Diagnostics.Stopwatch]::StartNew()
 
 Write-Host "Native AOT publish: $publish"
 & dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishAot=true --no-restore -o $publish
 if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed.' }
+Add-KpcTiming 'Native AOT publish' 'BUILT' $phase
+$phase = [Diagnostics.Stopwatch]::StartNew()
 # The library is standalone and AOT-safe: only Windows SDK / MSVC runtime.
 Copy-Item -LiteralPath $nativeDll -Destination (Join-Path $publish 'KpcXpsBridge.dll') -Force
 if (-not (Test-Path -LiteralPath (Join-Path $publish 'KpcXpsBridge.dll'))) {
@@ -1430,6 +1440,9 @@ foreach ($name in $licenseNames) {
     Copy-Item -LiteralPath $source -Destination (Join-Path $publishedLicenses $name) -Force
 }
 
+Add-KpcTiming 'Runtime / fonts / XPS deployment' 'PASS' $phase
+$phase = [Diagnostics.Stopwatch]::StartNew()
+if ($runTests) {
 # Run the actual tests inside the published Native AOT binary, after portable fonts are installed.
 Write-Host 'Running Skia layout contract tests in the Native AOT EXE ...'
 $testLog = Join-Path $publish 'layout-selftest.txt'
@@ -1482,29 +1495,43 @@ if ($updateSmoke.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $updateTestLog)
 }
 Remove-Item -LiteralPath $updateTestLog -Force
 Write-Host '[PASS] Native AOT updater self-tests passed.' -ForegroundColor Green
-# Small Windows-only Media Foundation bridge, built with the same MSVC/SDK as XPS.
-$videoDll = Join-Path $nativeBuildDir 'KpcVideoBridge.dll'
-$videoSource = Join-Path $sourceRoot 'platforms\windows\native\KpcVideoBridge.cpp'
-$videoCmd = Join-Path $nativeBuildDir 'compile-video.cmd'
-$env:KPC_VIDEO_VCVARS = $vcvars
-$env:KPC_VIDEO_SOURCE = $videoSource
-$env:KPC_VIDEO_DLL = $videoDll
-@'
-@echo off
-call "%KPC_VIDEO_VCVARS%" >NUL
-if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /O2 /MT /LD /Fe:"%KPC_VIDEO_DLL%" "%KPC_VIDEO_SOURCE%" /link ole32.lib mfplat.lib mf.lib mfuuid.lib uuid.lib d3d11.lib dxgi.lib
-exit /b %errorlevel%
-'@ | Set-Content -LiteralPath $videoCmd -Encoding Ascii
-Push-Location $nativeBuildDir
-try {
-    & cmd.exe /d /c $videoCmd
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $videoDll)) { throw 'Native Media Foundation video bridge compilation failed.' }
-} finally { Pop-Location }
-Copy-Item -LiteralPath $videoDll -Destination (Join-Path $publish 'KpcVideoBridge.dll') -Force
-& (Join-Path $PSScriptRoot 'build-libde265.ps1') -BuildDirectory $nativeBuildDir -PublishDirectory $publish -VsInstall $vsInstall
-& (Join-Path $PSScriptRoot 'build-vendor-video.ps1') -BuildDirectory $nativeBuildDir -PublishDirectory $publish -VsInstall $vsInstall -VcVars $vcvars -SourceRoot $sourceRoot
-Write-Host '[PASS] Native Media Foundation video bridge compiled; FFmpeg is optional.' -ForegroundColor Green
+Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'PASS' $phase
+} else {
+    Write-Host '[SKIP] Native AOT layout, vault, mapping and updater tests.'
+    Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'SKIPPED' $phase
+}
+# Each component has a separate content/toolchain key. Do not build unrelated SDKs.
+Invoke-KpcNativeComponent @componentArgs -Name 'video' -Inputs @($nativePrefix + 'KpcVideoBridge.cpp') -Outputs @('KpcVideoBridge.dll') -Build {
+    param($work,$payload)
+    Invoke-KpcMsvcBridge $vcvars (Join-Path $sourceRoot 'platforms\windows\native\KpcVideoBridge.cpp') (Join-Path $payload 'KpcVideoBridge.dll') $work 'ole32.lib mfplat.lib mf.lib mfuuid.lib uuid.lib d3d11.lib dxgi.lib'
+}
+Invoke-KpcNativeComponent @componentArgs -Name 'libde265' -Inputs @('tools/build-libde265.ps1') -Outputs @('libde265.dll','libde265-notices.txt') -Build {
+    param($work,$payload)
+    & (Join-Path $PSScriptRoot 'build-libde265.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall
+    Copy-Item -LiteralPath (Join-Path $work 'libde265-notices.txt') -Destination $payload
+}
+Invoke-KpcNativeComponent @componentArgs -Name 'vendor-video' -Inputs @('tools/build-vendor-video.ps1', ($nativePrefix + 'KpcVendorVideo.cpp')) -Outputs @('KpcVendorVideo.dll','libvpl.dll','vendor-video-notices.txt') -Build {
+    param($work,$payload)
+    & (Join-Path $PSScriptRoot 'build-vendor-video.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -VcVars $vcvars -SourceRoot $sourceRoot
+    Copy-Item -LiteralPath (Join-Path $work 'vendor-video-notices.txt') -Destination $payload
+}
+$srtInputs = @('tools/build-srt.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'platforms\windows\native\srt') -File -Recurse | ForEach-Object {
+    $_.FullName.Substring($root.Length + 1).Replace('\','/')
+})
+Invoke-KpcNativeComponent @componentArgs -Name 'srt-openssl' -Inputs $srtInputs -Outputs @('KpcSrtBridge.dll','KpcSrtBridgeSmoke.exe','srt-notices.txt') -Build {
+    param($work,$payload)
+    & (Join-Path $PSScriptRoot 'build-srt.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -SourceRoot $sourceRoot -VcpkgCacheDirectory (Join-Path $cacheRoot 'vcpkg')
+    Copy-Item -LiteralPath (Join-Path $work 'srt-notices.txt') -Destination $payload
+    Copy-Item -LiteralPath (Join-Path $work 'srt\bridge\Release\KpcSrtBridgeSmoke.exe') -Destination $payload
+}
+foreach ($name in @('KpcVideoBridge.dll','libde265.dll','KpcVendorVideo.dll','libvpl.dll','KpcSrtBridge.dll')) {
+    Copy-Item -LiteralPath (Join-Path $nativeBuildDir $name) -Destination (Join-Path $publish $name) -Force
+}
+$phase = [Diagnostics.Stopwatch]::StartNew()
+if ($runTests) {
+    # Run the native SRT loopback even on a cache hit; never package the test executable.
+    & (Join-Path $nativeBuildDir 'KpcSrtBridgeSmoke.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Native SRT loopback tests failed.' }
 Write-Host 'Running Native AOT scanner / PDF self-tests ...'
 $scannerTestLog = Join-Path $publish 'scanner-selftest.txt'
 $scannerArgs = '--self-test-scanner "' + $scannerTestLog + '"'
@@ -1531,6 +1558,12 @@ if ($xpsSmoke.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $xpsTestLog)) {
 }
 Remove-Item -LiteralPath $xpsTestLog -Force
 Write-Host '[PASS] Native AOT Windows XPS OM validation passed.' -ForegroundColor Green
+Add-KpcTiming 'SRT / scanner / XPS tests' 'PASS' $phase
+} else {
+    Write-Host '[SKIP] Native SRT loopback, scanner and XPS tests.'
+    Add-KpcTiming 'SRT / scanner / XPS tests' 'SKIPPED' $phase
+}
+$phase = [Diagnostics.Stopwatch]::StartNew()
 
 # Add redistribution notices to the final package (no source tree or user data).
 foreach ($notice in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
@@ -1540,8 +1573,27 @@ foreach ($notice in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
     }
     Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $publish $notice) -Force
 }
+# Preserve the old updater's file allow-list: one existing document contains
+# every full video license/notice. The source repository copy stays unchanged.
+$noticePath = Join-Path $publish 'THIRD_PARTY_NOTICES.md'
+$noticeText = [System.IO.File]::ReadAllText($noticePath)
+foreach ($fragment in @('libde265-notices.txt', 'vendor-video-notices.txt', 'srt-notices.txt')) {
+    $fragmentPath = Join-Path $nativeBuildDir $fragment
+    if (-not (Test-Path -LiteralPath $fragmentPath -PathType Leaf)) {
+        throw "Missing generated video notice: $fragment"
+    }
+    $fragmentText = [System.IO.File]::ReadAllText($fragmentPath)
+    if ([string]::IsNullOrWhiteSpace($fragmentText)) { throw "Empty video notice: $fragment" }
+    $noticeText += "`n`n" + $fragmentText
+}
+[System.IO.File]::WriteAllText($noticePath, $noticeText, [System.Text.UTF8Encoding]::new($false))
+# A stale video-license directory from an older build must not be shipped.
+# Fail rather than silently removing arbitrary files from a publish tree.
+if (Test-Path -LiteralPath (Join-Path $publish 'licenses')) {
+    throw 'Unexpected root licenses directory; clean publish/ and rebuild.'
+}
 
-# Package only the finished, tested publish directory. Never ship personal
+# Package only the finished publish directory (runtime-tested in release/clean modes). Never ship personal
 # configuration, test reports, compiler symbols, or the local build cache.
 $privateNames = @('ui-shell.json', 'vault-state.json', 'mapping.json', 'domains.json',
     'appearance.json', 'appearance-template-source.json', 'storage-mode.txt')
@@ -1610,6 +1662,21 @@ $checksumContent = $hash + '  ' + [System.IO.Path]::GetFileName($zip) + "`n"
 if ($LASTEXITCODE -ne 0) { throw 'Release ZIP/checksum validation failed.' }
 Write-Host '[PASS] Portable ZIP and SHA-256 verified.' -ForegroundColor Green
 
+# The independent packaging checks cannot prove the installed updater accepts
+# every entry. Exercise its actual extraction and staged manifest validation.
+$packageTestLog = Join-Path $nativeBuildDir 'update-package-selftest.txt'
+if (Test-Path -LiteralPath $packageTestLog) { Remove-Item -LiteralPath $packageTestLog -Force }
+$packageTestArgs = '--verify-update-package "' + $zip + '" "' + $checksum + '" "' + $packageTestLog + '"'
+$packageSmoke = Start-Process -FilePath $exe -ArgumentList $packageTestArgs -PassThru -Wait
+if (Test-Path -LiteralPath $packageTestLog) { Write-Host (Get-Content -LiteralPath $packageTestLog -Raw -Encoding UTF8) }
+if ($packageSmoke.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $packageTestLog)) {
+    throw "Production updater rejected release ZIP (exit $($packageSmoke.ExitCode))."
+}
+Remove-Item -LiteralPath $packageTestLog -Force
+
+Add-KpcTiming 'ZIP / SHA-256 / updater acceptance' 'PASS' $phase
+if (-not $runTests) { Write-Warning 'FAST BUILD: functional tests were skipped; use build.bat release before distributing.' }
+
 Write-Host ''
 Write-Host '[PASS] Native AOT build completed.'
 Write-Host "EXE: $exe"
@@ -1620,4 +1687,20 @@ Write-Host 'Launch with run.bat.'
 } catch {
     [Console]::Error.WriteLine('[FAIL] BUILD: ' + $_.Exception.Message)
     exit 1
+} finally {
+    if ($null -ne $buildLock) {
+        try {
+            if ($null -ne $nativeBuildDir -and (Test-Path -LiteralPath $nativeBuildDir)) {
+                $cleanupWatch = [Diagnostics.Stopwatch]::StartNew()
+                try {
+                    [void](Remove-KpcGeneratedDirectory $nativeBuildDir)
+                    Add-KpcTiming 'Temporary work cleanup' 'DONE' $cleanupWatch
+                } catch {
+                    Write-Warning "Temporary work retained: $nativeBuildDir ($($_.Exception.Message))"
+                    Add-KpcTiming 'Temporary work cleanup' 'RETAINED' $cleanupWatch
+                }
+            }
+            Show-KpcTimings $totalWatch
+        } finally { $buildLock.ReleaseMutex(); $buildLock.Dispose() }
+    }
 }

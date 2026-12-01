@@ -20,49 +20,59 @@ Install:
 No Python runtime, system-wide font installation or installer authoring tools
 are needed.
 
-## Standard build
+## Build modes
 
-Extract the repository into a clean, writable directory and run:
+Extract the repository into a writable directory. After applying a patch, run:
 
 ```bat
 build.bat
 ```
 
-When launched by double-clicking, the console **pauses at the end** whether
-successful or failed. For CI or unattended scripts use:
+Every mode produces the same Native AOT EXE, native DLLs, portable ZIP and
+SHA-256 except the cleanup-only command. Choose the depth of validation:
 
-```bat
-build.bat --no-pause
-```
+| Command | Native cache | Functional tests | Result |
+| --- | --- | --- | --- |
+| `build.bat` | Reuse | Skip | Fast local Native AOT build + ZIP |
+| `build.bat release` | Reuse | Run all | Fully tested Native AOT build + ZIP |
+| `build.bat clean` | Rebuild | Run all | Clean rebuild + tested ZIP |
+| `clean.bat` | Delete | None | Cleanup only; no compilation |
 
-This returns a normal exit code without waiting for a keypress. Aliases
-`/no-pause` and `-nopause` are also accepted.
+All commands pause at the end by default. Add `--no-pause` for automation
+(aliases `/no-pause` and `-nopause` also work). CI always runs
+`build.bat release --no-pause`. The fast path skips the source-contract regression
+suite, managed prebuild and runtime self-tests, but still checks privacy, SDK and
+NuGet safety, fonts, packaging, SHA-256 and the production updater's ZIP acceptance.
+Do not distribute a fast build as a tested release.
 
-This invokes `tools/check_build_syntax.ps1` before the main build script. The
-main script performs source and platform-contract checks, verifies bundled fonts
-locally without network access, builds the Windows native XPS bridge, compiles
-and tests a managed executable, publishes Native AOT, and then exercises the published application's tests.
-Tests run automatically in the standard build; do not bypass them when
-validating a change.
-
-The build uses two fixed, ignored directories at the repository root:
+The fixed delivery and cache directories are ignored by Git:
 
 ```text
-publish/    # Complete runnable Windows application (EXE, DLLs, fonts, notices)
-dist/       # KeePassXCCardPrint-6.2.5-win-x64.zip and its .zip.sha256
+publish/                    # Complete runnable Windows application
+dist/                       # Versioned ZIP and its .zip.sha256
+.build-cache/native/        # Independent, SHA-256-verified native output sets
+.build-cache/vcpkg/         # Pinned port checkout, downloads and local ABI cache
+.build-cache/w/             # Disposable build work (locked trees retained)
+source/keepassxccardprint/bin/ and obj/  # Incremental .NET intermediates
 ```
 
-Each new build clears the previous `publish/` and `dist/` contents. It does
-**not** create timestamped build folders or a latest-build index. Intermediate
-MSBuild/MSVC files stay under `source/keepassxccardprint/bin/` and
-`source/keepassxccardprint/obj/`, which are ignored by Git. If `publish/data/` exists, the build stops instead of
-silently deleting personal settings. For local development, portable settings
-are stored in the repository's `data/` rather than in `publish/`.
+The native cache is keyed by the individual component's source and build recipe,
+MSVC compiler/linker identities, Windows SDK, CMake, and compiler settings.
+Missing or corrupt artifacts are rebuilt rather than reused. Completed cache
+entries are promoted atomically; a failed build cannot commit a partial entry.
+The XPS, video, libde265, vendor video/oneVPL and SRT/OpenSSL groups are independent.
+A change to the SRT bridge can reuse vcpkg's ABI-keyed libsrt/OpenSSL packages.
+NuGet restore still runs, using its normal local package cache. Native AOT
+relinks when application inputs change; cached libraries do not remove that cost.
+The build prints stage timings and cache hit/miss status.
 
-Only the finished and tested `publish/` files are packaged into `dist/`.
-The ZIP and checksum are checked for integrity. The .NET runtime is compiled
-into the Native AOT executable, while the native XPS DLL, verified fonts and
-licenses are shipped beside the EXE.
+Each build clears only `publish/` and `dist/` before producing new delivery files.
+`clean.bat` also removes the project's bin, obj and `.build-cache` trees; it never
+runs compilation, `git clean`, clears the global NuGet cache, deletes tracked
+files or removes repository `data/` or root patch files. Cleanup refuses reparse
+points and personal data found in portable outputs. Close running executables
+and resolve locked files if cleanup reports an error. The freed-size summary is
+logical file size, not a measurement of physical disk allocation.
 
 `run.bat` starts `publish/KeePassXCCardPrint.exe` directly.
 
@@ -90,7 +100,7 @@ A separate compile-time dependency manifest derives package versions from
 `PackageReference` declarations. Windows-specific package declarations are
 kept in `platforms/windows/windows-packages.props`.
 
-The current version is **6.2.5**. Do not add version numbers to application
+Do not add version numbers to application
 source files or XAML titles. Platform folders and all other repository folders
 use lowercase names; source filenames and class names retain their natural
 C# casing.
@@ -98,7 +108,7 @@ C# casing.
 ## Continuous integration and releases
 
 `.github/workflows/ci.yml` runs automatically for every **push** and **pull
-request**. The Windows runner executes `build.bat --no-pause`, including the
+request**. The Windows runner executes `build.bat release --no-pause`, including the
 repository privacy check, bundled-font verification, managed smoke tests,
 Native AOT publishing and packaged-application tests. A failed command returns
 a nonzero exit status and fails the GitHub status check. A successful run shows
@@ -106,6 +116,10 @@ a green check beside the commit or pull request. CI has read-only repository
 permissions; it neither uploads release assets nor creates or publishes releases.
 The local `publish/` and `dist/` directories are job-local and are discarded
 when that CI run finishes.
+NuGet and native/vcpkg cache entries may be restored from the default branch.
+Only successful pushes to the default branch save reusable caches; pull requests
+and draft-release jobs do not publish cache entries. The local per-component
+fingerprints and hash checks still apply to restored native artifacts.
 
 `.github/workflows/draft-release.yml` remains **manual-only**. It checks out an
 existing tag, builds/tests the Windows package, verifies ZIP and SHA-256,

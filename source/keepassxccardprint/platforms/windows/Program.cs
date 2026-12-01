@@ -63,6 +63,38 @@ internal static class Program
             }
             return;
         }
+        // Validate the actual release ZIP with the production updater, without
+        // opening the UI, recovering an installation, or executing packaged files.
+        if(args.Length>0 && args[0]=="--verify-update-package")
+        {
+            if(args.Length!=4){Environment.ExitCode=2;return;}
+            var temp=Directory.CreateTempSubdirectory("kpc-release-check-").FullName;
+            try
+            {
+                var name=CardPrintUpdatePolicy.ZipName(AppBuildInfo.Version);
+                if(Path.GetFileName(args[1])!=name)
+                    throw new InvalidDataException("Unexpected release filename.");
+                CardPrintUpdatePolicy.CheckChecksum(args[1],File.ReadAllText(args[2]),name,null);
+                CardPrintUpdatePolicy.Extract(args[1],Path.Combine(temp,"payload"));
+                // This marker is local to the disposable offline test; it is
+                // never an assertion of GitHub release authenticity.
+                File.WriteAllText(Path.Combine(temp,"verified.txt"),AppBuildInfo.Version);
+                WindowsUpdateService.WritePayloadManifest(temp);
+                WindowsUpdateService.VerifyPayloadManifest(temp);
+                File.WriteAllText(args[3],"[PASS] Production updater accepted the release ZIP and manifest.");
+                Environment.ExitCode=0;
+            }
+            catch(Exception ex)
+            {
+                File.WriteAllText(args[3],"[FAIL] "+ex.Message);
+                Environment.ExitCode=1;
+            }
+            finally
+            {
+                if(Directory.Exists(temp))Directory.Delete(temp,true);
+            }
+            return;
+        }
         // The new EXE must be smoke-testable during an active update journal.
         if(args.Contains("--selftest-update",StringComparer.Ordinal))
         {

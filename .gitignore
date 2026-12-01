@@ -2,6 +2,8 @@
 **/obj/
 publish/
 dist/
+# Project-local native and vcpkg build cache (never commit).
+/.build-cache/
 data/
 **/data/
 *.user
