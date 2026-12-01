@@ -1,5 +1,15 @@
 # Testing and build contracts
 
+## Stage 0: independent test hosts
+
+See [`tests/`](../tests/README.md). Full release and clean builds run the
+headless [`Regression`](../tests/regression/README.md) in managed and Native AOT
+modes; the fast build skips functional tests. The standalone interactive
+[`Workbench`](../tests/workbench/README.md) is built and launched only on
+request. It retains all 12 probes and physical camera/printer trials. Neither
+host is part of the product project or release package. Existing self-tests of
+the actual packaged executable continue unchanged.
+
 ## Mandatory tests in a normal build
 
 Running `build.bat` performs source-level checks, a managed pre-AOT layout

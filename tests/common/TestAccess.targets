@@ -1,0 +1,11 @@
+<Project>
+  <!-- Imported only by the test command line. Never imported by the product project. -->
+  <PropertyGroup>
+    <_KpcTestAccessLoaded>true</_KpcTestAccessLoaded>
+    <_KpcTestProductPath>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../source/keepassxccardprint/KeePassXCCardPrint.csproj'))</_KpcTestProductPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(KpcTestBuild)' == 'true' And '$(UseArtifactsOutput)' == 'true' And '$(ArtifactsPath)' != '' And '$(MSBuildProjectFullPath)' == '$(_KpcTestProductPath)'">
+    <InternalsVisibleTo Include="KeePassXCCardPrint.Workbench" />
+    <InternalsVisibleTo Include="KeePassXCCardPrint.Regression" />
+  </ItemGroup>
+</Project>

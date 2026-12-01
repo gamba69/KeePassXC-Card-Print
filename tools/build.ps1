@@ -29,7 +29,7 @@ if ($runTests) {
 # All repository directories must have lowercase names. Check before any build
 # so Windows' case-insensitive filesystem does not hide portability regressions.
 # Generated directories and existing user configuration are excluded.
-$sourceDirectoryRoots = @('.github', 'source', 'tools', 'fonts', 'docs')
+$sourceDirectoryRoots = @('.github', 'source', 'tools', 'fonts', 'docs', 'tests')
 $ignoredDirectoryNames = @('.git', '.vs', 'bin', 'obj', 'data', 'publish', 'dist')
 foreach ($directoryName in $sourceDirectoryRoots) {
     $topDir = Join-Path $root $directoryName
@@ -1032,16 +1032,16 @@ if ($null -eq $mappingReset -or $null -ne $mappingApply -or
 Write-Host '[PASS] one print-template toolbar in all editors; built-in field mapping is read-only.' -ForegroundColor Green
 # Both mapping tables expose Section, not the derived OutputGroup. Keep headers
 # and item templates in the same order, including the last link cell.
-foreach ($mode in @('MappingCompactVisible', 'MappingDetailedVisible')) {
-    $table = $mappingTab.SelectSingleNode(".//*[local-name()='Border' and @IsVisible='{Binding $mode}']/*[local-name()='ScrollViewer']/*[local-name()='Grid']")
-    if ($null -eq $table) { throw "UI check: missing mapping table $mode." }
+foreach ($mappingVisibility in @('MappingCompactVisible', 'MappingDetailedVisible')) {
+    $table = $mappingTab.SelectSingleNode(".//*[local-name()='Border' and @IsVisible='{Binding $mappingVisibility}']/*[local-name()='ScrollViewer']/*[local-name()='Grid']")
+    if ($null -eq $table) { throw "UI check: missing mapping table $mappingVisibility." }
     $header = $table.SelectSingleNode("./*[local-name()='Border' and @Classes='table-header']/*[local-name()='Grid']")
     $row = $table.SelectSingleNode("./*[local-name()='ListBox' and @ItemsSource='{Binding FieldRows}']/*[local-name()='ListBox.ItemTemplate']/*[local-name()='DataTemplate']/*[local-name()='Grid']")
     if ($null -eq $header -or $null -eq $row -or
         $header.GetAttribute('ColumnDefinitions') -ne $row.GetAttribute('ColumnDefinitions')) {
-        throw "UI check: mapping header and row widths differ in $mode."
+        throw "UI check: mapping header and row widths differ in $mappingVisibility."
     }
-    if ($mode -eq 'MappingCompactVisible') {
+    if ($mappingVisibility -eq 'MappingCompactVisible') {
         $expectedHeaders = @('Field','Section','Priority','Visibility','MappingLinkText')
         $expectedValues = @('PositionText','Field','Section','Order','Visibility','LinkText')
     } else {
@@ -1054,23 +1054,23 @@ foreach ($mode in @('MappingCompactVisible', 'MappingDetailedVisible')) {
     if ($headCells.Count -ne $count -or $rowCells.Count -ne $count -or
         ($header.GetAttribute('ColumnDefinitions') -split ',').Count -ne $count -or
         $headCells[0].GetAttribute('Text') -ne '№') {
-        throw "UI check: unexpected mapping column count in $mode."
+        throw "UI check: unexpected mapping column count in $mappingVisibility."
     }
     for ($i = 0; $i -lt $count; $i++) {
         if ([int]$headCells[$i].GetAttribute('Grid.Column') -ne $i -or
             [int]$rowCells[$i].GetAttribute('Grid.Column') -ne $i) {
-            throw "UI check: mapping column index mismatch in $mode."
+            throw "UI check: mapping column index mismatch in $mappingVisibility."
         }
         if ($i -gt 0 -and $headCells[$i].GetAttribute('Text') -ne ('{Binding ' + $expectedHeaders[$i - 1] + '}')) {
-            throw "UI check: mapping header binding mismatch in $mode."
+            throw "UI check: mapping header binding mismatch in $mappingVisibility."
         }
         $valueBinding = '{Binding ' + $expectedValues[$i] + '}'
         if ($i -eq ($count - 1)) {
             if ($null -eq $rowCells[$i].SelectSingleNode("./*[local-name()='TextBlock' and @Text='$valueBinding']")) {
-                throw "UI check: missing mapping link cell in $mode."
+                throw "UI check: missing mapping link cell in $mappingVisibility."
             }
         } elseif ($rowCells[$i].GetAttribute('Text') -ne $valueBinding) {
-            throw "UI check: mapping row binding mismatch in $mode."
+            throw "UI check: mapping row binding mismatch in $mappingVisibility."
         }
     }
 }
@@ -1341,6 +1341,10 @@ if ($managedUpdate.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $managedUpdat
 }
 Remove-Item -LiteralPath $managedUpdateTestLog -Force
 Write-Host '[PASS] Pre-AOT updater self-tests passed.' -ForegroundColor Green
+# Independent headless regression hosts; the interactive Workbench is never built by CI.
+# This parent already holds the checkout build lock.
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'tests\regression\run.ps1') -Mode both -ParentBuildLockHeld
+if ($LASTEXITCODE -ne 0) { throw 'Stage 0 managed / Native AOT regression failed.' }
 Add-KpcTiming 'Managed build and tests' 'PASS' $phase
 } else {
     Write-Host '[SKIP] Managed build and tests (fast build).'

@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <RootNamespace>KeePassXCCardPrint.Testing</RootNamespace>
+    <WarningsAsErrors>$(WarningsAsErrors);CA1416;IL2026;IL2070;IL2072;IL2075;IL3050;IL3053;AVLN5001</WarningsAsErrors>
+    <KpcProductDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../../source/keepassxccardprint'))</KpcProductDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(KpcProductDirectory)KeePassXCCardPrint.csproj" />
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="common/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <!-- The referenced product pins Common.Logging. ILC options must be on the AOT root. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <IlcArg Include='--substitution:"$(KpcProductDirectory)Common.Logging.NativeAot.xml"' />
+    <IlcArg Include="--nosinglewarnassembly:Common.Logging" />
+  </ItemGroup>
+  <Target Name="RequireIsolatedTestBuild" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(KpcTestBuild)' != 'true' Or '$(UseArtifactsOutput)' != 'true' Or '$(ArtifactsPath)' == '' Or '$(_KpcTestAccessLoaded)' != 'true'"
+      Text="Use the test project's build/run script: isolated artifacts and test-only internal access are required." />
+  </Target>
+</Project>

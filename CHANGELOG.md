@@ -1,5 +1,20 @@
 # Changelog
 
+## [12.0.10] - 2026-12-01
+
+- Fix headless regression process exit-code handling on Windows: retain the original process handle, preserve the timeout and fail closed on missing results. Report actual exit codes, report paths, assertion counts and repeated failure details.
+
+## [12.0.9] - 2026-12-01
+
+- Fix release and clean build validation: use a dedicated mapping visibility variable instead of overwriting the validated build mode parameter. Preserve all mapping assertions.
+
+## [12.0.8] - 2026-12-01
+
+- Consolidate Stage 0 probes from 12.0.0–12.0.6 on the 11.5.30 source base, preserving scanner, SRT, updater and native build changes.
+- Separate the standalone Native AOT Workbench GUI and headless Regression console into independent projects under `tests/`, sharing synthetic probes. No product test configuration, test startup branch or test source reference is introduced.
+- Build test-side product references with isolated artifacts and test-only internal access. Full builds and CI run managed and Native AOT headless regressions; physical trials and large benchmarks remain manual in Workbench. Preserve existing packaged-product self-tests and native caches.
+- Preserve synthetic KDBX interoperability checks and all 12 probes. The archive protocol and production KDBX writer are not finalized.
+
 ## [11.5.30] - 2026-12-01
 
 - Retry pinned vcpkg tool downloads using fresh HTTPS asset URLs and alternate download methods, validate the official release asset digest before execution, and preserve valid port checkouts and native caches on download failure. Support verified manual recovery.

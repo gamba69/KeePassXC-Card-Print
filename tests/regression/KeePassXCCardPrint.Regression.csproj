@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../common/TestHost.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>KeePassXCCardPrint.Regression</AssemblyName>
+  </PropertyGroup>
+</Project>
