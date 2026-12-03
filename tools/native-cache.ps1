@@ -124,7 +124,55 @@ function Show-KpcTimings([System.Diagnostics.Stopwatch]$Total) {
     Write-Host ''
     Write-Host 'BUILD PERFORMANCE' -ForegroundColor Cyan
     $script:kpcTimings | Format-Table Stage, Status, Seconds -AutoSize | Out-Host
-    Write-Host ('TOTAL: {0:N1} s' -f $Total.Elapsed.TotalSeconds) -ForegroundColor Cyan
+    $hits = @($script:kpcTimings | Where-Object { $_.Status -eq 'CACHED' }).Count
+    $built = @($script:kpcTimings | Where-Object { $_.Status -eq 'BUILT' -and $_.Stage -ne 'Native AOT publish' }).Count
+    Write-Host "NATIVE CACHE: $hits hit(s), $built built component(s)"
+    Write-Host ('TOTAL WALL CLOCK: {0:N1} s (overlapping stage times are not additive)' -f $Total.Elapsed.TotalSeconds) -ForegroundColor Cyan
+}
+
+function Get-KpcCompileBudget {
+    $n = 0
+    if ([int]::TryParse($env:KPC_WORKER_THREADS, [ref]$n) -and $n -gt 0) { return $n }
+    return [Math]::Max(1, [Environment]::ProcessorCount)
+}
+
+function Invoke-KpcCmakeCompile([string]$Cmake, [string]$Build, [string[]]$Targets) {
+    # One MSBuild project at a time; MSVC MultiToolTask schedules source files.
+    # Do not multiply project-level /m by compiler-level /MP.
+    $n = Get-KpcCompileBudget
+    & $Cmake --build $Build --config Release --target @Targets --parallel 1 -- `
+        /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true `
+        "/p:MultiProcMaxCount=$n" "/p:CL_MPCount=$n" /nodeReuse:false
+    if ($LASTEXITCODE -ne 0) { throw "CMake Release build failed: $($Targets -join ', ')" }
+}
+
+function Get-KpcVerifiedDownload([string]$Url, [string]$Path, [string]$Sha256) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unsafe cached archive: $Path"
+        }
+        if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $Sha256) {
+            Write-Host "[CACHED] Download: $([IO.Path]::GetFileName($Path))"
+            return
+        }
+        Remove-Item -LiteralPath $Path -Force
+    }
+    $temp = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.download'
+    $oldProgress = $ProgressPreference
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $temp -TimeoutSec 180
+        if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Sha256) {
+            throw "Source archive checksum mismatch: $Url"
+        }
+        [IO.File]::Move($temp, $Path)
+        Write-Host ('[DOWNLOADED] {0} ({1:N1} s)' -f [IO.Path]::GetFileName($Path), $watch.Elapsed.TotalSeconds)
+    } finally {
+        $ProgressPreference = $oldProgress
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
 }
 
 function Get-KpcToolchainKey([string]$VsInstall, [string]$VcVars, [string]$VsWhere, [string]$Work) {
@@ -198,15 +246,19 @@ function Invoke-KpcNativeComponent {
     param([string]$Name, [string[]]$Inputs, [string[]]$Outputs, [scriptblock]$Build,
           [string]$Root, [string]$Cache, [string]$Work, [string]$ToolchainKey, [string]$Destination)
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $key = Get-KpcNativeKey $Name $Root $ToolchainKey (@('tools/native-cache.ps1') + $Inputs)
+    $key = Get-KpcNativeKey $Name $Root $ToolchainKey (@('tools/native-cache.ps1','tools/native-components.ps1') + $Inputs)
     $parent = Join-Path (Join-Path $Cache 'native') $Name
     New-KpcDirectory $parent
     $entry = Join-Path $parent $key
     $status = 'CACHED'
     if (-not (Test-KpcNativeCache $entry $Outputs)) {
-        if (Test-Path -LiteralPath $entry) { [void](Remove-KpcGeneratedDirectory $entry) }
+        $reason = 'no matching source/toolchain cache entry'
+        if (Test-Path -LiteralPath $entry) {
+            $reason = 'existing cache failed validation'
+            [void](Remove-KpcGeneratedDirectory $entry)
+        }
         $status = 'BUILT'
-        Write-Host "[BUILD] $Name ($($key.Substring(0,12)))" -ForegroundColor Cyan
+        Write-Host "[BUILD] $Name ($($key.Substring(0,12))): $reason" -ForegroundColor Cyan
         $componentWork = Join-Path $Work $Name
         $payload = Join-Path $componentWork 'payload'
         New-KpcDirectory $payload

@@ -13,7 +13,7 @@
     <ApplicationIcon>assets\CardPrint_white.ico</ApplicationIcon>
     <AssemblyName>KeePassXCCardPrint</AssemblyName>
     <RootNamespace>KeePassXCCardPrint</RootNamespace>
-    <Version>12.0.10</Version>
+    <Version>12.1.1</Version>
     <!-- Opt-in diagnostics for third-party trim warnings; keep normal warning policy. -->
     <TrimmerSingleWarn Condition="'$(KpcTrimDiagnostics)' == 'true'">false</TrimmerSingleWarn>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416;IL2026;IL2070;IL2072;IL2075;IL3050;IL3053;AVLN5001</WarningsAsErrors>
@@ -60,7 +60,7 @@
   </ItemGroup>
   <!-- Fetch immutable, verified upstream files at build time; embed them in the EXE. -->
   <Target Name="PrepareBundledHyphenation" BeforeTargets="PrepareForBuild">
-    <PropertyGroup><_HyphenationDir>$(MSBuildProjectDirectory)/obj/hyphenation/5684c0f51c0b81133db2efbe60a408b4155a3ff5</_HyphenationDir></PropertyGroup>
+    <PropertyGroup><_HyphenationDir>$(MSBuildProjectDirectory)/../../.build-cache/hyphenation/5684c0f51c0b81133db2efbe60a408b4155a3ff5</_HyphenationDir></PropertyGroup>
     <Exec Command="powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/Prepare-Hyphenation.ps1&quot; -Destination &quot;$(_HyphenationDir)&quot;" />
     <ItemGroup>
       <!-- Literal manifest names avoid item-metadata evaluation before glob expansion. -->

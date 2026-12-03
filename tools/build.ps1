@@ -4,12 +4,18 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $buildLock = $null
 $nativeBuildDir = $null
+$nativeWorkers = New-Object 'System.Collections.Generic.List[object]'
+$nativeWorkerJob = [IntPtr]::Zero
+$oldProcessorCount = $env:DOTNET_PROCESSOR_COUNT
+$oldNodeReuse = $env:MSBUILDDISABLENODEREUSE
 $totalWatch = [Diagnostics.Stopwatch]::StartNew()
 $script:kpcTimings = New-Object 'System.Collections.Generic.List[object]'
 try {
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'native-cache.ps1')
+. (Join-Path $PSScriptRoot 'native-components.ps1')
+. (Join-Path $PSScriptRoot 'build-parallel.ps1')
 $buildLock = Enter-KpcBuildLock $root
 Assert-KpcBuildScripts $PSScriptRoot
 # CI must never accidentally run the fast path.
@@ -1242,8 +1248,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled font verification failed; source check
 
 # Verify what will ACTUALLY be linked, rather than assuming that an installed
 # runtime or an SDK version string guarantees a patched Native AOT compiler.
+$cacheRoot = Join-Path $root '.build-cache'
+$nativeBuildDir = Join-Path (Join-Path $cacheRoot 'w') ([Guid]::NewGuid().ToString('N').Substring(0,12))
+New-KpcDirectory $nativeBuildDir
+$nativeDll = Join-Path $nativeBuildDir 'KpcXpsBridge.dll'
+$specs = @(Get-KpcNativeSpecs $root)
+Initialize-KpcBuildMonitor $cacheRoot $nativeBuildDir @($specs | ForEach-Object { $_.Name })
+if (-not $runTests) { Set-KpcBuildState 'managed' 'SKIPPED'; Set-KpcBuildState 'regression' 'SKIPPED' }
+$nativeWorkerJob = New-KpcWorkerJob
+$restoreConfig = @{Root=$root; Work=$nativeBuildDir}
 Write-Host "Security preflight: resolving Native AOT package with .NET SDK $sdk ..."
-& dotnet restore $project -r win-x64 -p:PublishAot=true -p:SelfContained=true -p:Configuration=Release
+Invoke-KpcManagedCommand $restoreConfig 'nuget' 'dotnet' @('restore',$project,'-r','win-x64','-p:PublishAot=true','-p:SelfContained=true','-p:Configuration=Release') 0 $nativeWorkers $nativeWorkerJob
 if ($LASTEXITCODE -ne 0) { throw 'NuGet restore / security preflight failed.' }
 $assetsPath = Join-Path (Split-Path -Parent $project) 'obj\project.assets.json'
 if (-not (Test-Path -LiteralPath $assetsPath -PathType Leaf)) {
@@ -1279,11 +1294,7 @@ foreach ($generated in @($publish, $dist)) {
 Write-Host '[PASS] clean publish/ and dist/ output directories.' -ForegroundColor Green
 Add-KpcTiming 'Delivery directory cleanup' 'DONE' $phase
 
-# Keep the cache outside MSBuild obj/; each invocation has a fresh work area.
-$cacheRoot = Join-Path $root '.build-cache'
-$nativeBuildDir = Join-Path (Join-Path $cacheRoot 'w') ([Guid]::NewGuid().ToString('N').Substring(0,12))
-New-KpcDirectory $nativeBuildDir
-$nativeDll = Join-Path $nativeBuildDir 'KpcXpsBridge.dll'
+# The per-invocation work area and monitor were initialized before restore.
 $phase = [Diagnostics.Stopwatch]::StartNew()
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) {
@@ -1295,12 +1306,28 @@ $vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
 if (-not (Test-Path -LiteralPath $vcvars)) { throw 'MSVC vcvars64.bat is unavailable.' }
 $toolchainKey = Get-KpcToolchainKey $vsInstall $vcvars $vswhere $nativeBuildDir
 Add-KpcTiming 'Native toolchain detection' 'PASS' $phase
-$componentArgs = @{Root=$root; Cache=$cacheRoot; Work=$nativeBuildDir; ToolchainKey=$toolchainKey; Destination=$nativeBuildDir}
-$nativePrefix = 'source/keepassxccardprint/platforms/windows/native/'
-Invoke-KpcNativeComponent @componentArgs -Name 'xps' -Inputs @($nativePrefix + 'KpcXpsBridge.cpp') -Outputs @('KpcXpsBridge.dll') -Build {
-    param($work,$payload)
-    Invoke-KpcMsvcBridge $vcvars $nativeSource (Join-Path $payload 'KpcXpsBridge.dll') $work 'ole32.lib prntvpt.lib uuid.lib'
+$nativeConfig = @{Root=$root; Cache=$cacheRoot; Work=$nativeBuildDir; ToolchainKey=$toolchainKey; VsInstall=$vsInstall; VcVars=$vcvars}
+$budget = Get-KpcBuildBudget
+$missing = @()
+foreach ($spec in $specs) {
+    if (Test-KpcNativeSpec $spec $nativeConfig) {
+        Invoke-KpcNativeSpec $spec $nativeConfig
+        Set-KpcBuildState $spec.Name 'CACHED' 'Verified local cache'
+    } else { $missing += $spec.Name }
 }
+$managedThreads = $budget.Threads
+if ($missing.Count -gt 0 -and $budget.Overlap) {
+    $nativeThreads = [int][Math]::Floor($budget.Threads / 2)
+    $managedThreads = $budget.Threads - $nativeThreads
+    Start-KpcNativeWorkers $nativeConfig $missing $nativeThreads $nativeWorkers $nativeWorkerJob
+} elseif ($missing.Count -gt 0) {
+    Write-Host '[PLAN] Native queue deferred until AOT completes; resources will be measured again.'
+}
+# Scope the managed/ILCompiler processor budget to this build invocation.
+# In the all-hit case the managed build receives the entire available budget.
+$env:DOTNET_PROCESSOR_COUNT = [string]$managedThreads
+$env:MSBUILDDISABLENODEREUSE = '1'
+Write-Host "MANAGED / AOT CPU budget: $managedThreads; native misses: $($missing.Count)"
 
 $phase = [Diagnostics.Stopwatch]::StartNew()
 if ($runTests) {
@@ -1308,7 +1335,7 @@ if ($runTests) {
 # Build a normal self-contained Windows executable from the same sources and
 # run the same deterministic synthetic layout contracts. No vault is opened.
 Write-Host 'Pre-AOT managed layout smoke test ...'
-& dotnet build $project -c Release -r win-x64 --self-contained true --no-restore -p:PublishAot=false -p:PublishTrimmed=false
+Invoke-KpcManagedCommand $nativeConfig 'managed' 'dotnet' @('build',$project,'-c','Release','-r','win-x64','--self-contained','true','--no-restore','-p:PublishAot=false','-p:PublishTrimmed=false') $managedThreads $nativeWorkers $nativeWorkerJob
 if ($LASTEXITCODE -ne 0) { throw 'Pre-AOT managed build failed.' }
 $managedDir = Join-Path $root 'source\keepassxccardprint\bin\Release\net10.0\win-x64'
 $managedExe = Join-Path $managedDir 'KeePassXCCardPrint.exe'
@@ -1343,7 +1370,7 @@ Remove-Item -LiteralPath $managedUpdateTestLog -Force
 Write-Host '[PASS] Pre-AOT updater self-tests passed.' -ForegroundColor Green
 # Independent headless regression hosts; the interactive Workbench is never built by CI.
 # This parent already holds the checkout build lock.
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'tests\regression\run.ps1') -Mode both -ParentBuildLockHeld
+Invoke-KpcManagedCommand $nativeConfig 'regression' (Join-Path $PSHOME 'powershell.exe') @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'tests\regression\run.ps1'),'-Mode','both','-ParentBuildLockHeld') $managedThreads $nativeWorkers $nativeWorkerJob
 if ($LASTEXITCODE -ne 0) { throw 'Stage 0 managed / Native AOT regression failed.' }
 Add-KpcTiming 'Managed build and tests' 'PASS' $phase
 } else {
@@ -1353,9 +1380,18 @@ Add-KpcTiming 'Managed build and tests' 'PASS' $phase
 $phase = [Diagnostics.Stopwatch]::StartNew()
 
 Write-Host "Native AOT publish: $publish"
-& dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishAot=true --no-restore -o $publish
+Invoke-KpcManagedCommand $nativeConfig 'native-aot' 'dotnet' @('publish',$project,'-c','Release','-r','win-x64','--self-contained','true','-p:PublishAot=true','--no-restore','-o',$publish) $managedThreads $nativeWorkers $nativeWorkerJob
 if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed.' }
 Add-KpcTiming 'Native AOT publish' 'BUILT' $phase
+# Re-measure available RAM after the AOT compiler has exited, not at the
+# earlier resource snapshot. Managed workers are present even in serial mode.
+if ($missing.Count -gt 0 -and -not $budget.Overlap) {
+    $nativeBudget = Get-KpcBuildBudget -NativeOnly
+    Start-KpcNativeWorkers $nativeConfig $missing $nativeBudget.Threads $nativeWorkers $nativeWorkerJob
+}
+Wait-KpcNativeWorkers $nativeWorkers $nativeWorkerJob
+$env:DOTNET_PROCESSOR_COUNT = $oldProcessorCount
+$env:MSBUILDDISABLENODEREUSE = $oldNodeReuse
 $phase = [Diagnostics.Stopwatch]::StartNew()
 # The library is standalone and AOT-safe: only Windows SDK / MSVC runtime.
 Copy-Item -LiteralPath $nativeDll -Destination (Join-Path $publish 'KpcXpsBridge.dll') -Force
@@ -1504,30 +1540,7 @@ Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'PASS' $phase
     Write-Host '[SKIP] Native AOT layout, vault, mapping and updater tests.'
     Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'SKIPPED' $phase
 }
-# Each component has a separate content/toolchain key. Do not build unrelated SDKs.
-Invoke-KpcNativeComponent @componentArgs -Name 'video' -Inputs @($nativePrefix + 'KpcVideoBridge.cpp') -Outputs @('KpcVideoBridge.dll') -Build {
-    param($work,$payload)
-    Invoke-KpcMsvcBridge $vcvars (Join-Path $sourceRoot 'platforms\windows\native\KpcVideoBridge.cpp') (Join-Path $payload 'KpcVideoBridge.dll') $work 'ole32.lib mfplat.lib mf.lib mfuuid.lib uuid.lib d3d11.lib dxgi.lib'
-}
-Invoke-KpcNativeComponent @componentArgs -Name 'libde265' -Inputs @('tools/build-libde265.ps1') -Outputs @('libde265.dll','libde265-notices.txt') -Build {
-    param($work,$payload)
-    & (Join-Path $PSScriptRoot 'build-libde265.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall
-    Copy-Item -LiteralPath (Join-Path $work 'libde265-notices.txt') -Destination $payload
-}
-Invoke-KpcNativeComponent @componentArgs -Name 'vendor-video' -Inputs @('tools/build-vendor-video.ps1', ($nativePrefix + 'KpcVendorVideo.cpp')) -Outputs @('KpcVendorVideo.dll','libvpl.dll','vendor-video-notices.txt') -Build {
-    param($work,$payload)
-    & (Join-Path $PSScriptRoot 'build-vendor-video.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -VcVars $vcvars -SourceRoot $sourceRoot
-    Copy-Item -LiteralPath (Join-Path $work 'vendor-video-notices.txt') -Destination $payload
-}
-$srtInputs = @('tools/build-srt.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'platforms\windows\native\srt') -File -Recurse | ForEach-Object {
-    $_.FullName.Substring($root.Length + 1).Replace('\','/')
-})
-Invoke-KpcNativeComponent @componentArgs -Name 'srt-openssl' -Inputs $srtInputs -Outputs @('KpcSrtBridge.dll','KpcSrtBridgeSmoke.exe','srt-notices.txt') -Build {
-    param($work,$payload)
-    & (Join-Path $PSScriptRoot 'build-srt.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -SourceRoot $sourceRoot -VcpkgCacheDirectory (Join-Path $cacheRoot 'vcpkg')
-    Copy-Item -LiteralPath (Join-Path $work 'srt-notices.txt') -Destination $payload
-    Copy-Item -LiteralPath (Join-Path $work 'srt\bridge\Release\KpcSrtBridgeSmoke.exe') -Destination $payload
-}
+# All native workers have completed; preserve the original deployment/test order.
 foreach ($name in @('KpcVideoBridge.dll','libde265.dll','KpcVendorVideo.dll','libvpl.dll','KpcSrtBridge.dll')) {
     Copy-Item -LiteralPath (Join-Path $nativeBuildDir $name) -Destination (Join-Path $publish $name) -Force
 }
@@ -1630,10 +1643,10 @@ for ($attempt = 1; $attempt -le 4 -and -not $done; $attempt++) {
             $archive = [System.IO.Compression.ZipArchive]::new($output,
                 [System.IO.Compression.ZipArchiveMode]::Create, $true)
             try {
+                $compression = if ($runTests) { [System.IO.Compression.CompressionLevel]::Optimal } else { [System.IO.Compression.CompressionLevel]::Fastest }
                 foreach ($file in $files) {
                     $entryName = $file.FullName.Substring($publish.Length + 1).Replace('\', '/')
-                    $entry = $archive.CreateEntry($entryName,
-                        [System.IO.Compression.CompressionLevel]::Optimal)
+                    $entry = $archive.CreateEntry($entryName, $compression)
                     $sourceStream = [System.IO.File]::Open($file.FullName, [System.IO.FileMode]::Open,
                         [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
                     try {
@@ -1692,8 +1705,17 @@ Write-Host 'Launch with run.bat.'
     [Console]::Error.WriteLine('[FAIL] BUILD: ' + $_.Exception.Message)
     exit 1
 } finally {
+    $env:DOTNET_PROCESSOR_COUNT = $oldProcessorCount
+    $env:MSBUILDDISABLENODEREUSE = $oldNodeReuse
     if ($null -ne $buildLock) {
         try {
+            if ($nativeWorkerJob -ne [IntPtr]::Zero -or $nativeWorkers.Count -gt 0) {
+                try { Close-KpcNativeWorkers $nativeWorkers $nativeWorkerJob }
+                catch {
+                    Write-Warning "Native work retained after failed process shutdown: $($_.Exception.Message)"
+                    $nativeBuildDir = $null
+                }
+            }
             if ($null -ne $nativeBuildDir -and (Test-Path -LiteralPath $nativeBuildDir)) {
                 $cleanupWatch = [Diagnostics.Stopwatch]::StartNew()
                 try {

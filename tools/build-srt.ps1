@@ -19,7 +19,9 @@ New-KpcDirectory $downloads
 $env:VCPKG_DISABLE_METRICS = '1'
 $env:VCPKG_VISUAL_STUDIO_PATH = $VsInstall
 $env:VCPKG_DOWNLOADS = $downloads
-# Local repository-owned binary cache only, no remote cache or overlay ports.
+$env:VCPKG_MAX_CONCURRENCY = [string](Get-KpcCompileBudget)
+$ProgressPreference = 'SilentlyContinue'
+# Local repository-owned binary cache; only our explicit overlay triplet is allowed.
 # vcpkg keys packages by ABI, toolchain, triplet and exact port contents.
 $escapedCache = $binaryCache.Replace('`','``').Replace(',', '`,').Replace(';','`;')
 $env:VCPKG_BINARY_SOURCES = 'clear;files,' + $escapedCache + ',readwrite'
@@ -121,9 +123,11 @@ if (-not (Test-KpcPinnedVcpkg $toolExe)) { throw 'Pinned vcpkg executable verifi
 if ($LASTEXITCODE -ne 0) { throw 'Pinned vcpkg executable failed to start.' }
 Write-Host '[PASS] Pinned vcpkg executable verified.' -ForegroundColor Green
 $installed = Join-Path $work 'installed'
+$tripletName = 'x64-windows-static-release'
+$overlayTriplets = Join-Path $PSScriptRoot 'triplets'
 Push-Location $ports
 try {
-    & (Join-Path $ports 'vcpkg.exe') install libsrt:x64-windows-static --classic --host-triplet=x64-windows --x-install-root=$installed --disable-metrics --clean-buildtrees-after-build --clean-packages-after-build
+    & (Join-Path $ports 'vcpkg.exe') install "libsrt:$tripletName" --classic --host-triplet=x64-windows "--overlay-triplets=$overlayTriplets" --x-install-root=$installed --disable-metrics --clean-buildtrees-after-build --clean-packages-after-build
     if ($LASTEXITCODE -ne 0) { throw 'Encrypted libsrt/OpenSSL build failed.' }
 } finally { Pop-Location }
 $cmake = Join-Path $VsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
@@ -135,11 +139,10 @@ if ($null -eq $instance) { throw 'Unable to determine Visual Studio generator fo
 $generator = switch (([version]$instance.installationVersion).Major) { 17 { 'Visual Studio 17 2022' } 18 { 'Visual Studio 18 2026' } default { throw 'Unsupported Visual Studio generator.' } }
 $source = Join-Path $SourceRoot 'platforms\windows\native\srt'
 $compiled = Join-Path $work 'bridge'
-$triplet = Join-Path $installed 'x64-windows-static'
+$triplet = Join-Path $installed $tripletName
 & $cmake -S $source -B $compiled -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$VsInstall" "-DCMAKE_PREFIX_PATH=$triplet" "-DOPENSSL_ROOT_DIR=$triplet" '-DOPENSSL_USE_STATIC_LIBS=ON' '-DOPENSSL_MSVC_STATIC_RT=ON'
 if ($LASTEXITCODE -ne 0) { throw 'SRT bridge configuration failed.' }
-& $cmake --build $compiled --config Release --target KpcSrtBridge KpcSrtBridgeSmoke --parallel 4
-if ($LASTEXITCODE -ne 0) { throw 'SRT bridge build failed.' }
+Invoke-KpcCmakeCompile $cmake $compiled @('KpcSrtBridge','KpcSrtBridgeSmoke')
 $dll = Join-Path $compiled 'Release\KpcSrtBridge.dll'
 if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw 'SRT bridge DLL missing.' }
 Copy-Item -LiteralPath $dll -Destination (Join-Path $PublishDirectory 'KpcSrtBridge.dll') -Force

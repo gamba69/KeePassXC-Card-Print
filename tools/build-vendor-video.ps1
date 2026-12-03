@@ -2,7 +2,8 @@ param([Parameter(Mandatory=$true)][string]$BuildDirectory,
       [Parameter(Mandatory=$true)][string]$PublishDirectory,
       [Parameter(Mandatory=$true)][string]$VsInstall,
       [Parameter(Mandatory=$true)][string]$VcVars,
-      [Parameter(Mandatory=$true)][string]$SourceRoot)
+      [Parameter(Mandatory=$true)][string]$SourceRoot,
+      [Parameter(Mandatory=$true)][string]$SourceCache)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Join-Path $BuildDirectory 'vendor-video'
@@ -10,9 +11,25 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 # The SDK headers are compile-time dependencies only. A pinned commit identifies
 # the complete Git tree; never download or run vendor installers during builds.
 function Get-PinnedTree([string]$Name,[string]$Url,[string]$Commit,[string[]]$Sparse) {
-    $folder = Join-Path $root $Name
-    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
-    New-Item -ItemType Directory -Path $folder | Out-Null
+    New-KpcDirectory $SourceCache
+    $folder = Join-Path $SourceCache ($Name + '-' + $Commit)
+    if (Test-Path -LiteralPath $folder) {
+        Assert-KpcDirectory $folder
+        $valid = $false
+        if (Test-Path -LiteralPath (Join-Path $folder '.git') -PathType Container) {
+            $actual = (& git -C $folder rev-parse HEAD 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $actual -ceq $Commit) {
+                $changes = @(& git -C $folder status --porcelain --untracked-files=all --ignored)
+                $valid = $LASTEXITCODE -eq 0 -and $changes.Count -eq 0
+            }
+        }
+        if ($valid) {
+            Write-Host "[CACHED] Pinned SDK source: $Name"
+            return $folder
+        }
+        [void](Remove-KpcGeneratedDirectory $folder)
+    }
+    New-KpcDirectory $folder
     & git -C $folder init -q
     if ($LASTEXITCODE -ne 0) { throw "Git initialization failed: $Name" }
     & git -C $folder remote add origin $Url
@@ -47,8 +64,7 @@ $compiled = Join-Path $root 'vpl-compiled'
 if (Test-Path -LiteralPath $compiled) { Remove-Item -LiteralPath $compiled -Recurse -Force }
 & $cmake -S $intel -B $compiled -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$VsInstall" '-DBUILD_SHARED_LIBS=ON' '-DBUILD_DISPATCHER_ONLY=ON' '-DBUILD_TESTS=OFF' '-DUSE_MSVC_STATIC_RUNTIME=ON'
 if ($LASTEXITCODE -ne 0) { throw 'oneVPL dispatcher configuration failed.' }
-& $cmake --build $compiled --config Release --target VPL --parallel 4
-if ($LASTEXITCODE -ne 0) { throw 'oneVPL dispatcher build failed.' }
+Invoke-KpcCmakeCompile $cmake $compiled @('VPL')
 $vpl = @(Get-ChildItem -LiteralPath $compiled -Recurse -File -Filter 'libvpl.dll')
 if ($vpl.Count -ne 1) { throw 'Expected exactly one built oneVPL dispatcher DLL.' }
 $env:KPC_VENDOR_VCVARS = $VcVars

@@ -1,5 +1,16 @@
 # Changelog
 
+## [12.1.1] - 2026-12-03
+
+- Stream native and managed build progress while compilation is running, with a live console dashboard, plain prefixed CI/redirected output, and persistent per-stage stdout/stderr logs (including NuGet restore) under the checkout's build cache.
+- Re-evaluate the native-only resource budget after AOT when overlap is unsafe, explain memory/CPU constraints, and schedule independent native components in available lanes rather than forcing all five into one worker. Preserve complete release tests, output validation and cache keys.
+
+## [12.1.0] - 2026-12-03
+
+- Modernize the Windows build pipeline: adaptive CPU/memory budgets, isolated native build workers overlapping managed checks and Native AOT, and Release-only vcpkg target libraries.
+- Retain verified dependency downloads inside the checkout; split trusted GitHub Actions caches by native component and downloads, preserve normal NuGet restore security checks, and use faster ZIP compression for the local fast mode.
+- Report worker allocations, cache rebuild reasons, per-component durations and wall-clock time. Preserve Native AOT, distribution contents, release tests and all existing build/clean commands.
+
 ## [12.0.10] - 2026-12-01
 
 - Fix headless regression process exit-code handling on Windows: retain the original process handle, preserve the timeout and fail closed on missing results. Report actual exit codes, report paths, assertion counts and repeated failure details.

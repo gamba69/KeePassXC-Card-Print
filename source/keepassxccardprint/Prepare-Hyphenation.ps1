@@ -22,14 +22,47 @@ function Get-GitBlob([string]$Path) {
  try { return ([BitConverter]::ToString($sha.ComputeHash($combined))).Replace('-', '').ToLowerInvariant() }
  finally { $sha.Dispose() }
 }
-[IO.Directory]::CreateDirectory($Destination) | Out-Null
-foreach ($relative in $files.Keys) {
+# Reuse immutable verified files across the product and isolated test builds.
+. (Join-Path $PSScriptRoot '../../tools/native-cache.ps1')
+New-KpcDirectory $Destination
+$pending = @()
+foreach ($relative in @($files.Keys | Sort-Object)) {
  $target = Join-Path $Destination ([IO.Path]::GetFileName($relative))
- if ((Test-Path -LiteralPath $target) -and (Get-GitBlob $target) -eq $files[$relative]) { continue }
- $temp = "$target.download"
+ if (Test-Path -LiteralPath $target) {
+  $item = Get-Item -LiteralPath $target -Force
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe cached hyphenation file: $target" }
+  if ((Get-GitBlob $target) -ceq $files[$relative]) { continue }
+ }
+ $pending += [pscustomobject]@{Relative=$relative; Target=$target}
+}
+if ($pending.Count -eq 0) { Write-Host '[CACHED] Bundled hyphenation'; return }
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max(4,[Net.ServicePointManager]::DefaultConnectionLimit)
+for ($start=0; $start -lt $pending.Count; $start+=4) {
+ $batch = @()
  try {
-  Invoke-WebRequest -UseBasicParsing -Uri ($base + $relative) -OutFile $temp -TimeoutSec 60
-  if ((Get-GitBlob $temp) -ne $files[$relative]) { throw "Git blob checksum mismatch: $relative" }
-  Move-Item -LiteralPath $temp -Destination $target -Force
- } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
+  for ($i=$start; $i -lt [Math]::Min($start+4,$pending.Count); $i++) {
+   $entry = $pending[$i]
+   $temp = $entry.Target + '.' + [Guid]::NewGuid().ToString('N') + '.download'
+   $client = New-Object Net.WebClient
+   $job = [pscustomobject]@{Entry=$entry; Temp=$temp; Client=$client; Task=$null}
+   $batch += $job
+   $job.Task = $client.DownloadFileTaskAsync([Uri]($base + $entry.Relative),$temp)
+  }
+  $tasks = [Threading.Tasks.Task[]]@($batch | ForEach-Object { $_.Task })
+  if (-not [Threading.Tasks.Task]::WaitAll($tasks,120000)) { throw 'Hyphenation download timed out.' }
+  foreach ($job in $batch) {
+   if ((Get-GitBlob $job.Temp) -cne $files[$job.Entry.Relative]) { throw "Git blob checksum mismatch: $($job.Entry.Relative)" }
+  }
+  foreach ($job in $batch) {
+   Move-Item -LiteralPath $job.Temp -Destination $job.Entry.Target -Force
+   Write-Host "[DOWNLOADED] $($job.Entry.Relative)"
+  }
+ } finally {
+  foreach ($job in $batch) {
+   $job.Client.CancelAsync(); $job.Client.Dispose()
+   if ($null -ne $job.Task -and -not $job.Task.IsCompleted) { try { [void]$job.Task.Wait(5000) } catch {} }
+   if (Test-Path -LiteralPath $job.Temp) { Remove-Item -LiteralPath $job.Temp -Force }
+  }
+ }
 }

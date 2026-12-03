@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$BuildDirectory,
       [Parameter(Mandatory=$true)][string]$PublishDirectory,
-      [Parameter(Mandatory=$true)][string]$VsInstall)
+      [Parameter(Mandatory=$true)][string]$VsInstall,
+      [Parameter(Mandatory=$true)][string]$DownloadDirectory)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $version = '1.1.3'
@@ -8,11 +9,10 @@ $sha = '554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905'
 $archiveName = "libde265-$version.tar.gz"
 $root = Join-Path $BuildDirectory 'libde265-build'
 New-Item -ItemType Directory -Path $root -Force | Out-Null
-$archive = Join-Path $root $archiveName
+New-KpcDirectory $DownloadDirectory
+$archive = Join-Path $DownloadDirectory $archiveName
 $url = "https://github.com/strukturag/libde265/releases/download/v$version/$archiveName"
-Write-Host "Downloading pinned libde265 $version source ..."
-Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha) { throw 'libde265 source checksum mismatch.' }
+Get-KpcVerifiedDownload $url $archive $sha
 & tar.exe -xf $archive -C $root
 if ($LASTEXITCODE -ne 0) { throw 'libde265 source extraction failed.' }
 $source = Join-Path $root "libde265-$version"
@@ -30,8 +30,7 @@ $install = Join-Path $root 'installed'
 # Use the same MSVC installation as the native bridges; /MT avoids an extra runtime installer.
 & $cmake -S $source -B $build -G $generator -A x64 "-DCMAKE_GENERATOR_INSTANCE=$VsInstall" '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded' '-DBUILD_SHARED_LIBS=ON' '-DENABLE_DECODER=OFF' '-DENABLE_ENCODER=OFF' '-DENABLE_SDL=OFF' '-DENABLE_SHERLOCK265=OFF' '-DENABLE_AVX512=OFF' '-DDE265_LOG_LEVEL=none' "-DCMAKE_INSTALL_PREFIX=$install"
 if ($LASTEXITCODE -ne 0) { throw 'libde265 CMake configuration failed.' }
-& $cmake --build $build --config Release --target de265 --parallel 4
-if ($LASTEXITCODE -ne 0) { throw 'libde265 compilation failed.' }
+Invoke-KpcCmakeCompile $cmake $build @('de265')
 & $cmake --install $build --config Release
 if ($LASTEXITCODE -ne 0) { throw 'libde265 installation failed.' }
 $dll = Join-Path $install 'bin\libde265.dll'

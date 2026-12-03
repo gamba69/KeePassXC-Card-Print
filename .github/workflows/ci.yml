@@ -45,25 +45,91 @@ jobs:
         run: |
           $image = if ([string]::IsNullOrWhiteSpace($env:ImageVersion)) { 'unknown' } else { $env:ImageVersion }
           "version=$image" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Compute stable NuGet cache inputs
+        id: cache-keys
+        shell: powershell
+        run: ./tools/cache-keys.ps1
       - name: Restore NuGet packages
         uses: actions/cache/restore@v4
         id: nuget-cache
         with:
           path: ~/.nuget/packages
-          key: kpc-nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', '**/*.csproj', '**/*.props', '**/*.targets', '**/packages.lock.json', '**/NuGet.Config') }}
+          key: kpc-nuget-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.nuget }}
           restore-keys: |
+            kpc-nuget-v2-${{ runner.os }}-${{ runner.arch }}-
             kpc-nuget-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore native component and vcpkg ABI caches
+      - name: Restore xps cache
         uses: actions/cache/restore@v4
-        id: native-cache
+        id: cache-xps
         with:
-          path: |
-            .build-cache/native
-            .build-cache/vcpkg/binaries
-          key: kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/build-libde265.ps1', 'tools/build-vendor-video.ps1', 'tools/build-srt.ps1', 'source/keepassxccardprint/platforms/windows/native/**') }}-${{ steps.runner-image.outputs.version }}
+          path: .build-cache/native/xps
+          key: kpc-v2-xps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcXpsBridge.cpp') }}-${{ steps.runner-image.outputs.version }}
           restore-keys: |
-            kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/build-libde265.ps1', 'tools/build-vendor-video.ps1', 'tools/build-srt.ps1', 'source/keepassxccardprint/platforms/windows/native/**') }}-
-            kpc-native-v1-${{ runner.os }}-${{ runner.arch }}-
+            kpc-v2-xps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore video cache
+        uses: actions/cache/restore@v4
+        id: cache-video
+        with:
+          path: .build-cache/native/video
+          key: kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcVideoBridge.cpp') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore libde265 cache
+        uses: actions/cache/restore@v4
+        id: cache-libde265
+        with:
+          path: .build-cache/native/libde265
+          key: kpc-v2-libde265-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-libde265.ps1') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-v2-libde265-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore vendor-video cache
+        uses: actions/cache/restore@v4
+        id: cache-vendor-video
+        with:
+          path: .build-cache/native/vendor-video
+          key: kpc-v2-vendor-video-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-vendor-video.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcVendorVideo.cpp') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-v2-vendor-video-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore srt-openssl cache
+        uses: actions/cache/restore@v4
+        id: cache-srt-openssl
+        with:
+          path: .build-cache/native/srt-openssl
+          key: kpc-v2-srt-openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-srt.ps1', 'tools/triplets/**', 'source/keepassxccardprint/platforms/windows/native/srt/**') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-v2-srt-openssl-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore vcpkg-binaries cache
+        uses: actions/cache/restore@v4
+        id: cache-vcpkg-binaries
+        with:
+          path: .build-cache/vcpkg/binaries
+          key: kpc-v2-vcpkg-binaries-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-srt.ps1', 'tools/triplets/**') }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: |
+            kpc-v2-vcpkg-binaries-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore vcpkg-downloads cache
+        uses: actions/cache/restore@v4
+        id: cache-vcpkg-downloads
+        with:
+          path: .build-cache/vcpkg/downloads
+          key: kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-srt.ps1', 'tools/triplets/**') }}
+          restore-keys: |
+            kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore libde265-download cache
+        uses: actions/cache/restore@v4
+        id: cache-libde265-download
+        with:
+          path: .build-cache/downloads
+          key: kpc-v2-libde265-download-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-libde265.ps1') }}
+          restore-keys: |
+            kpc-v2-libde265-download-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore hyphenation cache
+        uses: actions/cache/restore@v4
+        id: cache-hyphenation
+        with:
+          path: .build-cache/hyphenation
+          key: kpc-v2-hyphenation-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/keepassxccardprint/Prepare-Hyphenation.ps1') }}
+          restore-keys: |
+            kpc-v2-hyphenation-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run all source checks, tests, and Native AOT build
         shell: cmd
@@ -74,11 +140,57 @@ jobs:
         with:
           path: ~/.nuget/packages
           key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
-      - name: Save native and vcpkg caches after successful trusted build
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.native-cache.outputs.cache-hit != 'true'
+      - name: Save xps cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-xps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            .build-cache/native
-            .build-cache/vcpkg/binaries
-          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+          path: .build-cache/native/xps
+          key: ${{ steps.cache-xps.outputs.cache-primary-key }}
+      - name: Save video cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-video.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/native/video
+          key: ${{ steps.cache-video.outputs.cache-primary-key }}
+      - name: Save libde265 cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-libde265.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/native/libde265
+          key: ${{ steps.cache-libde265.outputs.cache-primary-key }}
+      - name: Save vendor-video cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-vendor-video.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/native/vendor-video
+          key: ${{ steps.cache-vendor-video.outputs.cache-primary-key }}
+      - name: Save srt-openssl cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-srt-openssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/native/srt-openssl
+          key: ${{ steps.cache-srt-openssl.outputs.cache-primary-key }}
+      - name: Save vcpkg-binaries cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-vcpkg-binaries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/vcpkg/binaries
+          key: ${{ steps.cache-vcpkg-binaries.outputs.cache-primary-key }}
+      - name: Save vcpkg-downloads cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-vcpkg-downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/vcpkg/downloads
+          key: ${{ steps.cache-vcpkg-downloads.outputs.cache-primary-key }}
+      - name: Save libde265-download cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-libde265-download.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/downloads
+          key: ${{ steps.cache-libde265-download.outputs.cache-primary-key }}
+      - name: Save hyphenation cache after successful trusted build
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache-hyphenation.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build-cache/hyphenation
+          key: ${{ steps.cache-hyphenation.outputs.cache-primary-key }}
