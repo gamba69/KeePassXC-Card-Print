@@ -27,20 +27,31 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
         CryptographicOperations.ZeroMemory(stream.GetBuffer().AsSpan(0,(int)stream.Length));
         stream.SetLength(0);stream.Position=0;
     }
-    internal bool Push(ReadOnlySpan<byte> data,Picture picture)
+    internal bool Push(ReadOnlySpan<byte> data,Picture picture,Action? discontinuity=null)
     {
         while(!data.IsEmpty)
         {
             // Start at a TS boundary. Ignore leading partial packet only.
             if(!_started&&_used==0)
             {
-                int sync=data.IndexOf((byte)0x47);if(sync<0)return false;data=data[sync..];
+                int sync=-1;
+                for(int i=0;i<data.Length;i++)
+                {
+                    if(data[i]!=0x47||i+PacketSize<data.Length&&data[i+PacketSize]!=0x47||
+                        i+2*PacketSize<data.Length&&data[i+2*PacketSize]!=0x47)continue;
+                    sync=i;break;
+                }
+                if(sync<0)return false;data=data[sync..];
             }
             int n=Math.Min(PacketSize-_used,data.Length);
             data[..n].CopyTo(_packet.AsSpan(_used));_used+=n;data=data[n..];
             if(_used!=PacketSize)continue;
             _used=0;_started=true;
-            if(Packet(_packet,picture))return true;
+            try{if(Packet(_packet,picture))return true;}
+            catch(NetworkCameraException ex) when(discontinuity is not null&&ex.State==NetworkCameraState.Error&&ex.Detail=="SRT: malformed or discontinuous MPEG-TS")
+            {
+                bool aligned=_packet[0]==0x47;Reset();_started=aligned;discontinuity();
+            }
         }
         return false;
     }
@@ -270,5 +281,11 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
         }
         public void Dispose(){Clear(_nal);_nal.Dispose();foreach(var n in _au.Concat(_headers))CryptographicOperations.ZeroMemory(n);_au.Clear();_headers.Clear();}
     }
-    public void Dispose(){Clear(_pes);_pes.Dispose();_units?.Dispose();_pat.Reset();_pmt.Reset();CryptographicOperations.ZeroMemory(_packet);}
+    internal void Reset()
+    {
+        Clear(_pes);_units?.Dispose();_units=null;_pat.Reset();_pmt.Reset();_continuity.Clear();
+        _used=0;_program=_pmtPid=_videoPid=-1;_started=_pesStarted=false;_origin=null;_codec="";
+        CryptographicOperations.ZeroMemory(_packet);
+    }
+    public void Dispose(){Reset();_pes.Dispose();}
 }

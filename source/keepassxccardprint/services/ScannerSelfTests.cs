@@ -174,6 +174,25 @@ internal static class ScannerSelfTests
             var srtArgs=NetworkCameraSource.SrtInputOptions(srt);
             Require(srtArgs.Contains("-enforced_encryption")&&srtArgs[Array.IndexOf(srtArgs,"-enforced_encryption")+1]=="1"&&
                 srtArgs[Array.IndexOf(srtArgs,"-passphrase")+1]==srt.SrtPassphrase&&srtArgs.Contains("500000"),"SRT enforced encryption and latency");
+            Require(srtArgs[Array.IndexOf(srtArgs,"-rcvbuf")+1]=="16777216"&&srtArgs[Array.IndexOf(srtArgs,"-recv_buffer_size")+1]=="16777216","SRT receive buffer tuning");
+            Require(LiveVideoTiming.PreviewFresh(1000,1500)&&!LiveVideoTiming.PreviewFresh(1000,1501)&&!LiveVideoTiming.PreviewFresh(1000,999),"Preview monotonic freshness boundary");
+            Require(LiveVideoTiming.ScanFresh(1000,1300)&&!LiveVideoTiming.ScanFresh(1000,1301),"Recognition candidate freshness boundary");
+            Require(!LiveVideoTiming.ScanReady(1,1000,1100,false)&&LiveVideoTiming.ScanReady(3,1000,1100,false)&&LiveVideoTiming.ScanReady(2,1000,1200,false)&&LiveVideoTiming.ScanReady(1,1000,1000,true),"Recognition burst and sparse input");
+            Require(LiveVideoTiming.CompressedFresh(1000,1750)&&!LiveVideoTiming.CompressedFresh(1000,1751),"Compressed queue freshness boundary");
+            Require(srt.Fps==0&&srt.OutputFps(5)==5&&srt.Validate(out _),"automatic FPS default");
+            Require(LiveVideoTiming.OutputDue(srt,1000,1000)&&LiveVideoTiming.OutputDue(srt,1000,1001),"auto output has no artificial delay");
+            srt.Fps=30;Require(srt.Validate(out _)&&!LiveVideoTiming.OutputDue(srt,1000,1033)&&LiveVideoTiming.OutputDue(srt,1000,1034),"explicit output cap");
+            srt.Fps=31;Require(!srt.Validate(out _),"FPS upper bound");srt.Fps=0;
+            VideoStreamJournalSelfTests.Run();
+            Require(NetworkCameraSource.FfmpegLatencyOptions(true).Contains("-probesize")&&!NetworkCameraSource.FfmpegLatencyOptions(true).Contains("+low_delay")&&!NetworkCameraSource.FfmpegLatencyOptions(true).Contains("+nobuffer")&&NetworkCameraSource.FfmpegLatencyOptions(false).Length==0,"FFmpeg probing preserves reference and configuration packets");
+            Require(NetworkCameraSource.FfmpegOutputFilter(new NetworkCameraProfile()).Contains("time(0)")&&NetworkCameraSource.FfmpegOutputFilter(new NetworkCameraProfile{Fps=12}).Contains("1/12"),"FFmpeg auto wall clock / explicit media time cap");
+            SoftwareHevcDecoder.VerifyColorConversion();
+            Require(SoftwareHevcDecoder.WorkerBudget(2)==1&&SoftwareHevcDecoder.WorkerBudget(12)==10&&SoftwareHevcDecoder.WorkerBudget(64)==16,"HEVC worker budget");
+            Require(NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Timeout),false,false)&&
+                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Authentication),false,false)&&
+                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Certificate),false,false)&&
+                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Error),true,false)&&
+                !NetworkCameraSource.MayRetryFfmpegStartup(new OperationCanceledException(),false,true),"FFmpeg startup fallback never bypasses security or cancellation");
             srt.SrtPassphrase="short";Require(!srt.Validate(out _),"SRT rejects short password");
             foreach(string engineId in new[]{"srt","ffmpeg"})
             {
@@ -201,6 +220,18 @@ internal static class ScannerSelfTests
             srt.SrtLatencyMs=500;srt.Engine="sharp";Require(!srt.Validate(out _),"SRT rejects RTSP engine");
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
             SrtDemuxSelfTests.Run();
+            IndependentVideoFrameSelfTests.Run();
+            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();VideoBitmapBuffer.Verify();
+            using(var wakeQueue=new SrtAccessUnitQueue())
+            {
+                wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);
+                wakeQueue.WakeConsumer();
+                Require(wakeQueue.Take(0,CancellationToken.None) is null,"color wake does not consume compressed AU");
+                using var wokenUnit=wakeQueue.Take(0,CancellationToken.None);
+                Require(wokenUnit is not null&&wakeQueue.IsCurrent(wokenUnit.Epoch),"color wake preserves queued AU and epoch");
+                wakeQueue.WakeConsumer();
+                Require(wakeQueue.Take(0,CancellationToken.None) is null,"color wake latched before wait");
+            }
             Require(!profile.Validate(out _),"plaintext camera requires opt-in");
             profile.AllowPlaintext=true;Require(profile.Validate(out _),"explicit plaintext camera");
             profile.RtspUdp=true;Require(profile.Validate(out _),"plaintext RTSP UDP");
@@ -299,6 +330,23 @@ internal static class ScannerSelfTests
                 {
                     using var raw=rawReader.ReadBgra(CancellationToken.None).GetAwaiter().GetResult();
                     Require(raw.Width==2&&raw.Height==2&&raw.GetPixel(0,0)==SKColors.Red&&raw.GetPixel(1,1)==SKColors.Blue,"uncompressed BGRA frame framing / row orientation / opaque alpha");
+                }
+                // 3-pixel rows: BGR24 uses three bytes of padding per row.
+                byte[] BgrFrame(bool topDown)
+                {
+                    using var mem=new MemoryStream();using var writer=new BinaryWriter(mem);
+                    writer.Write((ushort)0x4D42);writer.Write(78);writer.Write(0);writer.Write(54);writer.Write(40);
+                    writer.Write(3);writer.Write(topDown?-2:2);writer.Write((ushort)1);writer.Write((ushort)24);
+                    writer.Write(0);writer.Write(24);writer.Write(0);writer.Write(0);writer.Write(0);writer.Write(0);
+                    byte[] red=[0,0,255,0,0,255,0,0,255,123,124,125],blue=[255,0,0,255,0,0,255,0,0,126,127,128];
+                    writer.Write(topDown?red:blue);writer.Write(topDown?blue:red);return mem.ToArray();
+                }
+                using var bgrStream=new MemoryStream();bgrStream.Write(BgrFrame(false));bgrStream.Write(BgrFrame(true));bgrStream.Position=0;
+                using var bgrReader=new NetworkCameraReader(bgrStream);
+                for(int i=0;i<2;i++)
+                {
+                    using var raw=bgrReader.ReadBgra(CancellationToken.None).GetAwaiter().GetResult();
+                    Require(raw.Width==3&&raw.Height==2&&raw.GetPixel(2,0)==SKColors.Red&&raw.GetPixel(2,1)==SKColors.Blue,"BGR24 framing / row padding / orientation / opaque alpha");
                 }
                 using(var lease=new ScannerPixels(new SKBitmap(2,2)))
                 {

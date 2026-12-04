@@ -105,46 +105,74 @@ internal sealed class NetworkCameraReader(Stream stream) : IDisposable
         }
         finally{Wipe(output);}
     }
-    // FFmpeg BMP image2pipe: uncompressed BGRA plus dimensions per frame.
+    // FFmpeg BMP image2pipe: uncompressed BGR24/BGRA plus dimensions per frame.
     // Unlike headerless rawvideo this also survives source resolution changes.
     private async Task ReadExactly(Memory<byte> output,CancellationToken ct)
     {
         int at=0;
         while(at<output.Length)
         {
+            if(_position==_length&&output.Length-at>=_buffer.Length)
+            {
+                int direct=await stream.ReadAsync(output[at..],ct).ConfigureAwait(false);
+                if(direct==0)throw new EndOfStreamException();at+=direct;continue;
+            }
             if(_position==_length){_length=await stream.ReadAsync(_buffer,ct).ConfigureAwait(false);_position=0;if(_length==0)throw new EndOfStreamException();}
             int n=Math.Min(output.Length-at,_length-_position);_buffer.AsMemory(_position,n).CopyTo(output[at..]);_position+=n;at+=n;
         }
     }
     internal async Task<SKBitmap> ReadBgra(CancellationToken ct)
     {
+        using var packet=await ReadBgrPacket(ct).ConfigureAwait(false);
+        return packet.Convert();
+    }
+    // Read a complete, validated BMP packet without expanding BGR24 to BGRA on
+    // the pipe reader. Packet storage is bounded and cleared on every exit.
+    internal sealed class BgrPacket(byte[] data,int width,int height,int stride,int bits,bool bottomUp,long at,double receiveMs):IDisposable
+    {
+        private byte[]? _data=data;
+        internal int Bytes=>checked(stride*height);
+        internal long At=>at;
+        internal double ReceiveMs=>receiveMs;
+        internal SKBitmap Convert()
+        {
+            var bytes=_data??throw new ObjectDisposedException(nameof(BgrPacket));
+            var bitmap=new SKBitmap(new SKImageInfo(width,height,SKColorType.Bgra8888,SKAlphaType.Opaque));
+            try
+            {
+                if(bitmap.GetPixels()==IntPtr.Zero)throw new NetworkCameraException(NetworkCameraState.Unsupported);
+                for(int y=0;y<height;y++)CopyRow(bitmap,bytes,y*stride,bits,bottomUp?height-1-y:y);
+                return bitmap;
+            }
+            catch{ScannerPixels.ClearAndDispose(bitmap);throw;}
+        }
+        public void Dispose()
+        {var bytes=Interlocked.Exchange(ref _data,null);if(bytes is not null)System.Buffers.ArrayPool<byte>.Shared.Return(bytes,clearArray:true);}
+    }
+    internal async Task<BgrPacket> ReadBgrPacket(CancellationToken ct)
+    {
+        long started=System.Diagnostics.Stopwatch.GetTimestamp();
         var header=new byte[54];await ReadExactly(header,ct).ConfigureAwait(false);
         int w=BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(18)),signedHeight=BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(22));
         long h=Math.Abs((long)signedHeight),pixels=(long)w*h;
+        int bits=BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28));
+        long stride=((long)w*(bits/8)+3)&~3L;
         if(header[0]!='B'||header[1]!='M'||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(10))!=54||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(14))!=40||
-            BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(26))!=1||BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28))!=32||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(30))!=0||
-            w<1||h<1||pixels>32_000_000||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(2))!=54+pixels*4)throw new NetworkCameraException(NetworkCameraState.Unsupported,"Invalid uncompressed BGRA frame header");
-        var bitmap=new SKBitmap(new SKImageInfo(w,(int)h,SKColorType.Bgra8888,SKAlphaType.Opaque));
-        byte[]? row=null;
+            BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(26))!=1||bits is not (24 or 32)||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(30))!=0||
+            w<1||h<1||pixels>32_000_000||BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(2))!=54+stride*h)
+            throw new NetworkCameraException(NetworkCameraState.Unsupported,"Invalid uncompressed BGR frame header");
+        int length=checked((int)(stride*h));var bytes=System.Buffers.ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            if(bitmap.GetPixels()==IntPtr.Zero)throw new NetworkCameraException(NetworkCameraState.Unsupported);
-            int stride=checked(w*4);row=System.Buffers.ArrayPool<byte>.Shared.Rent(stride);
-            for(int y=0;y<h;y++)
-            {
-                await ReadExactly(row.AsMemory(0,stride),ct).ConfigureAwait(false);
-                // BMP stores positive heights bottom-up. Ignore its unused alpha byte.
-                CopyRow(bitmap,row,stride,signedHeight>0?(int)h-1-y:y);
-            }
-            return bitmap;
+            await ReadExactly(bytes.AsMemory(0,length),ct).ConfigureAwait(false);
+            return new BgrPacket(bytes,w,(int)h,(int)stride,bits,signedHeight>0,Environment.TickCount64,System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
-        catch{ScannerPixels.ClearAndDispose(bitmap);throw;}
-        finally{if(row is not null)System.Buffers.ArrayPool<byte>.Shared.Return(row,clearArray:true);}
+        catch{System.Buffers.ArrayPool<byte>.Shared.Return(bytes,clearArray:true);throw;}
     }
-    private static unsafe void CopyRow(SKBitmap bitmap,byte[] row,int stride,int y)
+    private static unsafe void CopyRow(SKBitmap bitmap,byte[] row,int offset,int bits,int y)
     {
-        var dest=new Span<byte>((byte*)bitmap.GetPixels()+y*bitmap.RowBytes,stride);
-        row.AsSpan(0,stride).CopyTo(dest);for(int x=3;x<stride;x+=4)dest[x]=255;
+        var dest=new Span<byte>((byte*)bitmap.GetPixels()+y*bitmap.RowBytes,checked(bitmap.Width*4));
+        LivePixelOps.ExpandBgr(row.AsSpan(offset,checked(bitmap.Width*(bits/8))),dest,bits);
     }
     public void Dispose()=>CryptographicOperations.ZeroMemory(_buffer);
 }

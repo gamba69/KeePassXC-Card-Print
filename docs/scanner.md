@@ -26,6 +26,76 @@ securely erased from memory. Text QR detection uses ZXing's decoded text; binary
 classification uses byte segments and is heuristic, not a version-12 recovery
 format. Unreadable QR candidates cannot always be outlined by the decoder.
 
+## Video stream diagnostics (12.1.3)
+
+Open **Video stream diagnostics** from the scanner Source card, before or after
+starting any camera. The modeless window retains the most recent 2,000 events
+with UTC millisecond timestamps and monotonic session elapsed time. The last
+failure and cumulative event counters survive reconnection and stopping the
+camera; Clear resets the diagnostic history. Pause freezes the displayed
+snapshot only; Copy and Export use the complete current report. Export is an
+explicit UTF-8 text file, without endpoint, profile name, credentials, images,
+QR contents or raw FFmpeg/library output. Native SRT includes numeric RTT,
+TSBPD, receive rate, loss, retransmit/drop and buffer readings (per connection),
+queue age/depth and separate demux/decode timings. FFmpeg progress describes
+its own output, not transport RTT or glass-to-glass latency.
+
+Native SRT resets the TS parser and decoder after a discontinuity or stale
+queue; it resumes only at a fresh random access picture after PAT/PMT and
+codec headers. Transport authentication and actual socket failures retain their
+existing handling. Persistent absence of pictures after one recovery is
+reported separately from a transport timeout. RTSP/WebRTC no longer forcibly
+reconnect based only on age: they suppress stale output while retaining
+reference decoding; their existing hard queue capacity still applies.
+
+The camera output FPS limit is 0 (automatic) for new profiles, or 1–30 for an
+explicit cap. Previously stored limits remain unchanged. Automatic native
+output is limited to 30 FPS and reduces cadence according to the observed
+cost of delivering decoded frames; FFmpeg uses a conservative 5 FPS output
+cap in automatic mode to limit its lossless full-resolution pipe bandwidth.
+HTTP uses 20 FPS for MJPEG and 10 FPS for snapshots in automatic mode. No
+resolution reduction is performed. FFmpeg sends BGR24 rather than BGRA
+(25% fewer uncompressed pixel bytes, plus BMP row padding); the reader accepts
+both formats and restores opaque BGRA. Recognition retains the best original
+resolution image and is independently bounded. Preview can update at up to
+30 FPS if input and UI are fast enough.
+
+## Live video latency (12.1.2)
+
+All camera sources use separate single-slot latest-frame mailboxes for input
+and UI display, at most one quality worker and one active QR scan. A short series of fresh frames is scored using existing
+image-quality measurements (without a full-frame copy for opaque BGRA); its
+best original-resolution frame is used for QR
+recognition. The next series continues while recognition is busy. Sparse input
+can scan a single fresh frame; no candidate older than 300 ms is submitted. The preview discards frames older
+than 500 ms locally; a failed QR scan does not roll the live preview back to its
+older analyzed image. Successful annotations intentionally retain their matching
+image for selection. Original-resolution pixels remain available for recognition.
+Local preview delay measures time from the camera callback (USB) or decoded-frame
+callback (network) to updating the preview, not glass-to-glass latency.
+
+Native SRT drains the socket on a dedicated worker and queues at most 128 batches
+of up to 64 KiB. SRT, RTSP and WebRTC restart on excessive compressed queue age
+(750 ms); arbitrary predictive frames are not dropped. SRT diagnostics show RTT,
+TSBPD delay, interval receive bitrate, cumulative loss/retransmit/drop counts,
+receiver buffer time/bytes, available space and application queue depth. Numeric
+transport errors are safe to report; no endpoint, key or raw library log is shown.
+The two SRT receive buffers are requested at 16 MiB each. The saved latency is
+unchanged; test 100–150 ms at both endpoints on a reliable LAN before reducing
+it further. Actual negotiated delay depends on the sender as well.
+
+FFmpeg uses reduced input analysis and low-buffer/low-delay flags, with one
+normal-probing retry if startup fails before any frame. Authentication and
+certificate errors never trigger this fallback. External FFmpeg cannot expose
+native libsrt counters via its ordinary CLI; only safe failure categories and
+existing frame metrics are shown. No automatic resolution reduction is performed.
+
+Physical acceptance: test USB, MJPEG, RTSP(S), WebRTC and both SRT engines at
+1024-wide, 1080p and 4K where supported; measure camera-to-screen delay using a
+visible running clock, run for at least 10 minutes per SRT mode, vary source
+bitrate/FPS and SRT latency, interrupt the network, and verify recovery without
+stale queued pictures, unbounded memory growth or missed security checks.
+
 ## Recognition quality and diagnostics (11.0.3)
 
 Auto capture prefers a camera mode close to 1920 × 1080. The independent

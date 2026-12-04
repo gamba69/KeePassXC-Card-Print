@@ -49,6 +49,12 @@ internal static class SrtDemuxSelfTests
             Check(pictures[0].Contains(hevc?33:7)&&pictures[0].Contains(hevc?34:8),"parameter sets");
             try{demux.Push(Packet(257,5,true,Pes(second)),(_,_,_)=>false);throw new InvalidOperationException("SRT: continuity gap accepted");}
             catch(NetworkCameraException ex){Check(ex.State==NetworkCameraState.Error,"continuity gap");}
+            using var recovery=new MpegTsVideoDemuxer();int resets=0,decoded=0;
+            recovery.Push(stream,(_,_,_)=>false,()=>resets++);
+            recovery.Push(Packet(257,5,true,Pes(second)),(_,_,_)=>false,()=>resets++);
+            Check(resets==1,"recoverable continuity gap");
+            recovery.Push(stream,(_,_,_)=>{decoded++;return false;},()=>resets++);
+            Check(resets==1&&decoded==2,"new PAT/PMT and pictures after gap without closing demux");
         }
         using var bad=new MpegTsVideoDemuxer();var damaged=Psi([0,0xb0,13,0,1,0xc1,0,0,0,1,0xe1,0]);damaged[^1]^=1;
         try{bad.Push(Packet(0,0,true,damaged),(_,_,_)=>false);throw new InvalidOperationException("SRT: damaged PSI accepted");}

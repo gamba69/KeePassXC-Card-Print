@@ -92,7 +92,7 @@ internal sealed class WindowsUpdateService : IDisposable
             var tag=lines[0];
             var repair=lines[1]=="repair";
             if(!CardPrintUpdatePolicy.IsEligible(tag,AppBuildInfo.Version,repair))return;
-            var directory=Path.Combine(_root,"pending-"+CardPrintUpdatePolicy.ParseVersion(tag).ToString(3));
+            var directory=Path.Combine(_root,"pending-"+CardPrintUpdatePolicy.ParseVersion(tag).ToString());
             VerifyPayloadManifest(directory);
             if(!string.Equals(File.ReadAllText(Path.Combine(directory,"verified.txt")).Trim(),tag,
                 StringComparison.Ordinal))return;
@@ -154,7 +154,7 @@ internal sealed class WindowsUpdateService : IDisposable
             if(!manual && !Preferences.DownloadAutomatically)return;
             // Staging is invalidated *before* any network/download operation.
             _ready=null;_readyRepair=false;
-            var stage=Path.Combine(_root,"pending-"+CardPrintUpdatePolicy.ParseVersion(tag).ToString(3));
+            var stage=Path.Combine(_root,"pending-"+CardPrintUpdatePolicy.ParseVersion(tag).ToString());
             if(Directory.Exists(stage))Directory.Delete(stage,true);
             Directory.CreateDirectory(stage);
             try
@@ -440,7 +440,7 @@ internal sealed class WindowsUpdateService : IDisposable
             if(!StageInsideRoot(stage,root) ||
                 !File.Exists(Path.Combine(target,CardPrintUpdatePolicy.Executable)))return 3;
             to=CardPrintUpdatePolicy.ParseVersion(
-                File.ReadAllText(Path.Combine(stage,"verified.txt")).Trim()).ToString(3);
+                File.ReadAllText(Path.Combine(stage,"verified.txt")).Trim()).ToString();
             validStage=true;
             progress?.Invoke(new("waiting"));
             WaitForOwner(args[3],args[4]);
@@ -536,7 +536,7 @@ internal sealed class WindowsUpdateService : IDisposable
                 ?File.ReadAllText(Path.Combine(stage,"source-version.txt")).Trim()
                 :AppBuildInfo.Version;
             TrySaveResult(root,target,new("rolled-back",kind,from,
-                CardPrintUpdatePolicy.ParseVersion(to).ToString(3)));
+                CardPrintUpdatePolicy.ParseVersion(to).ToString()));
             progress?.Invoke(new("starting",100));
             var psi=new ProcessStartInfo(Path.Combine(target,CardPrintUpdatePolicy.Executable))
                 {UseShellExecute=false};
@@ -550,7 +550,7 @@ internal sealed class WindowsUpdateService : IDisposable
             {
                 string to;
                 try {to=CardPrintUpdatePolicy.ParseVersion(File.ReadAllText(
-                    Path.Combine(stage,"verified.txt")).Trim()).ToString(3);}
+                    Path.Combine(stage,"verified.txt")).Trim()).ToString();}
                 catch(Exception) {to=AppBuildInfo.Version;}
                 TrySaveResult(root,target,new("failed","update",AppBuildInfo.Version,to,
                     ex.GetType().Name+": "+ex.Message));

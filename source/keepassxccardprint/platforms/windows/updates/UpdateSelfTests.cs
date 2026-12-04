@@ -28,7 +28,12 @@ internal static class UpdateSelfTests
             Require(CardPrintUpdatePolicy.IsEligible("7.0.0","7.0.0",true));
             Require(!CardPrintUpdatePolicy.IsEligible("7.0.0","7.0.0",false));
             Require(!CardPrintUpdatePolicy.IsEligible("6.9.9","7.0.0",true));
+            Require(CardPrintUpdatePolicy.IsEligible("v12.1.9.1","12.1.8",false));
+            Require(CardPrintUpdatePolicy.IsEligible("12.1.9.2","12.1.9.1",false));
+            Require(!CardPrintUpdatePolicy.IsEligible("12.1.9.1","12.1.9.2",true));
+            Require(CardPrintUpdatePolicy.ZipName("v12.1.9.1")=="KeePassXCCardPrint-12.1.9.1-win-x64.zip");
             Reject(()=>CardPrintUpdatePolicy.ParseVersion("v7.0"));
+            Reject(()=>CardPrintUpdatePolicy.ParseVersion("v12.1.9.1.2"));
         });
         Test("owned nested files and traversal protection",()=>
         {

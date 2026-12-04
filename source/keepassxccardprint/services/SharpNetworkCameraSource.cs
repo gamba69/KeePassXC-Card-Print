@@ -12,7 +12,7 @@ namespace KeePassXCCardPrint.Services;
 // single MTA worker; never drop compressed interframes to implement FPS limiting.
 internal static class SharpNetworkCameraSource
 {
-    private sealed record Unit(byte[] Bytes,string Codec,uint Timestamp);
+    private sealed record Unit(byte[] Bytes,string Codec,uint Timestamp,long ReceivedAt);
     internal static bool ValidateTls(Uri uri, NetworkCameraProfile p, X509Certificate? remote, SslPolicyErrors errors)
     {
         if(remote is null)return false;
@@ -37,14 +37,14 @@ internal static class SharpNetworkCameraSource
         }
         finally{foreach(var anchor in anchors)anchor.Dispose();}
     }
-    internal static Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec=null)
-        =>Task.Run(()=>Read(p,uri,emit,ct,streamCodec),ct);
+    internal static Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec=null,Action<string>? diagnostic=null)
+        =>Task.Run(()=>Read(p,uri,emit,ct,streamCodec,diagnostic),ct);
 
-    private static void Read(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec)
+    private static void Read(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic)
     {
         // The library accepts a bounded connect/read/response timeout; its callbacks
         // run on another thread and own their original memory until callback return.
-        using var queue=new BlockingCollection<Unit>(12);
+        using var queue=new SrtAccessUnitQueue();
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var limit=TimeSpan.FromSeconds(p.TimeoutSeconds);
         using var client=new RTSPClient{Logger=NullLog.Instance,MaxTracks=1,ConnectTimeout=limit,ResponseTimeout=limit,ReceiveTimeout=limit};
@@ -89,14 +89,14 @@ internal static class SharpNetworkCameraSource
                 var segments=e.Data.Data.ToArray();
                 lock(gate)
                 {
+                    if(stop.IsCancellationRequested||Volatile.Read(ref stopping)!=0)return;
                     if(!IsJpeg(e.Codec))UpdateHeaders(e.Codec,segments,ref headers);
                     bytes=Assemble(e.Codec,segments,headers);
+                    if(bytes.Length==0)return;
+                    bool key=IsJpeg(e.Codec)||AdaptiveVideoDecoder.Inspect(bytes,e.Codec.Equals("H265",StringComparison.OrdinalIgnoreCase)).Key;
+                    var recovery=queue.Offer(e.Codec,bytes,e.Data.RtpTimestamp,Environment.TickCount64,key);
+                    if(recovery is not null)diagnostic?.Invoke("RTSP RECOVERY "+recovery);
                 }
-                if(bytes.Length==0)return;
-                // A queue overflow must reset the whole predictive stream, rather than
-                // decode corrupt video after dropping arbitrary reference frames.
-                if(!queue.TryAdd(new Unit(bytes,e.Codec,e.Data.RtpTimestamp))) {Fail(NetworkCameraState.Error);return;}
-                bytes=null;
             }
             catch(NetworkCameraException ex){Fail(ex.State);}
             catch{Fail(NetworkCameraState.Unsupported);}
@@ -120,17 +120,35 @@ internal static class SharpNetworkCameraSource
             catch{throw new NetworkCameraException(Volatile.Read(ref tlsRejected)!=0?NetworkCameraState.Certificate:NetworkCameraState.Error);}
             using var decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec);
             bool jpegReported=false;
-            long last=-1;uint? origin=null;
+            long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             var watch=Stopwatch.StartNew();long deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
             while(true)
             {
                 if(stop.IsCancellationRequested)throw new OperationCanceledException(stop.Token);
                 if(watch.ElapsedMilliseconds>=deadline)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
                 int remaining=(int)Math.Clamp(deadline-watch.ElapsedMilliseconds,1,60_000);
-                if(!queue.TryTake(out var unit,remaining,stop.Token))throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
-                try
+                if(watch.ElapsedMilliseconds>=nextStats)
                 {
-                    var now=watch.ElapsedMilliseconds;bool due=last<0||now-last>=1000/p.Fps;
+                    nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
+                    diagnostic?.Invoke(FormattableString.Invariant($"RTSP PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
+                }
+                if(decoder.TakeReadyColor() is { } ready)
+                {
+                    if(!queue.IsCurrent(epoch)){ScannerPixels.ClearAndDispose(ready);continue;}
+                    long presented=watch.ElapsedMilliseconds;
+                    double interval=last<0?presented:presented-last;last=presented;deadline=presented+p.TimeoutSeconds*1000L;
+                    governor.Published(presented,decoder.OutputTime);
+                    if(emit(ready,checked(ready.Width*ready.Height*4),"SharpRTSP / "+decoder.Format,interval,null))return;
+                    continue;
+                }
+                using var unit=queue.Take(Math.Min(remaining,50),stop.Token);
+                if(unit is null)continue;
+                if(unit.Epoch!=epoch){if(epoch>=0)decoder.RecoverAtRandomAccess();epoch=unit.Epoch;}
+                {
+                    var now=watch.ElapsedMilliseconds;
+                    long age=Math.Max(0,Environment.TickCount64-unit.At);
+                    bool due=governor.Due(p,now,age,unit.Key,IsJpeg(unit.Codec))&&LiveVideoTiming.CompressedFresh(unit.At,Environment.TickCount64);
+                    if(age>=250&&unit.Disposable){queue.MarkConsumerDiscard();continue;}
                     SKBitmap? image;var decodeWatch=Stopwatch.StartNew();
                     if(IsJpeg(unit.Codec))
                     {
@@ -140,18 +158,19 @@ internal static class SharpNetworkCameraSource
                     }
                     else
                     {
-                        origin??=unit.Timestamp;
-                        long time=(long)unchecked((int)(unit.Timestamp-origin.Value))*10_000_000L/90_000;
-                        image=decoder.Decode(unit.Codec,unit.Bytes,time,due);
+                        uint timestamp=unchecked((uint)(unit.Time??0));origin??=timestamp;
+                        long time=(long)unchecked((int)(timestamp-origin.Value))*10_000_000L/90_000;
+                        image=decoder.Decode(unit.Codec,unit.Bytes,time,due,governor.Pressure,p.Fps==0,queue.WakeConsumer);
                     }
+                    governor.Observe(decodeWatch.Elapsed.TotalMilliseconds,due?image is null?(bool?)null:true:false);
                     if(image is null)continue;
-                    double decodeMs=decodeWatch.Elapsed.TotalMilliseconds;
+                    if(!queue.IsCurrent(unit.Epoch)){ScannerPixels.ClearAndDispose(image);continue;}
+                    double decodeMs=decodeWatch.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime??(unit.Time is long pts?(long)unchecked((int)(unchecked((uint)pts)-(origin??unchecked((uint)pts))))*10_000_000L/90_000:null));
                     long complete=watch.ElapsedMilliseconds;
                     double elapsed=last<0?complete:complete-last;
                     last=complete;deadline=complete+p.TimeoutSeconds*1000L;
                     if(emit(image,IsJpeg(unit.Codec)?unit.Bytes.Length:checked(image.Width*image.Height*4),"SharpRTSP / "+(IsJpeg(unit.Codec)?unit.Codec:decoder.Format),elapsed,decodeMs))return;
                 }
-                finally{CryptographicOperations.ZeroMemory(unit.Bytes);}
                 if(watch.ElapsedMilliseconds>=deadline)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
             }
         }
@@ -163,7 +182,7 @@ internal static class SharpNetworkCameraSource
             try{client.Stop();}catch{}
             stop.Cancel();
             lock(gate){foreach(var h in headers)CryptographicOperations.ZeroMemory(h);headers=[];}
-            while(queue.TryTake(out var unit))CryptographicOperations.ZeroMemory(unit.Bytes);
+            queue.Complete();
         }
     }
     private static bool IsJpeg(string codec)=>codec.Equals("JPEG",StringComparison.OrdinalIgnoreCase)||codec.Equals("MJPEG",StringComparison.OrdinalIgnoreCase);
@@ -185,7 +204,7 @@ internal static class SharpNetworkCameraSource
     }
     internal static bool Parameter(int type,bool hevc)=>hevc?type is >=32 and <=34:type is 7 or 8;
     internal static bool RandomAccess(int type,bool hevc)=>hevc?type is >=16 and <=21:type==5;
-    private static void UpdateHeaders(string codec,ReadOnlyMemory<byte>[] segments,ref byte[][] headers)
+    internal static void UpdateHeaders(string codec,ReadOnlyMemory<byte>[] segments,ref byte[][] headers)
     {
         bool hevc=codec.Equals("H265",StringComparison.OrdinalIgnoreCase);
         var incoming=segments.Where(n=>Parameter(NalType(n,hevc),hevc)&&n.Length<=65540).Select(StripStartCode).ToArray();

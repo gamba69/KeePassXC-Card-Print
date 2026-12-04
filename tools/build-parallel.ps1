@@ -118,7 +118,7 @@ function Start-KpcLoggedProcess($Config,[string]$Name,[int]$Threads,[string]$Scr
     $scriptPath = Join-Path $Config.Root ('tools\' + $ScriptName)
     $command = "& '" + $scriptPath.Replace("'","''") + "' -ConfigPath '" + $path.Replace("'","''") + "'"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
+    $proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-OutputFormat','Text','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
     $worker = [pscustomobject]@{Process=$proc; Path=$path; Name=$Name; Slot=$Slot; Done=$false; Native=($Slot -ge 0); Readers=@(); Logs=@($outLog,$errLog)}
     $Workers.Add($worker)
     try {
@@ -160,6 +160,53 @@ function Start-KpcNativeWorkers($Config,[string[]]$Names,[int]$Threads,$Workers,
     for ($i=0; $i -lt $lanes; $i++) { Start-KpcNextNative $Workers $Job $i }
 }
 
+# Display filtering only. Raw stdout/stderr files are never rewritten.
+function Get-KpcVisibleLogLine([string]$Line) {
+    $trimmed = $Line.Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed -ceq '#< CLIXML') { return }
+    # A nested Windows PowerShell process can emit a progress-only CLIXML
+    # document even when its parent uses text output. Never hide errors or
+    # unrecognized/malformed XML, including documents with mixed streams.
+    if ($trimmed.StartsWith('<Objs ') -and $trimmed.Length -le 1048576 -and $trimmed -notmatch '<!DOCTYPE') {
+        try {
+            $doc = [System.Xml.XmlDocument]::new()
+            $doc.XmlResolver = $null
+            $doc.LoadXml($trimmed)
+            if ($doc.DocumentElement.LocalName -ceq 'Objs' -and
+                $doc.DocumentElement.NamespaceURI -ceq 'http://schemas.microsoft.com/powershell/2004/04') {
+                $records = @($doc.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+                if ($records.Count -gt 0 -and @($records | Where-Object { $_.GetAttribute('S') -ine 'progress' }).Count -eq 0) { return }
+            }
+        } catch {} # Preserve the original diagnostic if parsing fails.
+    }
+    return [regex]::Replace($Line.TrimEnd(),'\x1B\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0B\x0C\x0E-\x1F]','')
+}
+
+function Get-KpcBuildLogTail([string]$Path) {
+    # Without -Encoding, Windows PowerShell 5.1 decodes BOM-less UTF-8 as ANSI.
+    foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8 -Tail 35)) {
+        $visible = Get-KpcVisibleLogLine $line
+        if (-not [string]::IsNullOrWhiteSpace($visible)) { $visible }
+    }
+}
+
+function Assert-KpcBuildLogDisplay {
+    # Build a Unicode fixture without requiring a BOM in this ASCII script.
+    $message = 'error CS1061: ' + [string][char]0x041E + [string][char]0x0448 + [string][char]0x0438 + [string][char]0x0431 + [string][char]0x043A + [string][char]0x0430
+    $progress = '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress"><MS><I64 N="SourceId">1</I64></MS></Obj></Objs>'
+    $mixed = $progress.Replace('</Objs>','<S S="Error">compiler failure</S></Objs>')
+    $temp = [IO.Path]::GetTempFileName()
+    try {
+        [IO.File]::WriteAllLines($temp,[string[]]@($message,'#< CLIXML',$progress,$mixed),[Text.UTF8Encoding]::new($false))
+        $lines = @(Get-KpcBuildLogTail $temp)
+        if ($lines.Count -ne 2 -or $lines[0] -cne $message -or $lines[1] -cne $mixed -or
+            (Get-KpcVisibleLogLine $message) -cne $message) {
+            throw 'Build log display regression: UTF-8 or diagnostic filtering failed.'
+        }
+    } finally { Remove-Item -LiteralPath $temp -Force }
+    Write-Host '[PASS] UTF-8 build log display and progress filtering.' -ForegroundColor Green
+}
+
 function Read-KpcWorkerLogs($Worker,[switch]$Final) {
     # Readers are kept open with sharing enabled. Only newly appended text is
     # consumed; partial lines are retained until completed, including at EOF.
@@ -183,11 +230,8 @@ function Read-KpcWorkerLogs($Worker,[switch]$Final) {
         $limit = $parts.Count - 1
         if ($Final -and $entry.Pending.Length -gt 0) { $limit++; $entry.Pending = '' }
         for ($j=0; $j -lt $limit; $j++) {
-            $line = $parts[$j].TrimEnd()
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            # Keep original text in raw logs. Strip terminal control sequences
-            # only for the single-line dashboard and prefixed console view.
-            $safe = [regex]::Replace($line,'\x1B\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0B\x0C\x0E-\x1F]','')
+            $safe = Get-KpcVisibleLogLine $parts[$j]
+            if ([string]::IsNullOrWhiteSpace($safe)) { continue }
             $row = $script:kpcStatus[$Worker.Name]
             $row.Detail = $safe.Trim()
             if ($safe -match '(?i)(?:\[FAIL\]|\berror\s+(?:[A-Z]+\d+|:)|fatal error|CMake Error)' -and -not $row.ErrorLine) { $row.ErrorLine = $safe.Trim() }
@@ -256,7 +300,16 @@ function Update-KpcBuildWorkers($Workers,[IntPtr]$Job) {
         if ($exitCode -ne 0 -or ($worker.Native -and -not (Test-Path -LiteralPath ($worker.Path+'.result') -PathType Leaf))) {
             Set-KpcBuildState $worker.Name 'FAILED' "Exit code $exitCode"
             Show-KpcDashboard; End-KpcDashboard
-            foreach ($log in $worker.Logs) { Write-Host "--- $log ---"; if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 | Out-Host } }
+            foreach ($log in $worker.Logs) {
+                Write-Host "--- $log ---"
+                if (Test-Path -LiteralPath $log) {
+                    foreach ($line in (Get-KpcBuildLogTail $log)) {
+                        if ($line -match '(?i)(?:\[FAIL\]|\berror\s+(?:[A-Z]+\d+|:)|fatal error|CMake Error)') {
+                            Write-Host $line -ForegroundColor Red
+                        } else { Write-Host $line }
+                    }
+                }
+            }
             throw "Build component $($worker.Name) failed (exit $exitCode). Logs: $script:kpcLogDir"
         }
         if ($worker.Native) {

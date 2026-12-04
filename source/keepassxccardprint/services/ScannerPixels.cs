@@ -14,7 +14,10 @@ internal sealed class ScannerPixels : IDisposable
     private Storage? _storage;
     internal ScannerPixels(SKBitmap bitmap)=>_storage=new Storage(bitmap);
     private ScannerPixels(Storage storage)=>_storage=storage;
-    internal SKBitmap Bitmap=>_storage?.Bitmap??throw new ObjectDisposedException(nameof(ScannerPixels));
+    internal SKBitmap AnalysisBitmap=>_storage?.Bitmap??throw new ObjectDisposedException(nameof(ScannerPixels));
+    internal SKBitmap Bitmap=>DeferredVideoPicture.Full(AnalysisBitmap);
+    internal SKBitmap PresentationBitmap=>DeferredVideoPicture.Preview(AnalysisBitmap);
+    internal bool HasDeferred=>DeferredVideoPicture.Has(AnalysisBitmap);
     // Share only while the caller owns a live lease (or under the sample lock).
     internal ScannerPixels Share()
     {
@@ -29,9 +32,11 @@ internal sealed class ScannerPixels : IDisposable
     }
     internal static unsafe void ClearAndDispose(SKBitmap bitmap)
     {
+        DeferredVideoPicture.Clear(bitmap);
+        ScannerVideoLuma.Clear(bitmap);
         try
         {
-            if(bitmap.GetPixels()!=IntPtr.Zero)
+            if(!VideoBitmapBuffer.TryClear(bitmap)&&bitmap.GetPixels()!=IntPtr.Zero)
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(new Span<byte>((void*)bitmap.GetPixels(),bitmap.ByteCount));
         }
         finally{bitmap.Dispose();}

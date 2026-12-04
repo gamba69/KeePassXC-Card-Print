@@ -15,23 +15,35 @@ internal static class ScannerQualityMeter
 {
     internal const int SampleWidth = 48, SampleHeight = 32;
 
-    internal static ScannerImageQuality Measure(SKBitmap image, Span<byte> thumbnail, ReadOnlySpan<byte> previous)
+    internal static unsafe ScannerImageQuality Measure(SKBitmap image, Span<byte> thumbnail, ReadOnlySpan<byte> previous)
     {
         if (thumbnail.Length != SampleWidth * SampleHeight) throw new ArgumentException(nameof(thumbnail));
         int w = image.Width, h = image.Height;
         if(w<1||h<1)throw new ArgumentException(nameof(image));
-        var pixels=image.Pixels;
+        int stride=image.RowBytes;
+        IntPtr raw=image.ColorType==SKColorType.Bgra8888&&image.AlphaType==SKAlphaType.Opaque&&stride>=4L*w?image.GetPixels():IntPtr.Zero;
+        bool originalY=ScannerVideoLuma.TryGet(image,out var yPlane);
+        SKColor[]? pixels=!originalY&&raw==IntPtr.Zero?image.Pixels:null;
+        int GrayAt(int x,int y)
+        {
+            if(originalY)return yPlane.GrayAt(x,y);
+            if(raw!=IntPtr.Zero)
+            {
+                byte* p=(byte*)raw+y*stride+x*4;
+                return (p[2]*77+p[1]*150+p[0]*29)>>8;
+            }
+            SKColor c=pixels![y*w+x];return (c.Red*77+c.Green*150+c.Blue*29)>>8;
+        }
         try
         {
             Span<int> hist = stackalloc int[256]; hist.Clear();
             int step = Math.Max(1, Math.Max(w,h)/400), count = 0;
             double sum = 0, lap = 0, edges = 0;
-            static int Gray(SKColor c) => (c.Red*77+c.Green*150+c.Blue*29)>>8;
             for (int y=1;y<h-1;y+=step) for (int x=1;x<w-1;x+=step)
             {
-                int c = Gray(pixels[y*w+x]);
-                int l = Gray(pixels[y*w+x-1]), r = Gray(pixels[y*w+x+1]);
-                int t = Gray(pixels[(y-1)*w+x]), b = Gray(pixels[(y+1)*w+x]);
+                int c = GrayAt(x,y);
+                int l = GrayAt(x-1,y), r = GrayAt(x+1,y);
+                int t = GrayAt(x,y-1), b = GrayAt(x,y+1);
                 hist[c]++; sum+=c; count++;
                 double v = 4*c-l-r-t-b;
                 lap+=v*v; edges+=Math.Abs(l-r)+Math.Abs(t-b);
@@ -49,7 +61,7 @@ internal static class ScannerQualityMeter
                 int y0=y*h/SampleHeight, y1=Math.Max(y0+1,(y+1)*h/SampleHeight);
                 int a=0,k=0;
                 for(int j=0;j<3;j++)for(int i=0;i<3;i++)
-                { a+=Gray(pixels[Math.Min(h-1,y0+(y1-y0)*j/3)*w+Math.Min(w-1,x0+(x1-x0)*i/3)]); k++; }
+                { a+=GrayAt(Math.Min(w-1,x0+(x1-x0)*i/3),Math.Min(h-1,y0+(y1-y0)*j/3)); k++; }
                 thumbnail[y*SampleWidth+x]=(byte)(a/k);
             }
             double? motion=null;
@@ -64,6 +76,6 @@ internal static class ScannerQualityMeter
             return new(w,h,sum/Math.Max(1,count),Math.Max(0,hi-lo),Math.Sqrt(lap/Math.Max(1,count)),
                 edges/Math.Max(1,count),motion,(double)dark/Math.Max(1,count),(double)bright/Math.Max(1,count));
         }
-        finally { Array.Clear(pixels); }
+        finally { if(pixels is not null)Array.Clear(pixels);GC.KeepAlive(image); }
     }
 }

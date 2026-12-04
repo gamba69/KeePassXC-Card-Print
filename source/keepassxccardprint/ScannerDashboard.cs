@@ -13,7 +13,7 @@ internal sealed class ScannerDashboard : StackPanel
     private enum Grade { Unknown, Poor, Fair, Good }
     private enum Metric { Module, Detail, Contrast, Light, Change, Side, Modules, QrLight, QrEdge,
         AreaDetail, AreaContrast, AreaLight, AreaEdge, FrameDetail, FrameContrast, FrameLight, FrameEdge, Dark, Bright, Attempts, DecodeMs,
-        Finders, Located, Decoded, Eligible, Invalid, Burst, SelectedDetail, RawModule, DecoderDetail, DecoderContrast, NetFps, NetKbps, NetReceive, VideoDecodeMs, NetInterval, NetBytes, NetRetries }
+        Finders, Located, Decoded, Eligible, Invalid, Burst, SelectedDetail, RawModule, DecoderDetail, DecoderContrast, NetFps, NetKbps, NetReceive, VideoDecodeMs, NetInterval, NetBytes, NetRetries, PreviewDelay, RecognitionFps, PreviewFps }
     private sealed record Definition(Metric Id,string Ru,string Uk,string En,string Unit,double GraphMax,
         Func<double,Grade>? Evaluate = null,bool Main = false);
     private static Grade High(double v,double bad,double good) => v<bad?Grade.Poor:v<good?Grade.Fair:Grade.Good;
@@ -52,13 +52,16 @@ internal sealed class ScannerDashboard : StackPanel
         new(Metric.RawModule,"Макс. оценка ориентира","Макс. оцінка орієнтира","Max finder estimate","px",0),
         new(Metric.DecoderDetail,"Детализация декодера","Деталізація декодера","Decoder detail","",0),
         new(Metric.DecoderContrast,"Контраст декодера","Контраст декодера","Decoder contrast","",0),
-        new(Metric.NetFps,"Сеть: поступление кадров","Мережа: надходження кадрів","Network: received FPS","fps",0),
+        new(Metric.NetFps,"Приём кадров","Приймання кадрів","Received frames","fps",0),
+        new(Metric.RecognitionFps,"Распознавание кадров","Розпізнавання кадрів","Recognized frame attempts","fps",0),
+        new(Metric.PreviewFps,"Предпросмотр кадров","Попередній перегляд кадрів","Displayed frames","fps",0),
         new(Metric.NetKbps,"Сеть: объём JPEG (без заголовков)","Мережа: обсяг JPEG (без заголовків)","Network: JPEG payload rate","kb/s",0),
         new(Metric.NetReceive,"Ожидание готового кадра","Очікування готового кадру","Ready frame wait","ms",0),
         new(Metric.VideoDecodeMs,"Видео: декодирование и BGRA","Відео: декодування та BGRA","Video: decoding and BGRA","ms",0),
         new(Metric.NetInterval,"Сеть: интервал кадров","Мережа: інтервал кадрів","Network: frame interval","ms",0),
         new(Metric.NetBytes,"Размер JPEG / BGRA","Розмір JPEG / BGRA","JPEG / BGRA size","MiB",0),
-        new(Metric.NetRetries,"Сеть: переподключения","Мережа: перепідключення","Network: reconnects","",0)
+        new(Metric.NetRetries,"Сеть: переподключения","Мережа: перепідключення","Network: reconnects","",0),
+        new(Metric.PreviewDelay,"Локальная задержка предпросмотра","Локальна затримка попереднього перегляду","Local preview delay","ms",0)
     ];
     private sealed class Entry(Definition definition)
     {
@@ -103,7 +106,7 @@ internal sealed class ScannerDashboard : StackPanel
     {Grade.Poor=>"#D65050",Grade.Fair=>"#C58A24",Grade.Good=>"#299B68",_=>"#929AA4"}));
     private static string GradeText(Grade grade)=>grade switch
     {Grade.Poor=>T("Плохо","Погано","Poor"),Grade.Fair=>T("Погранично","Гранично","Marginal"),Grade.Good=>T("Хорошо","Добре","Good"),_=>T("Нет оценки","Немає оцінки","Unknown")};
-    private static string Number(double? value,Definition def)=>value is double v ? (def.Id==Metric.NetBytes?(v/(1024*1024)).ToString("F2"):def.Id is Metric.Module or Metric.Detail or Metric.Change or Metric.FrameDetail or Metric.FrameEdge or Metric.QrEdge or Metric.SelectedDetail or Metric.RawModule or Metric.DecoderDetail or Metric.AreaDetail or Metric.AreaEdge or Metric.NetFps ? v.ToString("F1") : v.ToString("F0")) : "—";
+    private static string Number(double? value,Definition def)=>value is double v ? (def.Id==Metric.NetBytes?(v/(1024*1024)).ToString("F2"):def.Id is Metric.Module or Metric.Detail or Metric.Change or Metric.FrameDetail or Metric.FrameEdge or Metric.QrEdge or Metric.SelectedDetail or Metric.RawModule or Metric.DecoderDetail or Metric.AreaDetail or Metric.AreaEdge or Metric.NetFps or Metric.RecognitionFps or Metric.PreviewFps ? v.ToString("F1") : v.ToString("F0")) : "—";
     private static Grade Rate(Entry e,double? v)=>v is double n&&e.Def.Evaluate is { } f?f(n):Grade.Unknown;
     internal ScannerDashboard(TextBlock progress)
     {
@@ -246,9 +249,15 @@ internal sealed class ScannerDashboard : StackPanel
         Set(Metric.Burst,burst>0?burst:null,now,true);Set(Metric.SelectedDetail,selected?.Detail,now,true);
         Set(Metric.RawModule,d.ModulePixels>0?d.ModulePixels:null,now,true);Set(Metric.DecoderDetail,d.Sharpness,now,true);Set(Metric.DecoderContrast,d.Contrast,now,true);Refresh(true);
     }
+    internal void AddPreviewDelay(long delayMs)
+    {Set(Metric.PreviewDelay,Math.Max(0,delayMs),Environment.TickCount64,true);Refresh(false);}
+    internal void AddVideoRates(double receive,double recognition,double preview)
+    {
+        long now=Environment.TickCount64;Set(Metric.NetFps,receive,now,true);Set(Metric.RecognitionFps,recognition,now,true);Set(Metric.PreviewFps,preview,now,true);Refresh(false);
+    }
     internal void AddNetwork(NetworkCameraSample sample)
     {
-        long now=Environment.TickCount64;Set(Metric.NetFps,sample.Fps,now,true);Set(Metric.NetKbps,sample.Kbps,now,true);Set(Metric.NetReceive,sample.ReceiveMs,now,true);
+        long now=Environment.TickCount64;Set(Metric.NetKbps,sample.Kbps,now,true);Set(Metric.NetReceive,sample.ReceiveMs,now,true);
         Set(Metric.VideoDecodeMs,sample.DecodeMs,now,true);Set(Metric.NetInterval,sample.IntervalMs,now,true);Set(Metric.NetBytes,sample.Bytes,now,true);Set(Metric.NetRetries,sample.Reconnects,now,true);Refresh(false);
     }
     internal void ResetHistory(){foreach(var e in _entries.Values)e.Window.Clear();Refresh(true);}

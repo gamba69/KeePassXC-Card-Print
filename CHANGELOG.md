@@ -1,5 +1,141 @@
 # Changelog
 
+## [12.1.22] - 2026-12-04
+
+- Separate measured calibration ratings from execution failures; leave the rating blank when an attempt produces no measurement or a confirmation is interrupted. Retain prior measurements with an explicit note and show localized failure reasons in their own column.
+- Allocate non-overlapping progress and percentage cells in the calibration table.
+
+## [12.1.21] - 2026-12-04
+
+- Replace the decoder calibration report with a persistent, ranked configuration table, radio selection, individual re-analysis and per-row progress. Preserve all existing metrics and use the mapping table palette and compact row actions.
+- Save measured rows independently of the selected working configuration; keep partial reports, restore the previous working configuration after analysis, and allow an explicit manual choice with a distinct status.
+
+## [12.1.20] - 2026-12-04
+
+- Keep calibration results and failure reasons visible after failed, interrupted or cancelled trials. Continue testing alternatives after a slow baseline, retry an interrupted stage once, and preserve completed results across ordinary decoder recreation until explicit save or cancellation.
+- Keep the calibration dialog open during transient stream recovery and show actionable failure reasons; prohibit saving invalid or failed results.
+
+## [12.1.19] - 2026-12-04
+
+- Separate nominal PTS cadence from measured throughput. Retain saved plans across ordinary transport recovery, confirm source changes across three windows, and require sustained decoder pressure before reserve mode.
+- Retry a saved plan once after a healthy reserve period; keep persisted calibration intact after fallback. Expose pending/reserve status and fixed-vocabulary diagnostic reasons.
+- Consume optimization prompts only after UI admission; release displaced color frames before signalling their consumer. Extend deterministic regression checks and add a cross-transport validation checklist.
+
+## [12.1.18] - 2026-12-04
+
+- Pace early libavcodec preview frames by decoded PTS with a bounded 8 ms requested hold; bypass under pressure or when timestamps are unsuitable. QR processing remains independent of preview pacing.
+- Prioritize a recent QR region and adapt the live Adaptive-mode search budget in stable scenes. Preserve periodic original-frame searches, mandatory fallback on region misses, manual selections, and the Fast/Maximum policies.
+- Prefer recently used buffer sizes in the wiped native and luminance caches; retain existing count and byte limits. Add regression checks for pacing and search adaptation.
+
+## [12.1.17] - 2026-12-04
+
+- Replace automatic startup experiments with explicit live libavcodec calibration at random-access pictures, without intentionally reconnecting the transport. Check throughput, matched PTS latency, process CPU and QR scan rate; confirm the recommended plan.
+- Save selected plans and trial results in device-local storage, scoped to camera, stream geometry, pixel format, media FPS, CPU and FFmpeg version. Restore or reset saved settings explicitly.
+- Add localized calibration and missing-configuration dialogs, a manual optimization action, and compact color-coded protection and optimization indicators.
+
+## [12.1.16] - 2026-12-04
+
+- Calibrate libavcodec decoder and swscale worker budgets per camera/codec at normal live camera starts. Compare slice, frame and combined threading; preserve the existing baseline unless decoder, delivery and preview throughput remain healthy.
+- Measure packet submission to decoded picture latency using matching PTS and a monotonic clock, with separate rolling input, decoded, delivered and preview rates. Keep the calibration in RAM and fall back to the baseline at natural recovery boundaries.
+- Preserve manual FPS policy, decoder probes, YUV ownership, transport security and compressed recovery rules; add deterministic thread selection and timing checks.
+
+## [12.1.15] - 2026-12-04
+
+- Preserve original luma and bounded AVFrame references for viewport-sized YUV-to-BGRA conversion. Choose preview dimensions from physical viewport, rotation, zoom and DPI; retain exact original geometry for QR and annotations.
+- Decouple QR/quality from preview color using a separate latest-frame presentation worker. Materialize full color only when requested for freeze or successful recognition. Keep normal BGRA for unsupported formats, full-size viewports and probes.
+- Retain native conversion resources until the final original-frame lease is released; share read-only FFmpeg runtime leases while keeping installation exclusive. Add viewport, luma-carrier and deferred-frame ownership checks.
+- Preserve native compressed recovery and frame-delivery policy; timing scheduler and adaptive decoder-thread calibration remain follow-up work.
+
+## [12.1.14] - 2026-12-04
+
+- Sample frame quality directly from original luma instead of BGRA; preserve planar Main10 luma with correct full/limited range and signed stride. Unknown formats/ranges retain BGRA fallback.
+- Lazily normalize and reuse immutable exact-size QR luminance, with a bounded wiped buffer cache. Keep original resolution and current color delivery and compressed recovery policy.
+- Measure preview intervals with a high-resolution monotonic clock. Add luma ownership, range, stride and quality checks.
+- Viewport-sized YUV conversion and a truly independent QR consumer are not yet enabled.
+
+## [12.1.13] - 2026-12-04
+
+- Wake the native SRT, RTSP and WebRTC transport owner when libavcodec color conversion finishes. Deliver ready pictures independently of incoming AUs, with a two-picture bounded FIFO, original PTS, and separate drop counters.
+- Remove the redundant 33 ms network preview admission gate. Reuse the existing preview visual at unchanged resolution and let bounded mailboxes govern overload; preserve explicit camera FPS, original resolution and freeze/zoom behavior.
+- Reuse up to two wiped, aligned BGRA allocations within a 64 MiB cache; avoid a duplicate wipe on last pixel release. Keep the compressed queue and recovery policy unchanged.
+- Add regression checks for wake notification and wiped buffers. Viewport-sized YUV conversion and a separate QR-only YUV consumer remain follow-up work.
+
+## [12.1.12] - 2026-12-04
+
+- Separate live automatic libavcodec color conversion from compressed AU submission with bounded latest-picture handoffs; preserve explicit FPS and synchronous verification probes.
+- Configure swscale slice workers and convert directly into independently owned padded BGRA bitmap memory. Preserve full-resolution 8-bit luminance for QR when range is known; other formats retain BGRA fallback.
+- Report actual output AVFrame PTS and color worker queue counters. Keep existing transports, security policies and decoder choices.
+
+## [12.1.11] - 2026-12-04
+
+- Add experimental native libavcodec H.264/HEVC CPU decoding to the existing decoder inventory, reusing the explicitly installed, pinned LGPL FFmpeg shared runtime. Preserve all existing backends and transports.
+- Compare synthetic decode-only throughput of libde265 and libavcodec separately from the existing BGRA verification probe; expose native and color timings during SRT. No full-resolution performance is inferred from small synthetic fixtures.
+- Remove the ineffective automatic output suppression from the native governor; retain explicit FPS limits, pressure observation and conservative predictive-queue recovery.
+
+## [12.1.10] - 2026-12-04
+
+- Apply a shared hysteretic output-work budget to SRT, RTSP and WebRTC before their predictive queues require recovery. Preserve reference decoding and explicit output limits.
+- Record input GOP/key cadence, safely disposable AUs, HEVC temporal-layer observations, suppressed pixel conversions, source AU timestamp jumps and actual display intervals. Use the generated application version in diagnostics.
+- Use libde265 temporal-layer selection only when enhancement-layer pictures are observed during sustained pressure; keep parameter data and never restore a higher layer mid-decoder lifetime.
+- Select FFmpeg output on media timestamps with a bounded wall-clock feedback controller rather than wall-clock-only sampling. Preserve source resolution and standard probing.
+- Add deterministic tests for cadence, conservative NAL inspection and overload hysteresis.
+
+## [12.1.9.2] - 2026-12-04
+
+- Use the bounded predictive queue for native SRT, RTSP(S) and WebRTC; retain codec parameter sets, prefer a fresh random-access picture when falling behind and never discard reference pictures independently. Recover without an intentional network reconnect.
+- Optimize BGR24/BGRA transfer and full-resolution QR luminance with SIMD and scalar fallbacks.
+- Use standard FFmpeg probing first, bound RGB output adaptively, and track relative media-time lag; recover only after sustained backlog when reconnect is enabled.
+- Avoid redundant grayscale copies in QR preprocessing; tune native HEVC only on decoded pictures and bound FFmpeg codec workers. Native planar ownership and display scaling remain follow-up work.
+
+## [12.1.9.1] - 2026-12-04
+
+- Split live preview from image-quality analysis for all camera sources. Each branch has its own bounded latest-frame mailbox and shared pixel ownership.
+- Run QR recognition independently of UI processing for unsuccessful scans; coalesce empty results and immediately resume from a fresh best candidate. Preserve successful results and their exact pixels until presentation.
+- Separate multipart MJPEG reception and FFmpeg BMP pipe reads from pixel conversion with a bounded independent-frame pipeline; wipe replaced and abandoned buffers.
+- Keep stream timeouts, explicit output FPS, security checks, full-resolution recognition and stale-frame rejection. Add independent pipeline counters and regression checks.
+- Support four-component versions in release tags, build validation, updater ordering and archive/staging names. Upgrade from three-component versions using a manual package installation when the installed updater does not recognize the new tag format.
+- Accept four-component ZIP filenames in the independent release verifier; highlight final packaging and build failures in red.
+- The next stage will address decoder-native pixel ownership, luminance input and deeper CPU/QR optimization.
+
+## [12.1.8] - 2026-12-03
+
+- Remove the post-decode automatic frame-rate throttle in native video and HTTP MJPEG. Pace manual output from the previous decode start, not its completion.
+- Reduce compressed video pressure conservatively: discard only independently disposable AVC/HEVC access units; retain the latest usable random-access suffix during SRT recovery. Preserve full-resolution images and reference pictures.
+- Adapt FFmpeg automatic RGB output between 5 and 30 FPS according to measured media/wall-clock progress; keep explicit FPS settings.
+- Compare CPU HEVC worker budgets at natural decoder restarts; do not force a restart merely to benchmark. Report decoded and delivered pictures separately.
+- Resume QR processing immediately with the best fresh candidate after a previous scan, without an extra burst wait. Retain the full recognition pipeline.
+
+## [12.1.7] - 2026-12-03
+
+- Improve CPU HEVC decoding with a bounded logical-CPU worker budget, exact SIMD color conversion and parallel rows. Separate native decoding from color conversion telemetry.
+- Keep the native SRT demultiplexer independent of decoding; recover at access-unit/keyframe boundaries instead of repeatedly resetting MPEG-TS on slow CPUs. Correct the frame wait metric after recovery.
+- Retain FFmpeg probing packets in low-latency mode and pace automatic RGB output by wall time instead of trying to catch up on overdue frames.
+- Show rolling five-second receive / recognition FPS for every camera and separate preview FPS in diagnostics.
+
+## [12.1.6] - 2026-12-03
+
+- Use explicit UTF-8 for build failure log tails and workers, suppress progress-only PowerShell serialization in console output, retain full raw logs and verify display filtering.
+
+## [12.1.5] - 2026-12-03
+
+- Fix video diagnostics window compilation: disambiguate Fluent icon identifiers from Avalonia Window.Icon and import the clipboard extension API.
+
+## [12.1.4] - 2026-12-03
+
+- Fix the video journal redaction self-test to construct its synthetic credential-bearing URL at runtime without weakening repository privacy validation. Preserve the redaction assertions.
+
+## [12.1.3] - 2026-12-03
+
+- Add a modeless, session-spanning video diagnostics window with bounded timestamped history, stable last failure, cumulative counts, live measurements, pause, copy, explicit text export and clear. Never log endpoints, credentials, images or QR payloads.
+- Recover native SRT MPEG-TS and predictive decoding at a new keyframe without closing a healthy transport. Replace stale/overflowed transport batches as a discontinuity; preserve security checks and reconnect only after real transport failure or persistent inability to get pictures.
+- Use full-resolution BGR24 BMP transport and batched reads for FFmpeg, with numeric progress diagnostics. Add automatic output FPS (0) and 1–30 explicit limits; preserve saved explicit limits. Increase maximum preview cadence to 30 FPS.
+
+## [12.1.2] - 2026-12-03
+
+- Keep a single replaceable pending camera frame across USB and network sources, bound local frame age, and avoid replacing live video with an older unsuccessful QR scan. Choose the best fresh frame in short rolling recognition bursts; preserve original pixels and annotated successful results.
+- Separate native SRT transport reads from MPEG-TS demux/decode, bound compressed data and queue age, and restart the predictive stream on overload rather than silently dropping reference data. Add numeric SRT receive statistics and failure codes.
+- Limit compressed-frame age for RTSP and WebRTC, tune both SRT receive buffers, and try low-buffer FFmpeg input with a normal startup fallback. Preserve transport security, profile settings and cancellation.
+
 ## [12.1.1] - 2026-12-03
 
 - Stream native and managed build progress while compilation is running, with a live console dashboard, plain prefixed CI/redirected output, and persistent per-stage stdout/stderr logs (including NuGet restore) under the checkout's build cache.

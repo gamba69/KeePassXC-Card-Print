@@ -13,8 +13,23 @@ struct Session {
     SRTSOCKET socket = SRT_INVALID_SOCK;
     int poll = -1;
     bool encrypted = false;
+    int lastError = 0, lastState = 0, lastReject = 0;
+    int receiveBufferTuned = 0, udpBufferTuned = 0;
+    long long receivedRetrans = 0;
     ~Session() { if (poll >= 0) srt_epoll_release(poll); if (socket != SRT_INVALID_SOCK) srt_close(socket); }
 };
+// Open can fail before a Session is returned. Thread-local numeric details
+// belong to the synchronous KpcSrtOpen caller, not a global last-error slot.
+thread_local int openStage=0,openError=0,openState=0,openReject=0;
+void rememberOpen(int stage,Session* s) {
+    openStage=stage;openError=srt_getlasterror(nullptr);openState=0;openReject=0;
+    if(s && s->socket!=SRT_INVALID_SOCK) {
+        openState=static_cast<int>(srt_getsockstate(s->socket));openReject=srt_getrejectreason(s->socket);
+    }
+}
+void remember(Session* s) {
+    s->lastError=srt_getlasterror(nullptr);s->lastState=static_cast<int>(srt_getsockstate(s->socket));s->lastReject=srt_getrejectreason(s->socket);
+}
 // Never forward library logs, addresses or credentials into app diagnostics.
 void discardLog(void*, int, const char*, int, const char*, const char*) {}
 int startup() {
@@ -41,6 +56,7 @@ int protection(Session* s) {
 API unsigned KpcSrtVersion() { return srt_getversion(); }
 API int KpcSrtOpen(const unsigned char* ip, int ipLength, unsigned scope, int port,
                    const char* password, int passwordLength, int latency, int timeout, Session** result) {
+    openStage=1;openError=openState=openReject=0;
     if (!result) return -3;
     *result = nullptr;
     if (!ip || (ipLength != 4 && ipLength != 16) || port < 1 || port > 65535 ||
@@ -50,16 +66,22 @@ API int KpcSrtOpen(const unsigned char* ip, int ipLength, unsigned scope, int po
     if (!s) return -3;
     s->encrypted = passwordLength != 0;
     s->socket = srt_create_socket();
-    if (s->socket == SRT_INVALID_SOCK || !set(s->socket,SRTO_TRANSTYPE,SRTT_LIVE) ||
-        !set(s->socket,SRTO_ENFORCEDENCRYPTION,true) || !set(s->socket,SRTO_RCVSYN,false) ||
-        !set(s->socket,SRTO_SNDSYN,false) || !set(s->socket,SRTO_LATENCY,latency) ||
-        !set(s->socket,SRTO_CONNTIMEO,timeout) ||
-        (s->encrypted && srt_setsockflag(s->socket,SRTO_PASSPHRASE,password,passwordLength) != 0)) {
-        delete s; return -3;
+    if (s->socket == SRT_INVALID_SOCK) { rememberOpen(2,s);delete s;return -3; }
+    if (!set(s->socket,SRTO_TRANSTYPE,SRTT_LIVE) || !set(s->socket,SRTO_ENFORCEDENCRYPTION,true) ||
+        !set(s->socket,SRTO_RCVSYN,false) || !set(s->socket,SRTO_SNDSYN,false) ||
+        !set(s->socket,SRTO_LATENCY,latency) || !set(s->socket,SRTO_CONNTIMEO,timeout)) {
+        rememberOpen(3,s);delete s;return -3;
     }
+    if (s->encrypted && srt_setsockflag(s->socket,SRTO_PASSPHRASE,password,passwordLength) != 0) {
+        rememberOpen(4,s);delete s;return -3;
+    }
+    // Buffer tuning is an optimization, not a security condition. Retain the
+    // library/OS defaults if either larger buffer is not supported.
+    s->receiveBufferTuned=set(s->socket,SRTO_RCVBUF,16*1024*1024)?1:0;
+    s->udpBufferTuned=set(s->socket,SRTO_UDP_RCVBUF,16*1024*1024)?1:0;
     s->poll = srt_epoll_create();
     int events = SRT_EPOLL_OUT | SRT_EPOLL_ERR;
-    if (s->poll < 0 || srt_epoll_add_usock(s->poll,s->socket,&events) != 0) { delete s; return -3; }
+    if (s->poll < 0 || srt_epoll_add_usock(s->poll,s->socket,&events) != 0) { rememberOpen(5,s);delete s;return -3; }
     sockaddr_storage address{};
     int length;
     if (ipLength == 4) {
@@ -72,23 +94,28 @@ API int KpcSrtOpen(const unsigned char* ip, int ipLength, unsigned scope, int po
         std::memcpy(&a->sin6_addr,ip,16); length = sizeof(*a);
     }
     if (srt_connect(s->socket,reinterpret_cast<sockaddr*>(&address),length) == SRT_ERROR) {
-        const int error = failure(s->socket); delete s; return error;
+        rememberOpen(6,s);const int error = failure(s->socket); delete s; return error;
     }
     *result = s;
+    openStage=0;
     return 1;
+}
+API void KpcSrtLastOpenFailure(int* stage,int* error,int* state,int* reject) {
+    if(!stage||!error||!state||!reject)return;
+    *stage=openStage;*error=openError;*state=openState;*reject=openReject;
 }
 API int KpcSrtConnected(Session* s) {
     if (!s) return -3;
     const auto state = srt_getsockstate(s->socket);
     if (state == SRTS_CONNECTED) {
         if (s->poll >= 0) { srt_epoll_release(s->poll); s->poll = -1; }
-        return protection(s);
+        const int result=protection(s);if(result<0)remember(s);return result;
     }
-    if (state != SRTS_CONNECTING && state != SRTS_OPENED) return failure(s->socket);
+    if (state != SRTS_CONNECTING && state != SRTS_OPENED) { remember(s);return failure(s->socket); }
     SRT_EPOLL_EVENT event{};
     const int n = srt_epoll_uwait(s->poll,&event,1,0);
-    if (n > 0 && (event.events & SRT_EPOLL_ERR)) return failure(s->socket);
-    if (n < 0 && srt_getlasterror(nullptr) != SRT_ETIMEOUT) return failure(s->socket);
+    if (n > 0 && (event.events & SRT_EPOLL_ERR)) { remember(s);return failure(s->socket); }
+    if (n < 0 && srt_getlasterror(nullptr) != SRT_ETIMEOUT) { remember(s);return failure(s->socket); }
     return 0;
 }
 API int KpcSrtRead(Session* s, char* buffer, int capacity) {
@@ -97,11 +124,36 @@ API int KpcSrtRead(Session* s, char* buffer, int capacity) {
     if (n == SRT_ERROR) {
         const int error = srt_getlasterror(nullptr);
         if (error == SRT_EASYNCRCV || error == SRT_ETIMEOUT) return 0;
-        return failure(s->socket);
+        const int result = failure(s->socket);
+        s->lastError=error;s->lastState=static_cast<int>(srt_getsockstate(s->socket));s->lastReject=srt_getrejectreason(s->socket);
+        return result;
     }
     // Do not deliver a single byte unless the actual receive KM state agrees.
-    if (n > 0 && protection(s) < 0) { SecureZeroMemory(buffer,n); return -2; }
+    if (n > 0 && protection(s) < 0) { remember(s);SecureZeroMemory(buffer,n); return -2; }
     return n;
+}
+// Fixed numeric ABI: no library structures, addresses, payload or error text cross the boundary.
+API int KpcSrtStats(Session* s, double* values, int capacity) {
+    if (!s || !values || capacity != 9) return 0;
+    SRT_TRACEBSTATS st{};
+    if (srt_bstats(s->socket,&st,1) == SRT_ERROR) return 0;
+    values[0]=st.msRTT;values[1]=st.msRcvTsbPdDelay;values[2]=st.mbpsRecvRate;
+    s->receivedRetrans += st.pktRcvRetrans;
+    values[3]=st.pktRcvLossTotal;values[4]=static_cast<double>(s->receivedRetrans);values[5]=st.pktRcvDropTotal;
+    values[6]=st.msRcvBuf;values[7]=st.byteRcvBuf;values[8]=st.byteAvailRcvBuf;
+    return 1;
+}
+API void KpcSrtFailureInfo(Session* s, int* error, int* state, int* reject) {
+    if (!s || !error || !state || !reject) return;
+    *error=s->lastError;*state=s->lastState;*reject=s->lastReject;
+}
+API int KpcSrtBufferInfo(Session* s,int* values,int capacity) {
+    if(!s||!values||capacity!=4)return 0;
+    values[0]=s->receiveBufferTuned;values[1]=s->udpBufferTuned;
+    int length=sizeof(int);values[2]=-1;values[3]=-1;
+    if(srt_getsockflag(s->socket,SRTO_RCVBUF,&values[2],&length)!=0)values[2]=-1;
+    length=sizeof(int);if(srt_getsockflag(s->socket,SRTO_UDP_RCVBUF,&values[3],&length)!=0)values[3]=-1;
+    return 1;
 }
 API void KpcSrtClose(Session* s) { delete s; }
 
@@ -149,7 +201,11 @@ bool loopback(const char* senderPass,const char* receiverPass,bool expected) {
         if(connected) {
             const int n=KpcSrtRead(raw,buffer,sizeof(buffer));
             if(n<0)return false;
-            if(n>0)return expected&&n==sizeof(packet)&&std::memcmp(buffer,packet,sizeof(packet))==0;
+            if(n>0) {
+                double values[9]{};
+                return expected&&n==sizeof(packet)&&std::memcmp(buffer,packet,sizeof(packet))==0&&
+                    KpcSrtStats(raw,values,9)==1&&values[0]>=0&&values[1]>=0&&KpcSrtStats(raw,values,8)==0;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }

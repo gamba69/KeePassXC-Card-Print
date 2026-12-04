@@ -75,18 +75,18 @@ internal static class WebRtcNetworkCameraSource
         catch(FormatException){return false;}
         return false;
     }
-    private sealed record Unit(byte[] Bytes, string Codec, uint Timestamp);
+    private sealed record Unit(byte[] Bytes, string Codec, uint Timestamp,long ReceivedAt);
     internal static Task Run(NetworkCameraProfile p, Uri uri, Func<SKBitmap,int,string,double,double?,bool> emit,
-        CancellationToken ct, Action<string>? streamCodec) => Task.Factory.StartNew(() =>
+        CancellationToken ct, Action<string>? streamCodec,Action<string>? diagnostic=null) => Task.Factory.StartNew(() =>
     {
-        try { Read(p,uri,emit,ct,streamCodec); }
+        try { Read(p,uri,emit,ct,streamCodec,diagnostic); }
         catch(OfferRejectedException ex) when(p.WebRtcCodec=="auto"&&!ct.IsCancellationRequested)
         {
             // A server may reject an offer containing an unsupported codec rather than
             // negotiate a subset. Retry with a new peer and H.264 only, never change TLS.
             var compatible=p.WithDecoder(p.Decoder,p.DecoderFallback);
             compatible.WebRtcCodec="h264";
-            try { Read(compatible,uri,emit,ct,streamCodec); }
+            try { Read(compatible,uri,emit,ct,streamCodec,diagnostic); }
             catch(OfferRejectedException retry)
             {throw new NetworkCameraException(NetworkCameraState.Unsupported,ex.Message+"\nH.264 retry: "+retry.Message);}
         }
@@ -97,13 +97,13 @@ internal static class WebRtcNetworkCameraSource
     // worker keeps synchronous waits out of the shared pool used by ICE/DTLS/HTTP callbacks.
     private sealed class OfferRejectedException(string detail):IOException(detail);
     private static void Read(NetworkCameraProfile p, Uri uri, Func<SKBitmap,int,string,double,double?,bool> emit,
-        CancellationToken ct, Action<string>? streamCodec)
+        CancellationToken ct, Action<string>? streamCodec,Action<string>? diagnostic)
     {
-        using var queue = new BlockingCollection<Unit>(12);
+        using var queue = new SrtAccessUnitQueue();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var gate = new object();
         bool ending = false;
-        int overflow = 0;
+        int malformed = 0;byte[][] headers=[];string? headerCodec=null;
         var cookies=new CookieContainer();
         string wirePost="(not observed)";
         using var handler = new SocketsHttpHandler { AllowAutoRedirect=false, UseProxy=false, UseCookies=true, CookieContainer=cookies,
@@ -156,11 +156,28 @@ internal static class WebRtcNetworkCameraSource
                 if(!pc.IsDtlsNegotiationComplete || pc.connectionState!=RTCPeerConnectionState.connected || bytes.Length==0 || bytes.Length>NetworkCameraSource.MaxFrameBytes)return;
                 string codec=format.Codec.ToString();
                 if(codec is not ("H264" or "H265"))return;
-                lock(gate)
+                byte[]? copy=null,assembled=null;
+                try
                 {
-                    if(ending)return;
-                    var copy=bytes.ToArray();
-                    if(!queue.TryAdd(new Unit(copy,codec,timestamp))) { CryptographicOperations.ZeroMemory(copy);Interlocked.Exchange(ref overflow,1);stop.Cancel(); }
+                    lock(gate)
+                    {
+                        if(ending||stop.IsCancellationRequested)return;
+                        copy=bytes.ToArray();
+                        if(!HasStartCode(copy))throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"WebRTC: expected Annex B access unit");
+                        if(headerCodec!=codec){foreach(var h in headers)CryptographicOperations.ZeroMemory(h);headers=[];headerCodec=codec;queue.Gap();}
+                        var segments=AnnexBUnits.Split(copy).ToArray();
+                        SharpNetworkCameraSource.UpdateHeaders(codec,segments,ref headers);
+                        assembled=SharpNetworkCameraSource.Assemble(codec,segments,headers);
+                        bool key=AdaptiveVideoDecoder.Inspect(assembled,codec=="H265").Key;
+                        var recovery=queue.Offer(codec,assembled,timestamp,Environment.TickCount64,key);
+                        if(recovery is not null)diagnostic?.Invoke("WebRTC RECOVERY "+recovery);
+                    }
+                }
+                catch{Interlocked.Exchange(ref malformed,1);try{stop.Cancel();}catch(ObjectDisposedException){}}
+                finally
+                {
+                    if(copy is not null)CryptographicOperations.ZeroMemory(copy);
+                    if(assembled is not null)CryptographicOperations.ZeroMemory(assembled);
                 }
             };
             // The decoder worker stays on this thread, just as for SharpRTSP.
@@ -250,38 +267,60 @@ internal static class WebRtcNetworkCameraSource
                 {throw new NetworkCameraException(NetworkCameraState.Timeout,"WebRTC: ICE/DTLS timed out · ICE state: "+pc.iceConnectionState+" · local candidates sent: "+sent+" · remote candidates received: "+received);}
             }
             using var decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec);
-            var watch=Stopwatch.StartNew();long last=-1;uint? origin=null;
+            var watch=Stopwatch.StartNew();long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             long deadline=p.TimeoutSeconds*1000L;
             while(true)
             {
                 stop.Token.ThrowIfCancellationRequested();
                 int remaining=(int)Math.Clamp(deadline-watch.ElapsedMilliseconds,0,60000);
-                if(remaining==0||!queue.TryTake(out var unit,remaining,stop.Token))throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
-                try
+                if(remaining==0)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
+                if(watch.ElapsedMilliseconds>=nextStats)
+                {
+                    nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
+                    diagnostic?.Invoke(FormattableString.Invariant($"WebRTC PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
+                }
+                if(decoder.TakeReadyColor() is { } ready)
+                {
+                    if(!queue.IsCurrent(epoch)){ScannerPixels.ClearAndDispose(ready);continue;}
+                    if(!pc.IsDtlsNegotiationComplete||pc.connectionState!=RTCPeerConnectionState.connected)
+                    {ScannerPixels.ClearAndDispose(ready);throw new NetworkCameraException(NetworkCameraState.Certificate,"WebRTC: secure session closed");}
+                    long presented=watch.ElapsedMilliseconds;
+                    double interval=last<0?presented:presented-last;last=presented;deadline=presented+p.TimeoutSeconds*1000L;
+                    governor.Published(presented,decoder.OutputTime);
+                    if(emit(ready,checked(ready.Width*ready.Height*4),"WebRTC / "+decoder.Format,interval,null))return;
+                    continue;
+                }
+                using var unit=queue.Take(Math.Min(remaining,50),stop.Token);
+                if(unit is null)continue;
+                if(unit.Epoch!=epoch){if(epoch>=0)decoder.RecoverAtRandomAccess();epoch=unit.Epoch;}
                 {
                     if(!pc.IsDtlsNegotiationComplete||pc.connectionState!=RTCPeerConnectionState.connected)throw new NetworkCameraException(NetworkCameraState.Certificate,"WebRTC: secure session closed");
-                    var now=watch.ElapsedMilliseconds;bool due=last<0||now-last>=1000/p.Fps;
-                    origin??=unit.Timestamp;
-                    long time=(long)unchecked((int)(unit.Timestamp-origin.Value))*10_000_000L/90_000;
+                    var now=watch.ElapsedMilliseconds;
+                    long age=Math.Max(0,Environment.TickCount64-unit.At);
+                    bool due=governor.Due(p,now,age,unit.Key)&&LiveVideoTiming.CompressedFresh(unit.At,Environment.TickCount64);
+                    uint timestamp=unchecked((uint)(unit.Time??0));origin??=timestamp;
+                    long time=(long)unchecked((int)(timestamp-origin.Value))*10_000_000L/90_000;
                     var timer=Stopwatch.StartNew();
                     // The RTP depacketizer must supply Annex B access units; never reinterpret unknown bytes.
                     if(!HasStartCode(unit.Bytes))throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"WebRTC: expected Annex B access unit");
-                    var image=decoder.Decode(unit.Codec,unit.Bytes,time,due);
+                    if(age>=250&&unit.Disposable){queue.MarkConsumerDiscard();continue;}
+                    var image=decoder.Decode(unit.Codec,unit.Bytes,time,due,governor.Pressure,p.Fps==0,queue.WakeConsumer);
+                    governor.Observe(timer.Elapsed.TotalMilliseconds,due?image is null?(bool?)null:true:false);
                     if(image is null)continue;
-                    double decodeMs=timer.Elapsed.TotalMilliseconds;long complete=watch.ElapsedMilliseconds;
+                    if(!queue.IsCurrent(unit.Epoch)){ScannerPixels.ClearAndDispose(image);continue;}
+                    double decodeMs=timer.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime??(unit.Time is long pts?(long)unchecked((int)(unchecked((uint)pts)-(origin??unchecked((uint)pts))))*10_000_000L/90_000:null));long complete=watch.ElapsedMilliseconds;
                     double elapsed=last<0?complete:complete-last;last=complete;deadline=complete+p.TimeoutSeconds*1000L;
                     if(emit(image,unit.Bytes.Length,"WebRTC / "+decoder.Format,elapsed,decodeMs))return;
                 }
-                finally{CryptographicOperations.ZeroMemory(unit.Bytes);}
             }
         }
         catch(HttpRequestException ex) when(ex.HttpRequestError==HttpRequestError.SecureConnectionError)
         {throw new NetworkCameraException(NetworkCameraState.Certificate,tlsFailure+" · "+NetworkCameraSource.SafeFailure(ex)){RejectedHttpsLeafPin=rejectedHttpsLeafPin};}
-        catch(OperationCanceledException) when(Volatile.Read(ref overflow)!=0&&!ct.IsCancellationRequested)
-        {throw new NetworkCameraException(NetworkCameraState.Error,"WebRTC: compressed-frame queue overflow");}
+        catch(OperationCanceledException) when(Volatile.Read(ref malformed)!=0&&!ct.IsCancellationRequested)
+        {throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"WebRTC: malformed compressed frame");}
         finally
         {
-            lock(gate){ending=true;while(queue.TryTake(out var unit))CryptographicOperations.ZeroMemory(unit.Bytes);}
+            lock(gate){ending=true;queue.Complete();foreach(var h in headers)CryptographicOperations.ZeroMemory(h);headers=[];}
             try{pc.close();}catch{}
             if(session is not null)
             {

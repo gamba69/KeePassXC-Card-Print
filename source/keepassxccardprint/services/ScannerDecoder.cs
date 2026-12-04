@@ -19,6 +19,7 @@ internal static class ScannerDecoder
     private readonly record struct Area(int X, int Y, int W, int H);
     private static unsafe void FillLuma(SKBitmap bitmap,byte[] luma)
     {
+        if(ScannerVideoLuma.TryCopy(bitmap,luma))return;
         // Video backends return opaque BGRA; avoid allocating a second full
         // SKColor[] image just to compute the luminance plane for QR search.
         if(bitmap.ColorType==SKColorType.Bgra8888&&bitmap.AlphaType==SKAlphaType.Opaque&&bitmap.GetPixels()!=IntPtr.Zero)
@@ -27,7 +28,7 @@ internal static class ScannerDecoder
             for(int y=0;y<h;y++)
             {
                 byte* row=pixels+y*stride;
-                for(int x=0;x<w;x++)luma[y*w+x]=(byte)((row[x*4+2]*77+row[x*4+1]*150+row[x*4]*29)>>8);
+                LivePixelOps.BgraLuma(new ReadOnlySpan<byte>(row,checked(w*4)),luma.AsSpan(y*w,w));
             }
             GC.KeepAlive(bitmap);return;
         }
@@ -45,12 +46,13 @@ internal static class ScannerDecoder
     internal static List<ScannerHit> Decode(SKBitmap bitmap) => Decode(bitmap, ScannerSensitivity.Adaptive, false, 0, out _);
 
     internal static List<ScannerHit> Decode(SKBitmap bitmap, ScannerSensitivity sensitivity, bool live, int sequence,
-        out ScanDiagnostics diagnostics, Action<ScanDiagnostics>? progress = null, ScannerSearchRegion? selection = null)
+        out ScanDiagnostics diagnostics, Action<ScanDiagnostics>? progress = null, ScannerSearchRegion? selection = null, ScannerLiveSearch.Hint? liveHint = null)
     {
         int w = bitmap.Width, h = bitmap.Height;
         if (w < 1 || h < 1 || (long)w * h > 32_000_000) throw new System.FormatException();
         var watch = Stopwatch.StartNew();
-        var luma = new byte[w*h];
+        var borrowed=ScannerVideoLuma.Borrow(bitmap);
+        var luma = borrowed??new byte[w*h];
         var hits = new List<ScannerHit>();
         int attempts = 0, finderPoints = 0, contrast = 0;
         float modulePixels = 0;
@@ -63,10 +65,13 @@ internal static class ScannerDecoder
         ScanDiagnostics Snapshot(bool complete) => new(w,h,attempts,pass,finderPoints,located,successfulPass,modulePixels,contrast,sharpness,hits.Count,watch.ElapsedMilliseconds,complete,qr,areaQuality);
         int budget = sensitivity == ScannerSensitivity.Fast ? 1 : live ? (sensitivity == ScannerSensitivity.Maximum ? 12 : 7) : (sensitivity == ScannerSensitivity.Maximum ? 38 : 24);
         long timeBudget = live ? (sensitivity == ScannerSensitivity.Maximum ? 1100 : 650) : (sensitivity == ScannerSensitivity.Maximum ? 9000 : 5000);
-        bool CanTry() => attempts < budget && (attempts == 0 || watch.ElapsedMilliseconds < timeBudget);
+        if(!live||sensitivity!=ScannerSensitivity.Adaptive||selection is not null)liveHint=null;
+        if(liveHint is { } hint){budget=Math.Clamp(hint.Attempts,4,7);timeBudget=Math.Clamp(hint.Milliseconds,350L,650L);}
+        bool mandatoryOriginal=false;
+        bool CanTry() => attempts < budget && (mandatoryOriginal || attempts == 0 || watch.ElapsedMilliseconds < timeBudget);
         try
         {
-            FillLuma(bitmap,luma);
+            if(borrowed is null)FillLuma(bitmap,luma);
             (int lo, int hi) = Range(luma);
             contrast = hi-lo;
             sharpness = Sharpness(luma,w,h);
@@ -113,7 +118,9 @@ internal static class ScannerDecoder
                 if (!CanTry()) return;
                 attempts++; pass = method; progress?.Invoke(Snapshot(false));
                 var points = new HashSet<(int X,int Y)>(); float estimated = 0;
-                var source = new RGBLuminanceSource(data,width,height,RGBLuminanceSource.BitmapFormat.Gray8);
+                // Gray8 is already normalized and owned by this scan. A planar source
+                // can expose it directly instead of allocating/converting another matrix.
+                var source = new PlanarYUVLuminanceSource(data,width,height,0,0,width,height,false);
                 var input = new BinaryBitmap(global ? new GlobalHistogramBinarizer(source) : new HybridBinarizer(source));
                 var hints = new Dictionary<DecodeHintType,object> {
                     [DecodeHintType.TRY_HARDER] = true,
@@ -192,7 +199,19 @@ internal static class ScannerDecoder
                     if (!ReferenceEquals(data,luma)) CryptographicOperations.ZeroMemory(data);
                 }
             }
-            Variant(search,ScanPass.Original);
+            if(liveHint?.Region is { } recent)
+            {
+                var area=Intersect(ToArea(recent,w,h),search);
+                if(area.W>=21&&area.H>=21&&area!=search)
+                {
+                    Variant(area,ScanPass.Region);
+                    if(hits.Count>0){diagnostics=Snapshot(true);return hits;}
+                }
+            }
+            // A missed hint must never prevent at least one original-frame pass,
+            // even if the crop exhausted this adaptive scan's time budget.
+            mandatoryOriginal=true;
+            try{Variant(search,ScanPass.Original);}finally{mandatoryOriginal=false;}
             if (sensitivity != ScannerSensitivity.Fast)
             {
                 // No early exit for static sources: additional passes can find other codes.
@@ -231,7 +250,7 @@ internal static class ScannerDecoder
             return hits;
         }
         catch { foreach (var hit in hits) hit.Dispose(); throw; }
-        finally { CryptographicOperations.ZeroMemory(luma); }
+        finally { if(borrowed is null)CryptographicOperations.ZeroMemory(luma);GC.KeepAlive(bitmap); }
     }
 
     private static Area Intersect(Area a,Area b)

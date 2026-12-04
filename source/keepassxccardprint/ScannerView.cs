@@ -52,6 +52,12 @@ public sealed class ScannerView : UserControl
     private readonly ComboBox _decoderChoice=new();
     private readonly CheckBox _decoderFallback=new();
     private readonly Button _decoderDiagnostics=new();
+    private readonly Button _decoderOptimize=new(){IsEnabled=false};
+    private readonly ContentControl _optimizationStatus=new(){IsVisible=false,VerticalAlignment=VerticalAlignment.Center};
+    private sealed record CalibrationBinding(int Generation,AvCodecThreadTuning.Session Session);
+    private CalibrationBinding? _calibration;
+    private volatile bool _calibrationDialogOpen;
+    private int _optimizationVisual=-1;
     private readonly ProgressBar _sourceProgress=new(){IsIndeterminate=true,Height=3,IsVisible=false};
     private readonly ContentControl _sourceIcon=new(){VerticalAlignment=VerticalAlignment.Top};
     private sealed record CameraChoice(string Key,string Name,string Protocol,int LocalIndex,NetworkCameraProfile? Profile)
@@ -63,7 +69,7 @@ public sealed class ScannerView : UserControl
     private int LocalIndex=>SelectedCamera?.LocalIndex??-1;
     private bool _networkEnded,_loadingDecoder,_profileStoreOk=true;
     private string _staticSource="",_sourceError="";
-    private double? _networkFps,_networkDecodeMs;
+    private double? _networkDecodeMs;
     private int _networkWidth,_networkHeight;
     private (Icon Icon,string Color)? _sourceIconState;
     private volatile bool _keepPreview;
@@ -102,8 +108,38 @@ public sealed class ScannerView : UserControl
     private volatile bool _frozen;
     private ScanDiagnostics? _diagnostics;
     private volatile ScannerSensitivity _scanSensitivity = ScannerSensitivity.Adaptive;
-    private int _previewPending, _scanSequence;
-    private long _lastPreview;
+    private int _scanSequence;
+    private long _lastPreview, _bestSampleAt;
+    private long _lastRecognitionCompletedAt;
+    private readonly object _previewGate=new();
+    private readonly VideoStreamJournal _videoJournal=new();
+    private readonly Button _videoDiagnostics=new();
+    private VideoStreamJournal.Session? _videoSession;
+    private readonly DispatcherTimer _videoRatesTimer=new(){Interval=TimeSpan.FromSeconds(1)};
+    private string VideoRatesText()
+    {
+        var rates=_videoJournal.Rates;
+        return $"{rates.Receive:F1} / {rates.Recognition:F1} FPS";
+    }
+    private VideoStreamDiagnosticsDialog? _videoDiagnosticsWindow;
+    private bool _previewPending;
+    private PendingPreview? _waitingPreview;
+    private bool _displayPending;
+    private PendingDisplay? _waitingDisplay;
+    private sealed record PendingDisplay(ScannerPixels Pixels,int Generation,int Epoch,long ReceivedAt):IDisposable
+    {public void Dispose()=>Pixels.Dispose();}
+    private sealed record QualityReport(ScannerImageQuality Quality,int Generation,int Epoch,long At);
+    private sealed record RecognitionMiss(ScanDiagnostics Diagnostics,ScannerImageQuality Quality,int Burst,int Generation,int Epoch,int Sequence);
+    private bool _qualityPending,_missPending;
+    private PendingDisplay? _waitingQuality;
+    private QualityReport? _qualityReport,_shownQualityReport;
+    private RecognitionMiss? _waitingMiss;
+    private int _appliedRecognitionSequence=-1;
+    private int _appliedRecognitionGeneration=-1,_appliedRecognitionEpoch=-1;
+    private sealed record PendingPreview(ScannerPixels? Pixels,byte[]? Bytes,int Generation,int Epoch,long ReceivedAt):IDisposable
+    {
+        public void Dispose(){Pixels?.Dispose();if(Bytes is not null)CryptographicOperations.ZeroMemory(Bytes);}
+    }
     private readonly TextBlock _pageText = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox _devices = new() { MinWidth = 90, MaxWidth = 360 };
     private readonly ComboBox _modes = new() { MinWidth = 130, MaxWidth = 300 };
@@ -124,6 +160,11 @@ public sealed class ScannerView : UserControl
     private readonly HashSet<string> _suppressed = new();
     private int _generation, _pending, _page, _rotation;
     private double _zoom = 1;
+    private readonly VideoPreviewTarget _videoPreviewTarget=new();
+    private PendingDisplay? _waitingPresentation;
+    private readonly VideoPresentationClock _presentationClock=new();
+    private readonly ScannerLiveSearch _liveSearch=new();
+    private bool _presentationPending;
     private volatile bool _active, _modal, _cameraLive;
     private volatile bool _busy;
     private bool _configuring, _textSource;
@@ -223,6 +264,8 @@ public sealed class ScannerView : UserControl
         var statusRow=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*,Auto"),ColumnSpacing=6};
         statusRow.Children.Add(_sourceIcon);Grid.SetColumn(_sourceInfo,1);statusRow.Children.Add(_sourceInfo);
         _transportStatus.Children.Add(_networkProtection);Grid.SetColumn(_transportText,1);_transportStatus.Children.Add(_transportText);
+        _transportStatus.ColumnDefinitions=new ColumnDefinitions("Auto,Auto,Auto");_transportStatus.MaxWidth=double.PositiveInfinity;
+        Grid.SetColumn(_optimizationStatus,2);_transportStatus.Children.Add(_optimizationStatus);
         Grid.SetColumn(_transportStatus,2);statusRow.Children.Add(_transportStatus);
         _sourceOverview.Children.Add(statusRow);_sourceOverview.Children.Add(_sourceProgress);
         _modes.MaxWidth=double.PositiveInfinity; _modes.HorizontalAlignment=HorizontalAlignment.Stretch;
@@ -230,13 +273,16 @@ public sealed class ScannerView : UserControl
         _sourceOptions.Children.Add(cameraSettings);_cameraSettings=cameraSettings;
         _sourceOverview.Children.Add(_engineInfo);
         _sourceOverview.Children.Add(_networkStatus);
-        var decoderControls=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6,VerticalAlignment=VerticalAlignment.Center};
+        var decoderControls=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto,Auto"),ColumnSpacing=6,VerticalAlignment=VerticalAlignment.Center};
         _decoderChoice.HorizontalAlignment=HorizontalAlignment.Stretch;_decoderChoice.VerticalAlignment=VerticalAlignment.Center;_decoderChoice.Height=29;_decoderChoice.MinHeight=29;decoderControls.Children.Add(_decoderChoice);
         _decoderDiagnostics.Classes.Add("preview-tool");_decoderDiagnostics.VerticalAlignment=VerticalAlignment.Center;
         Grid.SetColumn(_decoderDiagnostics,1);decoderControls.Children.Add(_decoderDiagnostics);
+        _decoderOptimize.Classes.Add("preview-tool");_decoderOptimize.VerticalAlignment=VerticalAlignment.Center;
+        Grid.SetColumn(_decoderOptimize,2);decoderControls.Children.Add(_decoderOptimize);
         _decoderSettings.Children.Add(Labeled(_decoderLabel,decoderControls));_decoderSettings.Children.Add(_decoderNotice);
         _decoderSettings.Children.Add(_decoderFallback);_networkSettings.Children.Add(_decoderSettings);
         _sourceOverview.Children.Add(_networkTechnical);_sourceOptions.Children.Add(_networkSettings);
+        _sourceOverview.Children.Add(_videoDiagnostics);
         _probeControls.Classes.Add("preview-tool");
         _hardware.Children.Add(_hardwareRows);_hardware.Children.Add(_controlStatus);_sourceOptions.Children.Add(_hardware);
         _sourceLayout.Children.Add(_sourceOverview);_sourceLayout.Children.Add(_sourceOptions);
@@ -368,6 +414,18 @@ public sealed class ScannerView : UserControl
         });
         _network.Click += async (_, _) => await Run(ManageCameras,true);
         _decoderDiagnostics.Click+=async (_,_)=>await Run(async()=>{if(Owner is { } owner)await VideoDecoderDialog.Show(owner);PopulateDecoder();},true);
+        _decoderOptimize.Click+=async (_,_)=>{if(LiveCalibration() is { } session)await OpenCalibration(session,false);};
+        _videoRatesTimer.Tick+=(_,_)=>
+        {
+            if(_active&&_cameraLive&&!_frozen){UpdateLiveQuality();UpdateSourceSummary();var rates=_videoJournal.Rates;_dashboard.AddVideoRates(rates.Receive,rates.Recognition,rates.Preview);}
+        };
+        _videoDiagnostics.Click+=(_,_)=>
+        {
+            if(_videoDiagnosticsWindow is { } existing){existing.Activate();return;}
+            if(Owner is not { } owner)return;
+            var dialog=new VideoStreamDiagnosticsDialog(owner,_videoJournal);_videoDiagnosticsWindow=dialog;
+            dialog.Closed+=(_,_)=>_videoDiagnosticsWindow=null;dialog.Show(owner);
+        };
         _decoderChoice.SelectionChanged+=async (_,_)=>await DecoderSelectionChanged(true);
         _decoderFallback.IsCheckedChanged+=async (_,_)=>await DecoderSelectionChanged(false);
         _file.Click += async (_, _) => await Run(PickFile,true);
@@ -465,10 +523,12 @@ public sealed class ScannerView : UserControl
     }
     internal void Localize()
     {
+        Caption(_videoDiagnostics,Icon.Pulse,T("Диагностика видеопотока…","Діагностика відеопотоку…","Video stream diagnostics…"));
         _settingsTitle.Text=T("Распознавание","Розпізнавання","Recognition");
         _decoderLabel.Text=T("Декодер","Декодер","Decoder");
         _decoderFallback.Content=T("Резервирование при отказе","Резервування при відмові","Fallback on failure");
         ToolIcon(_decoderDiagnostics,Icon.Pulse,T("Диагностика декодеров…","Діагностика декодерів…","Decoder diagnostics…"));
+        ToolIcon(_decoderOptimize,Icon.Settings,T("Оптимизация…","Оптимізація…","Optimize…"));_optimizationVisual=-1;
         _sourceLabel.Text=T("Источник","Джерело","Source");
         _cameraSource.Content=T("Камера","Камера","Camera");_fileSource.Content=T("Файл","Файл","File");_clipboardSource.Content=T("Буфер обмена","Буфер обміну","Clipboard");
         _resolutionLabel.Text=T("Разрешение","Роздільність","Resolution");_sensitivityLabel.Text=T("Режим поиска","Режим пошуку","Search mode");_timeoutLabel.Text=T("Очистка буфера","Очищення буфера","Clipboard clear");
@@ -745,12 +805,15 @@ public sealed class ScannerView : UserControl
             ((_cameraOpening&&!NetworkLive&&(!_cameraLive||_bitmap is null))||
              (NetworkLive&&!_networkEnded&&(_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying)));
         _sourceInfo.Text=_sourceError.Length>0?_sourceError:_busy&&!_keepPreview?T("Выполняется операция…","Виконується операція…","Working…"):StaticSource?(_staticSource+(_bitmap is null?"":$" · {_bitmap.PixelSize.Width} × {_bitmap.PixelSize.Height}")):
-            NetworkLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):NetworkCameraDialog.StateText(_networkState))+(_networkWidth>0?$" · {_networkWidth}×{_networkHeight}":"")+(_networkFps is { } fps?$" · {fps:F1} FPS":""):_cameraLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):_bitmap is null?T("Ожидание кадра…","Очікування кадру…","Waiting for frame…"):T("Камера работает","Камера працює","Camera running")+$" · {_bitmap.PixelSize.Width} × {_bitmap.PixelSize.Height}"):
+            NetworkLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):NetworkCameraDialog.StateText(_networkState))+(_networkWidth>0?$" · {_networkWidth}×{_networkHeight}":""):_cameraLive?(_frozen?T("Стоп-кадр","Стоп-кадр","Frozen"):_bitmap is null?T("Ожидание кадра…","Очікування кадру…","Waiting for frame…"):T("Камера работает","Камера працює","Camera running")+$" · {_bitmap.PixelSize.Width} × {_bitmap.PixelSize.Height}"):
             _inputKind==ScannerInputKind.File?T("Файл не открыт","Файл не відкрито","No file open"):
             _inputKind==ScannerInputKind.Clipboard?T("Нет загруженных данных","Немає завантажених даних","No imported data"):
             !_profileStoreOk?T("Хранилище сетевых камер недоступно. Локальные камеры доступны.","Сховище мережевих камер недоступне. Локальні камери доступні.","Network camera storage unavailable. Local cameras remain available."):
             SelectedCamera is null?T("Камера не выбрана","Камеру не обрано","No camera selected"):
             T("Камера остановлена","Камеру зупинено","Camera stopped");
+        if(_cameraLive&&!_frozen&&_sourceError.Length==0&&!NetworkFailed)
+            _sourceInfo.Text+=" · "+VideoRatesText();
+        ToolTip.SetTip(_sourceInfo,_cameraLive?T("Приём / распознавание, среднее за 5 с","Приймання / розпізнавання, середнє за 5 с","Receive / recognition, 5 s average"):null);
     }
     private static string PassName(ScanPass pass) => pass switch
     {
@@ -830,9 +893,10 @@ public sealed class ScannerView : UserControl
         if(_frozen&&!_previewScanInProgress&&_sourceError.Length==0&&!NetworkFailed&&now>=_previewErrorUntil)
             text=T("Стоп-кадр","Стоп-кадр","Frozen frame")+" · "+text;
         SetPreviewStatus(text);
-        string metrics=_bitmap is { } bitmap?$"{bitmap.PixelSize.Width} × {bitmap.PixelSize.Height}":"";
-        if(metrics.Length>0&&NetworkLive&&!_frozen&&_networkState==NetworkCameraState.Receiving&&_networkFps is { } fps)
-            metrics+=$" · {fps:F1} FPS";
+        var sourcePixels=_displayPixels?.AnalysisBitmap;
+        string metrics=_bitmap is { } bitmap?$"{sourcePixels?.Width??bitmap.PixelSize.Width} × {sourcePixels?.Height??bitmap.PixelSize.Height}":"";
+        if(_cameraLive&&!_frozen)metrics+=(metrics.Length>0?" · ":"")+VideoRatesText();
+        ToolTip.SetTip(_previewMetrics,_cameraLive?T("Приём / распознавание, среднее за 5 с","Приймання / розпізнавання, середнє за 5 с","Receive / recognition, 5 s average"):null);
         if(_previewMetrics.Text!=metrics)_previewMetrics.Text=metrics;
         _previewMetrics.IsVisible=metrics.Length>0;
     }
@@ -890,6 +954,7 @@ public sealed class ScannerView : UserControl
     }
     private async Task ClearSource()
     {
+        _videoRatesTimer.Stop();Interlocked.Exchange(ref _videoSession,null)?.End();
         Interlocked.Increment(ref _generation); _cameraLive = false; _frozen = false; Interlocked.Increment(ref _freezeEpoch);
         CancelRegionGesture();
         _previewZoomAnchor=null;
@@ -903,7 +968,7 @@ public sealed class ScannerView : UserControl
         cancel?.Cancel();_networkState=NetworkCameraState.Stopped;_networkProtocol=_networkEngine=_networkFormat="";_networkTls=false;_networkRetries=0;
         var capture = _capture; _capture = null;
         DropImage(); _pdf?.Dispose(); _pdf = null; _page = _rotation = 0; _zoom = 1;
-        _networkEnded=false;_networkFps=_networkDecodeMs=null;_networkWidth=_networkHeight=0;_staticSource=_sourceError=_networkDetail="";
+        _networkEnded=false;_networkDecodeMs=null;_networkWidth=_networkHeight=0;_staticSource=_sourceError=_networkDetail="";
         _lastSeen.Clear(); _suppressed.Clear(); RenderSurface(); Localize(); UpdateControls();
         if(networkTask is not null){try{await networkTask;}catch{}}cancel?.Dispose();
         if (capture is not null)
@@ -929,6 +994,7 @@ public sealed class ScannerView : UserControl
         var characteristic = mode > 0 && mode <= modes.Length ? modes[mode - 1] : modes.OrderBy(c => Math.Abs((long)c.Width*c.Height - 1920L*1080)).First();
         int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
         int generation = _generation; _cameraLive = true; _lastPreview = 0; _scanSequence = 0;
+        var session=_videoJournal.Begin("USB / Media Foundation",generation);_videoSession=session;_videoRatesTimer.Start();
         try
         {
             var capture = await descriptor.OpenAsync(characteristic, scope => OnCameraFrame(scope, generation));
@@ -938,7 +1004,7 @@ public sealed class ScannerView : UserControl
             _cameraIdentity=descriptor.Identity as string;RememberCamera();Localize();UpdateControls();
             await ProbeHardware();
         }
-        catch { if(generation==_generation)await ClearSource();throw; }
+        catch(Exception ex) { session.Failure(NetworkCameraState.Error,NetworkCameraSource.SafeFailure(ex));if(generation==_generation)await ClearSource();throw; }
     }
     private async Task StartNetwork(NetworkCameraProfile profile)
     {
@@ -951,17 +1017,23 @@ public sealed class ScannerView : UserControl
         int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
         int generation=_generation;_cameraLive=true;_lastPreview=0;_scanSequence=0;RememberCamera();
         _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":profile.Srt?(profile.UsesFfmpeg?"FFmpeg":"Haivision SRT"):uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
+        var session=_videoJournal.Begin(_networkProtocol+" / "+_networkEngine,generation);_videoSession=session;_videoRatesTimer.Start();
+        session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null);
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
         Localize();UpdateControls();
         _networkTask=Task.Run(async ()=>
         {
             try
             {
+                VideoPreviewTarget.Current.Value=_videoPreviewTarget;
+                var calibration=profile.Fps==0?new AvCodecThreadTuning.Session(CodecKey(profile)):null;
+                AvCodecThreadTuning.Current.Value=calibration;
+                Volatile.Write(ref _calibration,calibration is null?null:new CalibrationBinding(generation,calibration));
                 await NetworkCameraSource.Run(profile,(bytes,sample)=>OnNetworkFrame(bytes,sample,generation),
-                    (state,retries)=>Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,state,retries)),cancel.Token,diagnostic:detail=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive)_networkDetail=detail;}),
-                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);PopulateDecoder();UpdateControls();}}));
+                    (state,retries)=>Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,state,retries)),cancel.Token,diagnostic:detail=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive){_networkDetail=detail;ShowNetworkState();}}),
+                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);PopulateDecoder();UpdateControls();}}),journal:session);
             }
-            catch{Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,NetworkCameraState.Error,_networkRetries));}
+            catch(Exception ex){session.Failure(NetworkCameraState.Error,NetworkCameraSource.SafeFailure(ex));Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,NetworkCameraState.Error,_networkRetries));}
             finally
             {
                 Dispatcher.UIThread.Post(()=>
@@ -983,7 +1055,7 @@ public sealed class ScannerView : UserControl
         // Invalidate outstanding frames and clear diagnostics only on actual stream loss.
         if(previous==NetworkCameraState.Receiving&&state!=NetworkCameraState.Receiving)
         {
-            _networkTls=false;_networkFps=_networkDecodeMs=null;_networkWidth=_networkHeight=0;_networkFormat="";
+            _networkTls=false;_networkDecodeMs=null;_networkWidth=_networkHeight=0;_networkFormat="";
             if(!_frozen)
             {
                 Interlocked.Increment(ref _freezeEpoch);ResetSamples();DropImage();_quality=_analyzedQuality=null;_selectedBurstCount=0;
@@ -1016,10 +1088,65 @@ public sealed class ScannerView : UserControl
             text+="\n"+T("Сигнализация","Сигналізація","Signaling")+": WebRTC + "+web.WebRtcSignalingLabel;
         if(_engineInfo.Text!=text)_engineInfo.Text=text;
     }
+    private AvCodecThreadTuning.Session? LiveCalibration()
+    {
+        var binding=Volatile.Read(ref _calibration);
+        return _active&&NetworkLive&&!_networkEnded&&!_frozen&&_networkState==NetworkCameraState.Receiving&&
+            _networkFormat.Contains("libavcodec CPU",StringComparison.Ordinal)&&binding is not null&&binding.Generation==_generation&&
+            binding.Session.Snapshot().Source is not null?binding.Session:null;
+    }
+    private async Task OpenCalibration(AvCodecThreadTuning.Session session,bool offer)
+    {
+        if(_calibrationDialogOpen||_modal||_busy||_hits.Count>0||Owner is not { } owner||LiveCalibration()!=session)return;
+        // Consume the one-shot prompt only after the actual UI guards pass.
+        // A QR result or a modal dialog can become active after posting it.
+        if(offer&&!session.TakePrompt())return;
+        _calibrationDialogOpen=true;
+        try
+        {
+            if(offer)
+            {
+                int result=await VideoCalibrationDialog.Offer(owner,session);
+                if(LiveCalibration()!=session)return;
+                if(result==2){session.Suppress();return;}
+                if(result!=1)return;
+            }
+            // Deliberately do not set _modal: the live preview and recognition
+            // workers must keep running while the owner window is disabled.
+            // Keep the report window open through transient network recovery. Only
+            // ending/replacing the camera session invalidates the dialog owner.
+            int generation=_generation;
+            await VideoCalibrationDialog.Show(owner,session,
+                ()=>_active&&NetworkLive&&_generation==generation&&Volatile.Read(ref _calibration)?.Session==session,
+                ()=>LiveCalibration()==session,offer);
+        }
+        catch{session.Cancel();ToolTip.SetTip(_decoderOptimize,T("Не удалось открыть или сохранить оптимизацию.","Не вдалося відкрити або зберегти оптимізацію.","Could not open or save optimization."));}
+        finally{_calibrationDialogOpen=false;UpdateSourceSummary();}
+    }
+    private void UpdateCalibrationStatus()
+    {
+        var session=LiveCalibration();var status=session?.Snapshot();
+        _decoderOptimize.IsEnabled=session is not null&&!_busy&&!_modal&&!_calibrationDialogOpen&&_hits.Count==0;
+        _optimizationStatus.IsVisible=_transportStatus.IsVisible;
+        int state=status is null?0:status.Running?3:status.Reserve?4:status.Pending?5:status.Manual?6:status.Optimized?2:1;
+        if(_optimizationVisual!=state)
+        {
+            _optimizationVisual=state;
+            string label=state switch{2=>T("Оптим.","Оптим.","Optimized"),1=>T("По умолч.","Типово","Default"),3=>T("Тест…","Тест…","Testing…"),4=>T("Резерв","Резерв","Reserve"),5=>T("Проверка…","Перевірка…","Applying…"),6=>T("Выбрано","Вибрано","Selected"),_=>T("Неизв.","Невід.","Unknown")};
+            var brush=new SolidColorBrush(Color.Parse(state==2?"#35A66F":state is 1 or 4 or 6?"#C58A24":"#9299A3"));
+            var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=3,Margin=new Thickness(6,0,0,0)};
+            var glyph=ActionIconVectors.Create(Icon.Settings,14);glyph.Foreground=brush;row.Children.Add(glyph);
+            row.Children.Add(new TextBlock{Text=label,Foreground=brush,FontSize=11,VerticalAlignment=VerticalAlignment.Center});_optimizationStatus.Content=row;
+        }
+        ToolTip.SetTip(_optimizationStatus,status is null?T("Конфигурация пока неизвестна или декодер не поддерживает оптимизацию.","Конфігурація поки невідома або декодер не підтримує оптимізацію.","Configuration unknown or decoder does not support optimization."):VideoCalibrationDialog.StatusDetail(status));
+        if(_decoderOptimize.IsEnabled&&session is not null&&session.CanPrompt)
+            Dispatcher.UIThread.Post(async ()=>await OpenCalibration(session,true));
+    }
     private void UpdateTransportSummary()
     {
         var profile=SelectedProfile;
         _transportStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&profile is not null;
+        UpdateCalibrationStatus();
         if(!_transportStatus.IsVisible||profile is null){_networkProtection.IsVisible=false;return;}
         string protocol=profile.ProtocolLabel;
         if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;return;}
@@ -1027,17 +1154,20 @@ public sealed class ScannerView : UserControl
         bool unverified=protocol=="RTSPS"&&profile.Engine=="ffmpeg";
         bool verified=!plain&&!unverified&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
         string configured=protocol=="WebRTC"?"HTTPS + DTLS-SRTP":protocol=="SRT"?"SRT / AES":"TLS";
-        string message=plain?T("Без шифрования","Без шифрування","Unencrypted"):
-            unverified?T("Защита не подтверждена","Захист не підтверджено","Protection unverified"):
-            verified?T("Защита проверена","Захист перевірено","Protection verified"):
-            configured+" · "+T("не проверено","не перевірено","not verified");
-        string detail=plain?T("Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Frames and credentials can be intercepted. Demo cards only."):message;
-        if(_transportText.Text==message&&_networkProtection.Content is not null){_networkProtection.IsVisible=true;return;}
-        _transportText.Text=message;
-        var glyph=ActionIconVectors.Create(plain||unverified?Icon.Warning:Icon.Shield,14);
-        if(plain||unverified)glyph.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));
-        _networkProtection.Content=glyph;_networkProtection.IsVisible=true;
-        ToolTip.SetTip(_transportStatus,detail);
+        string message=plain?T("Небезопасно","Небезпечно","Unsafe"):
+            verified?T("Безопасно","Безпечно","Secure"):T("Неизв.","Невід.","Unknown");
+        string detail=plain?T("Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Frames and credentials can be intercepted. Demo cards only."):
+            configured+" · "+(verified?T("Защита проверена","Захист перевірено","Protection verified"):T("Защита не подтверждена","Захист не підтверджено","Protection unverified"));
+        if(_transportText.Text!=message||_networkProtection.Content is null)
+        {
+            _transportText.Text=message;
+            var brush=new SolidColorBrush(Color.Parse(verified?"#35A66F":plain?"#C58A24":"#9299A3"));
+            _transportText.Foreground=brush;
+            var glyph=ActionIconVectors.Create(plain?Icon.Warning:Icon.Shield,14);glyph.Foreground=brush;
+            _networkProtection.Content=glyph;
+        }
+        _networkProtection.IsVisible=true;
+        ToolTip.SetTip(_networkProtection,detail);ToolTip.SetTip(_transportText,detail);
         Avalonia.Automation.AutomationProperties.SetName(_transportStatus,detail);
     }
     private void ShowNetworkState()
@@ -1061,7 +1191,7 @@ public sealed class ScannerView : UserControl
             (retrying&&_networkDetail.Length>0?"\n"+_networkDetail:""));
         // Reserve the counter row from the start. Retry details must not resize the panel.
         _networkTechnical.Text=T("Переподключений","Перепідключень","Reconnects")+$": {_networkRetries}"+
-            (!retrying&&_networkDetail.Length>0?"\n"+_networkDetail:"");
+            (_networkDetail.Length>0?"\n"+_networkDetail:"");
         _networkTechnical.IsVisible=_networkTechnical.Text.Length>0;
         UpdateSourceSummary();
     }
@@ -1074,74 +1204,296 @@ public sealed class ScannerView : UserControl
             Interlocked.Exchange(ref _networkLastTelemetry,now);
             Dispatcher.UIThread.Post(()=>
             {
-                try{if(_active&&generation==_generation&&NetworkLive&&!_frozen&&_networkState==NetworkCameraState.Receiving){_networkTls=sample.Tls;_networkFormat=sample.Format;_networkFps=sample.Fps;_networkDecodeMs=sample.DecodeMs;_networkWidth=sample.Width;_networkHeight=sample.Height;_dashboard.AddNetwork(sample);ShowNetworkState();}}
+                try{if(_active&&generation==_generation&&NetworkLive&&!_frozen&&_networkState==NetworkCameraState.Receiving){_networkTls=sample.Tls;_networkFormat=sample.Format;_networkDecodeMs=sample.DecodeMs;_networkWidth=sample.Width;_networkHeight=sample.Height;_dashboard.AddNetwork(sample);ShowNetworkState();}}
                 finally{Interlocked.Exchange(ref _networkTelemetryPending,0);}
             });
         }
         int epoch=Volatile.Read(ref _freezeEpoch);
-        if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview)||now-Interlocked.Read(ref _lastPreview)<85||Interlocked.CompareExchange(ref _previewPending,1,0)!=0)
-        {ScannerPixels.ClearAndDispose(bitmap);return;}
-        Interlocked.Exchange(ref _lastPreview,now);
-        var pixels=new ScannerPixels(bitmap);
-        _=Task.Run(()=>SampleCamera(pixels,generation,epoch));
+        // The network decoder already applies the explicit FPS policy. A 33 ms
+        // wall-clock admission gate rejects valid 30 fps pictures under jitter.
+        // The bounded latest-frame mailboxes handle UI/recognition overload.
+        if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview)){ScannerPixels.ClearAndDispose(bitmap);return;}
+        QueuePreview(new PendingPreview(new ScannerPixels(bitmap),null,generation,epoch,now));
+    }
+    private bool ReservePreview(int generation,int epoch,long now)
+    {
+        if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview))return false;
+        long last=Interlocked.Read(ref _lastPreview);
+        return now-last>=LiveVideoTiming.PreviewIntervalMs&&Interlocked.CompareExchange(ref _lastPreview,now,last)==last;
+    }
+    private void QueuePreview(PendingPreview input)
+    {
+        PendingPreview? obsolete;bool start=false;
+        lock(_previewGate)
+        {
+            if(!Current(input.Generation,input.Epoch)||_waitingPreview is { } waiting&&waiting.ReceivedAt>input.ReceivedAt){obsolete=input;}
+            else
+            {
+                obsolete=_waitingPreview;_waitingPreview=input;
+                if(!_previewPending){_previewPending=true;start=true;}
+            }
+        }
+        obsolete?.Dispose();
+        if(start)_=Task.Run(DrainPreview);
+    }
+    private void DrainPreview()
+    {
+        PendingPreview? input;
+        lock(_previewGate){input=_waitingPreview;_waitingPreview=null;}
+        if(input is null){FinishPreview();return;}
+        ScannerPixels? pixels=null;
+        try
+        {
+            if(Current(input.Generation,input.Epoch)&&LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))
+                pixels=input.Pixels?.Share()??new ScannerPixels(OpenBitmap(input.Bytes!));
+        }
+        catch{}
+        finally{input.Dispose();}
+        if(pixels is null){FinishPreview();return;}
+        try
+        {
+            if(!Current(input.Generation,input.Epoch))return;
+            // Recognition can start from original Y before any color work.
+            QueueQuality(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt));
+            QueuePresentation(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt));
+        }
+        finally{pixels.Dispose();FinishPreview();}
+    }
+    // Independent latest-frame mailbox: never perform YUV scaling on the UI
+    // dispatcher or make QR wait for the preview conversion.
+    private void QueuePresentation(PendingDisplay input)
+    {
+        PendingDisplay? obsolete;bool start=false,direct=false;
+        lock(_previewGate)
+        {
+            if(!Current(input.Generation,input.Epoch)||_waitingPresentation is { } waiting&&waiting.ReceivedAt>input.ReceivedAt)obsolete=input;
+            else if(!_presentationPending&&!input.Pixels.HasDeferred&&VideoPresentationClock.Read(input.Pixels.AnalysisBitmap) is null){obsolete=null;direct=true;}
+            else
+            {
+                obsolete=_waitingPresentation;_waitingPresentation=input;
+                if(!_presentationPending){_presentationPending=true;start=true;}
+            }
+        }
+        if(direct){QueueDisplay(input);return;}
+        obsolete?.Dispose();if(start)_=Task.Run(DrainPresentation);
+    }
+    private async Task DrainPresentation()
+    {
+        while(true)
+        {
+            PendingDisplay? input;
+            lock(_previewGate)
+            {
+                input=_waitingPresentation;_waitingPresentation=null;
+                if(input is null){_presentationPending=false;return;}
+            }
+            try
+            {
+                if(!Current(input.Generation,input.Epoch)||!LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))continue;
+                _=input.Pixels.PresentationBitmap; // materialize on this worker
+                if(!Current(input.Generation,input.Epoch)||!LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))continue;
+                bool pressure;
+                lock(_previewGate)pressure=_waitingPresentation is not null||_waitingDisplay is not null;
+                int hold=_presentationClock.Delay(VideoPresentationClock.Read(input.Pixels.AnalysisBitmap),input.Generation,input.Epoch,
+                    System.Diagnostics.Stopwatch.GetTimestamp()*1000d/System.Diagnostics.Stopwatch.Frequency,
+                    pressure||Environment.TickCount64-input.ReceivedAt>50);
+                if(hold>0)
+                {
+                    _videoPreviewTarget.MarkPaced(hold);
+                    await Task.Delay(hold).ConfigureAwait(false);
+                }
+                if(!Current(input.Generation,input.Epoch)||!LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))continue;
+                QueueDisplay(input);input=null; // ownership transferred
+            }
+            catch{}
+            finally{input?.Dispose();}
+        }
+    }
+    private void FinishPreview()
+    {
+        bool start;
+        lock(_previewGate){start=_waitingPreview is not null;if(!start)_previewPending=false;}
+        if(start)_=Task.Run(DrainPreview);
+    }
+    // Preview and quality are independent consumers. Neither owns the other's queue.
+    private void QueueQuality(PendingDisplay input)
+    {
+        PendingDisplay? obsolete;bool start=false;
+        lock(_previewGate)
+        {
+            if(!Current(input.Generation,input.Epoch)||_waitingQuality is { } waiting&&waiting.ReceivedAt>input.ReceivedAt)obsolete=input;
+            else
+            {
+                obsolete=_waitingQuality;_waitingQuality=input;
+                if(!_qualityPending){_qualityPending=true;start=true;}
+            }
+        }
+        obsolete?.Dispose();
+        if(start)_=Task.Run(DrainQuality);
+    }
+    private void DrainQuality()
+    {
+        while(true)
+        {
+            PendingDisplay? input;
+            lock(_previewGate)
+            {
+                input=_waitingQuality;_waitingQuality=null;
+                if(input is null){_qualityPending=false;return;}
+            }
+            using(input)
+            {
+                if(Current(input.Generation,input.Epoch)&&LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))
+                    SampleCamera(input.Pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt);
+            }
+        }
+    }
+    private void UpdateLiveQuality()
+    {
+        var report=Volatile.Read(ref _qualityReport);
+        if(report is null||ReferenceEquals(report,_shownQualityReport)||!Current(report.Generation,report.Epoch))return;
+        _shownQualityReport=report;_quality=report.Quality;_dashboard.AddFrame(report.Quality,true,false);
+    }
+    private void QueueDisplay(PendingDisplay input)
+    {
+        PendingDisplay? obsolete;bool post=false;
+        lock(_previewGate)
+        {
+            if(!Current(input.Generation,input.Epoch)){obsolete=input;}
+            else
+            {
+                obsolete=_waitingDisplay;_waitingDisplay=input;
+                if(!_displayPending){_displayPending=true;post=true;}
+            }
+        }
+        obsolete?.Dispose();
+        if(post)PostDisplay();
+    }
+    private void PostDisplay()
+    {
+        try{Dispatcher.UIThread.Post(DrainDisplay);}
+        catch
+        {
+            PendingDisplay? obsolete;
+            lock(_previewGate){obsolete=_waitingDisplay;_waitingDisplay=null;_displayPending=false;}
+            obsolete?.Dispose();
+        }
+    }
+    private void DrainDisplay()
+    {
+        PendingDisplay? input;
+        lock(_previewGate){input=_waitingDisplay;_waitingDisplay=null;}
+        try
+        {
+            if(input is null||!Current(input.Generation,input.Epoch)||_modal||(_busy&&!_keepPreview)||
+                !LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))return;
+            bool first=_bitmap is null;
+            if(_hits.Count>0)return;
+            UpdateVideoPreviewTarget();
+            var bitmap=input.Pixels.PresentationBitmap;
+            bool reuse=false;
+            if(_bitmap is WriteableBitmap existing&&existing.PixelSize.Width==bitmap.Width&&existing.PixelSize.Height==bitmap.Height)
+            {CopyPreview(bitmap,existing);reuse=true;}
+            else
+            {
+                var next=CreatePreview(bitmap);_surface.Children.Clear();_bitmap?.Dispose();_bitmap=next;
+            }
+            var original=input.Pixels.AnalysisBitmap;
+            var previous=_displayPixels?.AnalysisBitmap;
+            bool rebuild=!reuse||_shownAnalyzed||_surface.Children.Count==0||_surface.Children[0] is not Image||previous is null||previous.Width!=original.Width||previous.Height!=original.Height;
+            _displayPixels?.Dispose();_displayPixels=input.Pixels.Share();_shownAnalyzed=false;
+            if(rebuild)RenderSurface();else _surface.Children[0].InvalidateVisual();
+            long delay=Environment.TickCount64-input.ReceivedAt;
+            _dashboard.AddPreviewDelay(delay);
+            if(NetworkLive)_videoPreviewTarget.MarkDisplayed();
+            var session=Volatile.Read(ref _videoSession);if(session?.Generation==input.Generation)session.Preview(delay);
+            if(first)UpdateControls(); // the existing rate timer refreshes the source summary
+        }
+        catch{}
+        finally
+        {
+            input?.Dispose();bool again;
+            lock(_previewGate){again=_waitingDisplay is not null;if(!again)_displayPending=false;}
+            if(again)PostDisplay();
+        }
     }
     private void ResetSamples()
     {
+        PendingPreview? obsolete;PendingDisplay? oldDisplay,oldQuality,oldPresentation;
+        lock(_previewGate)
+        {
+            obsolete=_waitingPreview;_waitingPreview=null;oldDisplay=_waitingDisplay;_waitingDisplay=null;
+            oldQuality=_waitingQuality;_waitingQuality=null;_waitingMiss=null;
+            oldPresentation=_waitingPresentation;_waitingPresentation=null;
+        }
+        obsolete?.Dispose();oldDisplay?.Dispose();oldQuality?.Dispose();oldPresentation?.Dispose();
+        Volatile.Write(ref _qualityReport,null);_shownQualityReport=null;
         lock (_sampleGate)
         {
             _bestPixels?.Dispose();
             _latestPixels?.Dispose();
             CryptographicOperations.ZeroMemory(_thumbnail);
             _bestPixels = _latestPixels = null; _bestQuality = _latestQuality = null;
-            _thumbnail = []; _sampleCount = 0; _burstStarted = _latestSampleAt = 0;
+            _thumbnail = []; _sampleCount = 0; _burstStarted = _latestSampleAt = _bestSampleAt = 0;
+            Interlocked.Exchange(ref _lastRecognitionCompletedAt,0);
         }
     }
     private bool Current(int generation,int epoch) => _active && _cameraLive && !_frozen && generation == Volatile.Read(ref _generation) && epoch == Volatile.Read(ref _freezeEpoch);
     private void OnCameraFrame(PixelBufferScope scope, int generation)
     {
-        int epoch = Volatile.Read(ref _freezeEpoch);
-        if (!Current(generation,epoch) || _modal || (_busy&&!_keepPreview)) return;
-        long now=Environment.TickCount64;
-        if(now-Interlocked.Read(ref _lastPreview)<85 || Interlocked.CompareExchange(ref _previewPending,1,0)!=0)return;
-        Interlocked.Exchange(ref _lastPreview,now);
-        try { var bytes=scope.Buffer.CopyImage(); _=Task.Run(()=>SampleUsbCamera(bytes,generation,epoch)); }
-        catch { Interlocked.Exchange(ref _previewPending,0); }
+        int epoch=Volatile.Read(ref _freezeEpoch);long now=Environment.TickCount64;
+        var session=Volatile.Read(ref _videoSession);if(session?.Generation==generation)session.LocalFrame();
+        if(!ReservePreview(generation,epoch,now))return;
+        try{QueuePreview(new PendingPreview(null,scope.Buffer.CopyImage(),generation,epoch,now));}catch{}
     }
-    private void SampleUsbCamera(byte[] bytes,int generation,int epoch)
+    private void SampleCamera(ScannerPixels pixels,int generation,int epoch,long receivedAt)
     {
-        ScannerPixels? pixels=null;
-        try{pixels=new ScannerPixels(OpenBitmap(bytes));}
-        catch{Interlocked.Exchange(ref _previewPending,0);}
-        finally{CryptographicOperations.ZeroMemory(bytes);}
-        if(pixels is not null)SampleCamera(pixels,generation,epoch);
-    }
-    private void SampleCamera(ScannerPixels pixels,int generation,int epoch)
-    {
-        ScannerPixels? selected=null,preview=null;ScannerImageQuality? selectedQuality=null;int burst=0;bool posted=false;
+        ScannerPixels? selected=null;ScannerImageQuality? selectedQuality=null;int burst=0;
         try
         {
-            var bitmap=pixels.Bitmap;
-            ScannerImageQuality q;
+            var bitmap=pixels.AnalysisBitmap;
+            byte[] previous;
             lock(_sampleGate)
             {
-                if(!Current(generation,epoch))return;
-                var thumb=new byte[ScannerQualityMeter.SampleWidth*ScannerQualityMeter.SampleHeight];
-                q=ScannerQualityMeter.Measure(bitmap,thumb,_thumbnail);
+                if(!Current(generation,epoch)||!LiveVideoTiming.PreviewFresh(receivedAt,Environment.TickCount64))return;
+                previous=(byte[])_thumbnail.Clone();
+            }
+            var thumb=new byte[ScannerQualityMeter.SampleWidth*ScannerQualityMeter.SampleHeight];
+            ScannerImageQuality q;
+            var qualityTimer=System.Diagnostics.Stopwatch.StartNew();
+            try{q=ScannerQualityMeter.Measure(bitmap,thumb,previous);}
+            catch{CryptographicOperations.ZeroMemory(thumb);throw;}
+            finally{CryptographicOperations.ZeroMemory(previous);}
+            var session=Volatile.Read(ref _videoSession);if(session?.Generation==generation)session.Quality(bitmap.Width,bitmap.Height,qualityTimer.Elapsed.TotalMilliseconds);
+            lock(_sampleGate)
+            {
+                if(!Current(generation,epoch)||!LiveVideoTiming.PreviewFresh(receivedAt,Environment.TickCount64))
+                {CryptographicOperations.ZeroMemory(thumb);return;}
                 CryptographicOperations.ZeroMemory(_thumbnail); _thumbnail=thumb;
+                Volatile.Write(ref _qualityReport,new QualityReport(q,generation,epoch,receivedAt));
                 _latestPixels?.Dispose();_latestPixels=pixels.Share();_latestQuality=q;
-                long now=Environment.TickCount64;_latestSampleAt=now;
-                if(_sampleCount==0)_burstStarted=now;
-                if(_bestQuality is null||q.Score>_bestQuality.Score)
+                long now=Environment.TickCount64;
+                bool sparse=_latestSampleAt!=0&&receivedAt-_latestSampleAt>=LiveVideoTiming.ScanIntervalMs;
+                _latestSampleAt=receivedAt;
+                // Retain only the best frame of a short, current burst, including while QR is busy.
+                if(_sampleCount>0&&(!LiveVideoTiming.ScanFresh(_burstStarted,now)||!LiveVideoTiming.ScanFresh(_bestSampleAt,now)))
+                {_bestPixels?.Dispose();_bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;}
+                if(LiveVideoTiming.ScanFresh(receivedAt,now))
                 {
-                    _bestPixels?.Dispose();_bestPixels=pixels.Share();_bestQuality=q;
-                }
-                _sampleCount++;
-                if(_sampleCount>=3||now-_burstStarted>=350)
-                {
-                    if(!_busy&&Interlocked.CompareExchange(ref _pending,1,0)==0)
-                    {selected=_bestPixels;selectedQuality=_bestQuality;burst=_sampleCount;}
-                    else _bestPixels?.Dispose();
-                    _bestPixels=null;_bestQuality=null;_sampleCount=0;
+                    if(_sampleCount==0)_burstStarted=receivedAt;
+                    // Prefer the newer frame when scores tie.
+                    if(_bestQuality is null||q.Score>=_bestQuality.Score)
+                    {
+                        _bestPixels?.Dispose();_bestPixels=pixels.Share();_bestQuality=q;_bestSampleAt=receivedAt;
+                    }
+                    _sampleCount++;
+                    if((LiveVideoTiming.ScanReady(_sampleCount,_burstStarted,now,sparse)||Interlocked.Read(ref _lastRecognitionCompletedAt)>=_burstStarted)&&!_busy&&
+                        Interlocked.CompareExchange(ref _pending,1,0)==0)
+                    {
+                        selected=_bestPixels;selectedQuality=_bestQuality;burst=_sampleCount;
+                        Interlocked.Exchange(ref _lastRecognitionCompletedAt,0);
+                        _bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;
+                    }
                 }
             }
             if(selected is not null&&selectedQuality is not null)
@@ -1150,31 +1502,9 @@ public sealed class ScannerView : UserControl
                 var mode=_scanSensitivity;int seq=Interlocked.Increment(ref _scanSequence);
                 _=Task.Run(()=>AnalyzeCamera(input,generation,epoch,mode,seq,quality,burst));selected=null;
             }
-            preview=pixels.Share();var previewLease=preview;
-            Dispatcher.UIThread.Post(()=>
-            {
-                try
-                {
-                    if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview))return;
-                    bool first=_bitmap is null;_quality=q;_dashboard.AddFrame(q,true,false);
-                    if(_hits.Count>0)return;
-                    // Reuse the Avalonia framebuffer while resolution is unchanged.
-                    if(_bitmap is WriteableBitmap existing&&existing.PixelSize.Width==previewLease.Bitmap.Width&&existing.PixelSize.Height==previewLease.Bitmap.Height)
-                        CopyPreview(previewLease.Bitmap,existing);
-                    else
-                    {
-                        var next=CreatePreview(previewLease.Bitmap);
-                        _surface.Children.Clear();_bitmap?.Dispose();_bitmap=next;
-                    }
-                    _displayPixels?.Dispose();_displayPixels=previewLease.Share();_shownAnalyzed=false;RenderSurface();if(first)UpdateControls();else UpdateSourceSummary();
-                }
-                catch{}
-                finally{previewLease.Dispose();Interlocked.Exchange(ref _previewPending,0);}
-            });
-            preview=null;posted=true;
         }
         catch{if(selected is not null){selected.Dispose();Interlocked.Exchange(ref _pending,0);}}
-        finally{preview?.Dispose();pixels.Dispose();if(!posted)Interlocked.Exchange(ref _previewPending,0);}
+        finally{pixels.Dispose();}
     }
     private void AnalyzeCamera(ScannerPixels pixels,int generation,int epoch,ScannerSensitivity mode,int sequence,ScannerImageQuality quality,int burst)
     {
@@ -1183,23 +1513,94 @@ public sealed class ScannerView : UserControl
         {
             if(!Current(generation,epoch)){Interlocked.Exchange(ref _pending,0);return;}
             var progress=Progress(generation,true,epoch);
-            frame=DecodeBitmap(pixels.Bitmap,mode,true,sequence,d=>{if(Current(generation,epoch))progress(d);},_searchRegion,pixels);
+            var selection=_searchRegion;
+            var hint=_liveSearch.Begin(generation,epoch,sequence,mode,quality,selection);
+            frame=DecodeBitmap(pixels.AnalysisBitmap,mode,true,sequence,d=>{if(Current(generation,epoch))progress(d);},selection,pixels,hint);
+            if(hint is not null&&Current(generation,epoch))_liveSearch.Observe(generation,epoch,sequence,frame.Diagnostics);
+            if(Current(generation,epoch)&&NetworkLive)_videoPreviewTarget.MarkScanned();
             var result=frame;
+            var session=Volatile.Read(ref _videoSession);
+            if(Current(generation,epoch))
+            {
+                Interlocked.Exchange(ref _lastRecognitionCompletedAt,Environment.TickCount64);
+                if(session?.Generation==generation)session.Recognition(result.Diagnostics.Milliseconds,burst);
+            }
+            if(result.Hits.Count==0)
+            {
+                // No payload or pixels are needed for an unsuccessful result. Keep only
+                // the latest diagnostic result, and release the recognition worker now.
+                QueueRecognitionMiss(new RecognitionMiss(result.Diagnostics,quality,burst,generation,epoch,sequence));
+                result.Dispose();frame=null;ReleaseRecognition(generation,epoch);return;
+            }
+            // Only a successful scan needs a full-color annotated image. Do
+            // its one-time materialization on the recognition worker.
+            if(Current(generation,epoch))_=result.Pixels.Bitmap;
             Dispatcher.UIThread.Post(async ()=>
             {
                 try
                 {
-                    if(!Current(generation,epoch)||_modal||_busy)return;
+                    if(!Current(generation,epoch)||_modal||_busy||_calibrationDialogOpen||!AcceptRecognitionResult(generation,epoch,sequence))return;
                     _analyzedQuality=quality; _selectedBurstCount=burst;
-                    InstallFrame(result); await AutoPresent(true);
+                    // Successful results retain their exact full-resolution pixels until UI consumption.
+                    InstallFrame(result);
+                    await AutoPresent(true);
                 }
                 catch { if(Current(generation,epoch))ReportPreviewError(T("Ошибка распознавания","Помилка розпізнавання","Recognition failed")); }
-                finally { result.Dispose(); Interlocked.Exchange(ref _pending,0); }
+                finally { result.Dispose(); ReleaseRecognition(generation,epoch); }
             });
             frame=null;
         }
         catch { frame?.Dispose(); Interlocked.Exchange(ref _pending,0); Dispatcher.UIThread.Post(()=>{if(Current(generation,epoch))ReportPreviewError(T("Ошибка обработки кадра","Помилка обробки кадру","Frame processing failed"));}); }
         finally { pixels.Dispose(); }
+    }
+    private bool AcceptRecognitionResult(int generation,int epoch,int sequence)
+    {
+        // UI thread only. An older miss may never clear a newer successful hit.
+        if(_appliedRecognitionGeneration!=generation||_appliedRecognitionEpoch!=epoch)
+        {_appliedRecognitionGeneration=generation;_appliedRecognitionEpoch=epoch;_appliedRecognitionSequence=-1;}
+        if(sequence<=_appliedRecognitionSequence)return false;
+        _appliedRecognitionSequence=sequence;return true;
+    }
+    private void QueueRecognitionMiss(RecognitionMiss miss)
+    {
+        bool post=false;
+        lock(_previewGate)
+        {
+            if(!Current(miss.Generation,miss.Epoch))return;
+            _waitingMiss=miss;
+            if(!_missPending){_missPending=true;post=true;}
+        }
+        if(post)
+        {
+            try{Dispatcher.UIThread.Post(DrainRecognitionMiss);}
+            catch{lock(_previewGate){_waitingMiss=null;_missPending=false;}}
+        }
+    }
+    private void DrainRecognitionMiss()
+    {
+        RecognitionMiss? miss;
+        lock(_previewGate){miss=_waitingMiss;_waitingMiss=null;_missPending=false;}
+        if(miss is null||!Current(miss.Generation,miss.Epoch)||_modal||_busy||!AcceptRecognitionResult(miss.Generation,miss.Epoch,miss.Sequence))return;
+        _analyzedQuality=miss.Quality;_selectedBurstCount=miss.Burst;
+        foreach(var hit in _hits)hit.Dispose();_hits=[];
+        _diagnostics=miss.Diagnostics;_shownAnalyzed=false;
+        _dashboard.AddScan(miss.Diagnostics,0,0,miss.Burst,miss.Quality);
+        RenderSurface();UpdateStatus();UpdateControls();
+    }
+    private void ReleaseRecognition(int generation,int epoch)
+    {
+        Interlocked.Exchange(ref _pending,0);
+        ScannerPixels? selected=null;ScannerImageQuality? quality=null;int burst=0;
+        lock(_sampleGate)
+        {
+            if(!Current(generation,epoch)||_busy||_modal||_bestPixels is null||_bestQuality is null||
+                !LiveVideoTiming.ScanFresh(_bestSampleAt,Environment.TickCount64)||Interlocked.CompareExchange(ref _pending,1,0)!=0)return;
+            selected=_bestPixels;quality=_bestQuality;burst=_sampleCount;
+            _bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;
+            Interlocked.Exchange(ref _lastRecognitionCompletedAt,0);
+        }
+        var mode=_scanSensitivity;int sequence=Interlocked.Increment(ref _scanSequence);
+        _=Task.Run(()=>AnalyzeCamera(selected!,generation,epoch,mode,sequence,quality!,burst));
     }
     private async Task ToggleFreeze()
     {
@@ -1216,7 +1617,7 @@ public sealed class ScannerView : UserControl
             // Prefer a recent best candidate, but never use a stale previous burst.
             long now=Environment.TickCount64;
             if(now-_latestSampleAt>2000) { ReportPreviewError(T("Нет свежего кадра камеры","Немає свіжого кадру камери","No recent camera frame")); return; }
-            bool useBest=_bestPixels is not null && now-_burstStarted<=500;
+            bool useBest=_bestPixels is not null && LiveVideoTiming.ScanFresh(_bestSampleAt,now);
             pixels=(useBest?_bestPixels:_latestPixels)?.Share(); quality=useBest?_bestQuality:_latestQuality;
         }
         if(pixels is null)return;
@@ -1407,9 +1808,10 @@ public sealed class ScannerView : UserControl
         using var pixmap=source.PeekPixels();
         if(pixmap is null||!pixmap.ReadPixels(info,fb.Address,fb.RowBytes,0,0))throw new InvalidOperationException("Cannot copy scanner pixels");
     }
-    private static Frame DecodeBitmap(SKBitmap bitmap,ScannerSensitivity mode,bool live,int sequence,Action<ScanDiagnostics> progress,ScannerSearchRegion? selection=null,ScannerPixels? owner=null)
+    private static Frame DecodeBitmap(SKBitmap bitmap,ScannerSensitivity mode,bool live,int sequence,Action<ScanDiagnostics> progress,ScannerSearchRegion? selection=null,ScannerPixels? owner=null,ScannerLiveSearch.Hint? hint=null)
     {
-        var hits = ScannerDecoder.Decode(bitmap,mode,live,sequence,out var diagnostics,progress,selection);
+        bitmap=owner?.AnalysisBitmap??bitmap;
+        var hits = ScannerDecoder.Decode(bitmap,mode,live,sequence,out var diagnostics,progress,selection,hint);
         try
         {
             ScannerImageQuality? quality=null;
@@ -1471,8 +1873,13 @@ public sealed class ScannerView : UserControl
         var r=Rotate(region);var mark=new Border{Width=r.Width*width,Height=r.Height*height,BorderBrush=new SolidColorBrush(color),BorderThickness=new Thickness(2),IsHitTestVisible=false};
         Canvas.SetLeft(mark,r.X*width);Canvas.SetTop(mark,r.Y*height);_surface.Children.Add(mark);
     }
+    private void UpdateVideoPreviewTarget()
+    {
+        _videoPreviewTarget.Update(Math.Max(1,_scroll.Bounds.Width-4),Math.Max(1,_scroll.Bounds.Height-4),_zoom,TopLevel.GetTopLevel(_scroll)?.RenderScaling??1,_rotation%2!=0);
+    }
     private void RenderSurface()
     {
+        UpdateVideoPreviewTarget();
         _surface.Children.Clear(); _regions.Clear();
         _placeholder.IsVisible = _bitmap is null && !_textSource;
         double vw = Math.Max(1,_scroll.Bounds.Width-4), vh = Math.Max(1,_scroll.Bounds.Height-4);
@@ -1480,7 +1887,8 @@ public sealed class ScannerView : UserControl
         double width = vw, height = vh;
         if (_bitmap is not null)
         {
-            double w = _bitmap.PixelSize.Width, h = _bitmap.PixelSize.Height;
+            var original=_displayPixels?.AnalysisBitmap;
+            double w = original?.Width??_bitmap.PixelSize.Width, h = original?.Height??_bitmap.PixelSize.Height;
             double rw = _rotation % 2 == 0 ? w : h, rh = _rotation % 2 == 0 ? h : w;
             double scale = Math.Min(vw/rw,vh/rh)*_zoom;
             width = rw*scale; height = rh*scale;

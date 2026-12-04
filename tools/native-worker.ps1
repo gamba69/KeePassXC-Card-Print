@@ -1,6 +1,9 @@
 param([Parameter(Mandatory=$true)][string]$ConfigPath)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$ProgressPreference = 'SilentlyContinue'
 $script:kpcTimings = New-Object 'System.Collections.Generic.List[object]'
 try {
     $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -14,13 +17,10 @@ try {
     }
     . (Join-Path $PSScriptRoot 'native-cache.ps1')
     . (Join-Path $PSScriptRoot 'native-components.ps1')
-    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $OutputEncoding = [Console]::OutputEncoding
     $env:KPC_WORKER_THREADS = [string]$config.Threads
     $env:DOTNET_PROCESSOR_COUNT = [string]$config.Threads
     $env:MSBUILDDISABLENODEREUSE = '1'
     $env:CMAKE_BUILD_PARALLEL_LEVEL = [string]$config.Threads
-    $ProgressPreference = 'SilentlyContinue'
     Write-Host "NATIVE WORKER: $($config.Names -join ', '); threads=$($config.Threads)"
     $specs = @(Get-KpcNativeSpecs $config.Root)
     foreach ($name in $config.Names) {

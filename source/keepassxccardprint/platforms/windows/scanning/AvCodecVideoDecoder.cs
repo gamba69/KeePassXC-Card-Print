@@ -1,0 +1,537 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using SkiaSharp;
+
+namespace KeePassXCCardPrint.Services;
+
+// Use only the already installed, version-pinned LGPL FFmpeg runtime. No CLI,
+// downloads, URL handling, or fallback to a DLL discovered on PATH. The public
+// struct prefixes below are checked against FFmpeg commit 836df4e858 (x64).
+// All other native objects are opaque and allocated/freed by the same libraries.
+internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
+{
+    [LibraryImport("kernel32.dll",EntryPoint="LoadLibraryExW",StringMarshalling=StringMarshalling.Utf16,SetLastError=true)]
+    private static partial nint LoadLibrary(string path,nint file,uint flags);
+    [LibraryImport("kernel32.dll",EntryPoint="FreeLibrary")]
+    private static partial int FreeLibrary(nint module);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PacketPrefix { public nint Buffer;public long Pts,Dts;public nint Data;public int Size; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FramePrefix
+    {
+        public nint Data0,Data1,Data2,Data3,Data4,Data5,Data6,Data7;
+        public fixed int Linesize[8];
+        public nint ExtendedData;
+        public int Width,Height,Samples,Format;
+        public int PictureType,AspectNum,AspectDen;
+        public long Pts,PacketDts;
+        public int TimeBaseNum,TimeBaseDen,Quality;
+        public nint Opaque;
+        public int RepeatPicture,SampleRate;
+        public nint Buffer0,Buffer1,Buffer2,Buffer3,Buffer4,Buffer5,Buffer6,Buffer7,ExtendedBuffers;
+        public int ExtendedBufferCount;
+        public nint SideData;
+        public int SideDataCount,Flags,ColorRange,ColorPrimaries,ColorTransfer,ColorSpace,ChromaLocation;
+    }
+    private NetworkFfmpegManager.Lease? _lease;
+    private nint _util,_codec,_scale,_context,_packet,_frame,_selected,_rgb,_sws;
+    private delegate* unmanaged[Cdecl]<nint,nint> _allocContext;
+    private delegate* unmanaged[Cdecl]<nint,nint,nint,int> _open;
+    private delegate* unmanaged[Cdecl]<nint*,void> _freeContext,_freePacket,_freeFrame;
+    private delegate* unmanaged[Cdecl]<nint> _allocPacket,_allocFrame,_allocSws;
+    private delegate* unmanaged[Cdecl]<nint,int,int> _newPacket;
+    private delegate* unmanaged[Cdecl]<nint,void> _unrefPacket,_unrefFrame,_freeSws;
+    private delegate* unmanaged[Cdecl]<nint,nint,void> _moveFrame;
+    private delegate* unmanaged[Cdecl]<nint,nint> _cloneFrame;
+    private delegate* unmanaged[Cdecl]<nint,nint,int> _send,_receive;
+    private delegate* unmanaged[Cdecl]<byte*,nint> _findDecoder;
+    private delegate* unmanaged[Cdecl]<byte*,int> _pixelFormat;
+    private delegate* unmanaged[Cdecl]<nint,byte*,long,int,int> _setOption;
+    private delegate* unmanaged[Cdecl]<nint,nint,nint,int> _scaleFrame;
+    private delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint> _wrapBuffer;
+    private string? _openedCodec;
+    private readonly VideoPreviewTarget? _viewport=VideoPreviewTarget.Current.Value;
+    private readonly AvCodecThreadTuning.Session? _threadSession=AvCodecThreadTuning.Current.Value;
+    private readonly AvCodecThreadTuning.Measurement _measurement=new();
+    private AvCodecThreadTuning.Plan _threadPlan=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
+    private bool _measureThreads;
+    private readonly object _renderGate=new(),_originalGate=new();
+    private bool _decoderDisposed;
+    private int _originals;
+    private long _originalBytes,_previewRendered,_fullRendered,_deferredFrames;
+    private int _previewWidth,_previewHeight;
+    private const int OriginalLimit=12;
+    private const long OriginalByteLimit=192L*1024*1024;
+    private readonly object _colorGate=new();
+    private Task? _colorWorker;
+    private bool _colorStopping;
+    private nint _pendingColor;
+    private long _pendingAt;
+    private sealed record ReadyPicture(SKBitmap Bitmap,long At,long Pts,int Bytes);
+    private readonly Queue<ReadyPicture> _readyColor=new();
+    private readonly object _presentationSource=new();
+    private const int ReadyCapacity=2;
+    private int _pendingBytes;
+    private Action? _colorReady;
+    // Bounded packet metadata, not packet data. Output PTS can refer to an older AU.
+    private readonly (long Pts,int Bytes,long Submitted)[] _packetSizes=new (long,int,long)[64];
+    private int _packetSizeIndex;
+    private long _colorDelivered,_colorPendingDropped,_colorReadyDropped;
+    internal int OutputBytes {get;private set;}
+    private Exception? _colorFailure;
+    private long _colorQueued,_colorCompleted,_colorDropped;
+    private double _lastColorMs;
+    private readonly HashSet<int> _luma8=[];
+    private readonly HashSet<int> _lumaFull=[];
+    private readonly HashSet<int> _luma10=[];
+    private const int ColorFreshMs=250;
+    internal int ColorWorkers=>_threadPlan.ColorWorkers;
+    internal long? OutputTime {get;private set;}
+    internal string ColorReport
+    {
+        get {lock(_colorGate)return FormattableString.Invariant($" · color workers {ColorWorkers} / color queued {_colorQueued} / color completed {_colorCompleted} / color skipped {_colorDropped} / color delivered {_colorDelivered} / pending skipped {_colorPendingDropped} / ready skipped {_colorReadyDropped} / deferred {Interlocked.Read(ref _deferredFrames)} / preview converted {Interlocked.Read(ref _previewRendered)} / full converted {Interlocked.Read(ref _fullRendered)} / preview {Volatile.Read(ref _previewWidth)} x {Volatile.Read(ref _previewHeight)} / originals {Volatile.Read(ref _originals)} / thread mode {_threadPlan.Mode} / tuning {(_threadSession?.Running==true?1:0)}")+ThreadReport()+(_viewport?.PacingReport??"");}
+    }
+    // Called by the transport owner, never by the color worker. The rate
+    // sample includes UI submissions, not only decoder throughput.
+    private string ThreadReport()=>(_measurement.Latest is { } m?FormattableString.Invariant(
+        $" / input fps {m.InputFps:F1} / nominal fps {m.MediaFps:F2} / decoded fps {m.DecodedFps:F1} / delivered fps {m.DeliveredFps:F1} / preview fps {m.PreviewFps:F1} / decoder latency P95 {m.P95:F1} ms / matched {m.MatchRatio*100:F1} / calibrated {(m.Healthy?1:0)} / CPU {m.Cpu:F1} / QR {m.QrFps:F1}"):"")+(_threadSession?.Diagnostic()??"");
+    private int _bgra;
+    internal int Workers=>_threadPlan.Workers;
+    internal int LastPictures { get; private set; }
+    internal double LastNativeMs { get; private set; }
+    internal double LastColorMs=>Volatile.Read(ref _lastColorMs);
+    internal string Format { get; private set; }="libavcodec CPU";
+    private static NetworkCameraException Fail(string stage,int code=0)=>new(NetworkCameraState.VideoDecodeFailed,$"libavcodec / {stage} / {code}");
+    private static NetworkCameraException Init(string stage,int code=0)=>new(NetworkCameraState.VideoInitializationFailed,$"libavcodec / {stage} / {code}");
+    private static nint Export(nint module,string name)=>NativeLibrary.GetExport(module,name);
+    private static nint Load(string directory,string name)
+    {
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32.
+        nint handle=LoadLibrary(Path.Combine(directory,name),0,0x900);
+        if(handle==0)throw Init("DLL unavailable",Marshal.GetLastPInvokeError());
+        return handle;
+    }
+    private static void CheckVersion(nint module,string symbol,int major)
+    {
+        var version=(delegate* unmanaged[Cdecl]<uint>)Export(module,symbol);
+        if(version()!=((uint)major<<16|1u<<8|103u))throw Init("DLL version mismatch");
+    }
+    internal AvCodecVideoDecoder()
+    {
+        try
+        {
+            if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
+            if(!NetworkFfmpegManager.IsReady)throw Init("install FFmpeg runtime");
+            _lease=NetworkFfmpegManager.AcquireRuntime();
+            string directory=Path.GetDirectoryName(NetworkFfmpegManager.Exe)!;
+            _util=Load(directory,"avutil-61.dll");
+            _codec=Load(directory,"avcodec-63.dll");
+            _scale=Load(directory,"swscale-10.dll");
+            CheckVersion(_util,"avutil_version",61);CheckVersion(_codec,"avcodec_version",63);CheckVersion(_scale,"swscale_version",10);
+            var info=(delegate* unmanaged[Cdecl]<nint>)Export(_util,"av_version_info");
+            if(!(Marshal.PtrToStringUTF8(info())??"").Contains("836df4e858",StringComparison.Ordinal))throw Init("DLL build mismatch");
+            ((delegate* unmanaged[Cdecl]<int,void>)Export(_util,"av_log_set_level"))(-8); // no unsolicited native stream logs
+            _allocContext=(delegate* unmanaged[Cdecl]<nint,nint>)Export(_codec,"avcodec_alloc_context3");
+            _open=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(_codec,"avcodec_open2");
+            _freeContext=(delegate* unmanaged[Cdecl]<nint*,void>)Export(_codec,"avcodec_free_context");
+            _allocPacket=(delegate* unmanaged[Cdecl]<nint>)Export(_codec,"av_packet_alloc");
+            _freePacket=(delegate* unmanaged[Cdecl]<nint*,void>)Export(_codec,"av_packet_free");
+            _newPacket=(delegate* unmanaged[Cdecl]<nint,int,int>)Export(_codec,"av_new_packet");
+            _unrefPacket=(delegate* unmanaged[Cdecl]<nint,void>)Export(_codec,"av_packet_unref");
+            _send=(delegate* unmanaged[Cdecl]<nint,nint,int>)Export(_codec,"avcodec_send_packet");
+            _receive=(delegate* unmanaged[Cdecl]<nint,nint,int>)Export(_codec,"avcodec_receive_frame");
+            _findDecoder=(delegate* unmanaged[Cdecl]<byte*,nint>)Export(_codec,"avcodec_find_decoder_by_name");
+            _allocFrame=(delegate* unmanaged[Cdecl]<nint>)Export(_util,"av_frame_alloc");
+            _freeFrame=(delegate* unmanaged[Cdecl]<nint*,void>)Export(_util,"av_frame_free");
+            _unrefFrame=(delegate* unmanaged[Cdecl]<nint,void>)Export(_util,"av_frame_unref");
+            _moveFrame=(delegate* unmanaged[Cdecl]<nint,nint,void>)Export(_util,"av_frame_move_ref");
+            _cloneFrame=(delegate* unmanaged[Cdecl]<nint,nint>)Export(_util,"av_frame_clone");
+            _wrapBuffer=(delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint>)Export(_util,"av_buffer_create");
+            _pixelFormat=(delegate* unmanaged[Cdecl]<byte*,int>)Export(_util,"av_get_pix_fmt");
+            _setOption=(delegate* unmanaged[Cdecl]<nint,byte*,long,int,int>)Export(_util,"av_opt_set_int");
+            _allocSws=(delegate* unmanaged[Cdecl]<nint>)Export(_scale,"sws_alloc_context");
+            _freeSws=(delegate* unmanaged[Cdecl]<nint,void>)Export(_scale,"sws_freeContext");
+            _scaleFrame=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(_scale,"sws_scale_frame");
+            fixed(byte* name="bgra\0"u8)_bgra=_pixelFormat(name);
+            if(_bgra<0)throw Init("pixel format");
+            foreach(string fmt in new[]{"yuv420p","yuv422p","yuv444p","yuv440p","nv12","nv21"})
+            {
+                int value=PixelFormat(fmt);if(value>=0)_luma8.Add(value);
+            }
+            foreach(string fmt in new[]{"yuvj420p","yuvj422p","yuvj444p","yuvj440p"})
+            {
+                int value=PixelFormat(fmt);if(value>=0)_lumaFull.Add(value);
+            }
+            // Only planar little-endian, low-bit-aligned 10-bit formats. P010
+            // uses a different bit alignment and must not be interpreted as planar Main10.
+            foreach(string fmt in new[]{"yuv420p10le","yuv422p10le","yuv444p10le","yuv440p10le"})
+            {
+                int value=PixelFormat(fmt);if(value>=0)_luma10.Add(value);
+            }
+            _packet=_allocPacket();_frame=_allocFrame();_selected=_allocFrame();_rgb=_allocFrame();_sws=_allocSws();
+            if(_packet==0||_frame==0||_selected==0||_rgb==0||_sws==0)throw Init("allocation");
+            fixed(byte* name="threads\0"u8)
+            {
+                int rc=_setOption(_sws,name,ColorWorkers,0);if(rc<0)throw Init("color threads",rc);
+            }
+        }
+        catch(NetworkCameraException){Dispose();throw;}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
+        {Dispose();throw Init("runtime unavailable",ex.HResult);}
+        catch{Dispose();throw;}
+    }
+    private int PixelFormat(string name)
+    {
+        var bytes=System.Text.Encoding.ASCII.GetBytes(name+"\0");
+        fixed(byte* p=bytes)return _pixelFormat(p);
+    }
+    private void Option(ReadOnlySpan<byte> name,long value)
+    {
+        fixed(byte* p=name){int rc=_setOption(_context,p,value,0);if(rc<0)throw Init("decoder option",rc);}
+    }
+    private void Open(string codec,bool deferredColor)
+    {
+        if(_openedCodec==codec)return;
+        if(_openedCodec is not null)throw Fail("codec changed");
+        ReadOnlySpan<byte> name=codec=="H264"?"h264\0"u8:codec=="H265"?"hevc\0"u8:throw Init("unsupported codec");
+        nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
+        if(decoder==0)throw Init("codec unavailable");
+        _measureThreads=deferredColor&&_viewport is not null;
+        var baseline=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
+        if(_measureThreads&&_threadSession is not null)
+            _threadPlan=_threadSession.Open(codec,Environment.ProcessorCount).Plan;
+        try{OpenContext(decoder);}
+        catch(NetworkCameraException) when(_threadPlan!=baseline)
+        {
+            // An unsupported trial must not remove a previously working decoder.
+            _threadSession?.Reject(codec,Environment.ProcessorCount,_threadPlan);
+            _threadPlan=baseline;
+            if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
+            OpenContext(decoder);
+        }
+        _openedCodec=codec;Format=$"libavcodec CPU {codec}";
+    }
+    private void OpenContext(nint decoder)
+    {
+        _context=_allocContext(decoder);if(_context==0)throw Init("allocation");
+        Option("threads\0"u8,Workers);Option("thread_type\0"u8,_threadPlan.Mode);
+        Option("max_pixels\0"u8,32_000_000);Option("err_detect\0"u8,8); // AV_EF_EXPLODE
+        fixed(byte* name="threads\0"u8)
+        {int r=_setOption(_sws,name,ColorWorkers,0);if(r<0)throw Init("color threads",r);}
+        int rc=_open(_context,decoder,0);if(rc<0)throw Init("open",rc);
+    }
+    private void Drain(bool emit)
+    {
+        for(int i=0;i<64;i++)
+        {
+            int rc=_receive(_context,_frame);
+            if(rc==-11)return; // AVERROR(EAGAIN), Windows errno
+            if(rc<0)throw Fail("receive",rc);
+            try
+            {
+                var f=(FramePrefix*)_frame;
+                if(f->Width<=0||f->Height<=0||(long)f->Width*f->Height>32_000_000||f->Data0==0||f->Format<0)throw Fail("dimensions");
+                LastPictures++;
+                if(_measureThreads)
+                    _measurement.Output(Stopwatch.GetTimestamp(),PacketMetadata(FrameTime(_frame)).Submitted,f->Width,f->Height,f->Format);
+                if(emit){_unrefFrame(_selected);_moveFrame(_selected,_frame);}
+            }
+            finally{_unrefFrame(_frame);}
+        }
+        throw Fail("picture queue limit");
+    }
+    internal SKBitmap? Decode(string codec,byte[] bytes,long time,bool emit,bool deferredColor=false,Action? colorReady=null,bool pressure=false)
+    {
+        if(bytes.Length is <=0 or >NetworkCameraSource.MaxFrameBytes)throw Fail("input size");
+        LastPictures=0;LastNativeMs=0;OutputTime=null;OutputBytes=0;
+        if(deferredColor){lock(_colorGate){if(_colorFailure is not null)throw Fail("color worker",_colorFailure.HResult);_colorReady??=colorReady;}}
+        if(!deferredColor)Volatile.Write(ref _lastColorMs,0);
+        long start=Stopwatch.GetTimestamp();
+        Open(codec,deferredColor);
+        try
+        {
+            int rc=_newPacket(_packet,bytes.Length);if(rc<0)throw Fail("packet allocation",rc);
+            var packet=(PacketPrefix*)_packet;
+            if(packet->Data==0||packet->Size!=bytes.Length)throw Fail("packet layout");
+            bytes.AsSpan().CopyTo(new Span<byte>((void*)packet->Data,bytes.Length)); // av_new_packet provides padding
+            packet->Pts=time;packet->Dts=long.MinValue;
+            long submitted=Stopwatch.GetTimestamp();
+            _packetSizes[_packetSizeIndex]=(time,bytes.Length,submitted);_packetSizeIndex=(_packetSizeIndex+1)%_packetSizes.Length;
+            if(_measureThreads)_measurement.Input(submitted,time,_colorDelivered,_viewport!.Displayed,pressure,_viewport!.Scanned);
+            rc=_send(_context,_packet);
+            if(rc==-11){Drain(emit);rc=_send(_context,_packet);}
+            if(rc<0)throw Fail("send",rc);
+            Drain(emit);
+            LastNativeMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if(_measureThreads&&_measurement.Finish(Stopwatch.GetTimestamp(),_colorDelivered,_viewport!.Displayed,_viewport!.Scanned,_threadSession?.NeedsDiscovery==true) is { } sample)
+                _threadSession?.Observe(codec,Environment.ProcessorCount,_threadPlan,sample);
+            if(deferredColor)
+            {
+                // Move the AVFrame reference, not its pixel planes. The decoder may
+                // immediately accept the next compressed AU while color runs elsewhere.
+                if(emit&&LastPictures>0)QueueColor();
+                return null; // completion wakes the transport owner independently of incoming AUs
+            }
+            if(!emit||LastPictures==0)return null;
+            long color=Stopwatch.GetTimestamp();
+            OutputTime=FrameTime(_selected);OutputBytes=PacketBytes(OutputTime);
+            try{return ConvertPicture(_selected);}finally{Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}
+        }
+        finally{_unrefPacket(_packet);_unrefFrame(_selected);}
+    }
+    private static long? FrameTime(nint frame)
+    {
+        long pts=((FramePrefix*)frame)->Pts;return pts==long.MinValue?null:pts;
+    }
+    private int PacketBytes(long? pts)=>PacketMetadata(pts).Bytes;
+    private (int Bytes,long Submitted) PacketMetadata(long? pts)
+    {
+        if(pts is not long value)return default;
+        for(int i=1;i<=_packetSizes.Length;i++)
+        {
+            var item=_packetSizes[(_packetSizeIndex+_packetSizes.Length-i)%_packetSizes.Length];
+            if(item.Bytes>0&&item.Pts==value)return (item.Bytes,item.Submitted);
+        }
+        return default;
+    }
+    private void FreePicture(nint picture){if(picture!=0)_freeFrame(&picture);}
+    private void QueueColor()
+    {
+        lock(_colorGate)
+        {
+            if(_colorFailure is not null)throw Fail("color worker",_colorFailure.HResult);
+            if(_colorStopping)throw Fail("color stopped");
+            _colorWorker??=Task.Factory.StartNew(ColorLoop,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            // Reuse an unconsumed AVFrame header and release its previous reference.
+            nint next=_pendingColor;
+            if(next!=0){_unrefFrame(next);_colorDropped++;_colorPendingDropped++;}
+            else {next=_allocFrame();if(next==0)throw Fail("picture allocation");}
+            _pendingBytes=PacketBytes(FrameTime(_selected));
+            _moveFrame(next,_selected);_pendingColor=next;_pendingAt=Environment.TickCount64;
+            _colorQueued++;Monitor.PulseAll(_colorGate);
+        }
+    }
+    // Only the transport owner calls this. No UI or transport callback runs on
+    // the color worker, and there is no dependency on a new compressed AU.
+    internal SKBitmap? TakeReadyColor()
+    {
+        while(true)
+        {
+            ReadyPicture picture;
+            lock(_colorGate)
+            {
+                if(!_readyColor.TryDequeue(out var next))return null;
+                picture=next;
+                if(Environment.TickCount64-picture.At<=ColorFreshMs)
+                {
+                    _colorDelivered++;OutputTime=picture.Pts==long.MinValue?null:picture.Pts;
+                    OutputBytes=picture.Bytes;
+                    VideoPresentationClock.Tag(picture.Bitmap,_presentationSource,picture.Pts);
+                    return picture.Bitmap;
+                }
+                _colorDropped++;_colorReadyDropped++;
+            }
+            ScannerPixels.ClearAndDispose(picture.Bitmap);
+        }
+    }
+    private void ColorLoop()
+    {
+        try
+        {
+            while(true)
+            {
+                nint frame;long at;int bytes;
+                lock(_colorGate)
+                {
+                    while(!_colorStopping&&_pendingColor==0)Monitor.Wait(_colorGate);
+                    if(_colorStopping)return;
+                    frame=_pendingColor;at=_pendingAt;bytes=_pendingBytes;_pendingColor=0;
+                }
+                SKBitmap? image=null;
+                try
+                {
+                    if(Environment.TickCount64-at>ColorFreshMs){lock(_colorGate){_colorDropped++;_colorPendingDropped++;}continue;}
+                    long pts=FrameTime(frame)??long.MinValue;
+                    long start=Stopwatch.GetTimestamp();
+                    image=CreateDeferredPicture(frame);
+                    if(image is null)
+                    {
+                        image=ConvertPicture(frame);
+                        Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                        Volatile.Write(ref _previewWidth,image.Width);Volatile.Write(ref _previewHeight,image.Height);
+                    }
+                    ReadyPicture? old=null;bool notify=false;
+                    lock(_colorGate)
+                    {
+                        _colorCompleted++;
+                        if(!_colorStopping&&Environment.TickCount64-at<=ColorFreshMs)
+                        {
+                            if(_readyColor.Count==ReadyCapacity){old=_readyColor.Dequeue();_colorDropped++;_colorReadyDropped++;}
+                            _readyColor.Enqueue(new ReadyPicture(image,at,pts,bytes));image=null;notify=true;
+                        }
+                        else {_colorDropped++;_colorReadyDropped++;}
+                    }
+                    // Do not hold the color lock while waking the AU queue.
+                    // Publish the reference before signalling; the queue latches the wake.
+                    // Dispose the displaced frame even if the wake callback fails.
+                    if(old is not null)ScannerPixels.ClearAndDispose(old.Bitmap);
+                    if(notify)_colorReady?.Invoke();
+                }
+                finally{if(image is not null)ScannerPixels.ClearAndDispose(image);FreePicture(frame);}
+            }
+        }
+        catch(Exception ex){lock(_colorGate){_colorFailure=ex;Monitor.PulseAll(_colorGate);}}
+    }
+    private void StopColor()
+    {
+        nint pending;ReadyPicture[] ready;Task? worker;
+        lock(_colorGate)
+        {
+            _colorStopping=true;pending=_pendingColor;_pendingColor=0;
+            ready=_readyColor.ToArray();_readyColor.Clear();worker=_colorWorker;
+            Monitor.PulseAll(_colorGate);
+        }
+        // Join before releasing any AVFrame allocator, scaler, codec or DLL lease.
+        worker?.GetAwaiter().GetResult();
+        FreePicture(pending);foreach(var picture in ready)ScannerPixels.ClearAndDispose(picture.Bitmap);
+    }
+    [UnmanagedCallersOnly(CallConvs=new[]{typeof(CallConvCdecl)})]
+    private static void BorrowedPixels(nint opaque,byte* data){} // SKBitmap owns this allocation
+    private bool LumaFormat(FramePrefix* src,out bool full,out int bits)
+    {
+        full=_lumaFull.Contains(src->Format)||src->ColorRange==2;
+        bits=_luma10.Contains(src->Format)?10:8;
+        return (full||src->ColorRange==1)&&(_luma8.Contains(src->Format)||_lumaFull.Contains(src->Format)||_luma10.Contains(src->Format))&&
+            src->Data0!=0&&Math.Abs((long)src->Linesize[0])>=(long)src->Width*(bits==10?2:1);
+    }
+    private SKBitmap? CreateDeferredPicture(nint picture)
+    {
+        var target=_viewport;var src=(FramePrefix*)picture;
+        int w=src->Width,h=src->Height;
+        // Unknown range/packing, probes, and an original-sized viewport retain
+        // the established BGRA path. Never expose an invalid luma carrier.
+        if(target is null||target.Choose(w,h)==(w,h)||!LumaFormat(src,out bool full,out int bits))return null;
+        long bytes=0;
+        for(int i=0;i<4;i++)bytes+=Math.Abs((long)src->Linesize[i])*h; // conservative bound incl. chroma
+        nint original;
+        lock(_originalGate)
+        {
+            if(_decoderDisposed||_originals>=OriginalLimit||bytes<=0||bytes>OriginalByteLimit-_originalBytes)return null;
+            original=_cloneFrame(picture);if(original==0)return null;
+            _originals++;_originalBytes+=bytes;
+        }
+        SKBitmap? carrier=null;
+        try
+        {
+            carrier=ScannerVideoLuma.CreateCarrier(w,h,src->Data0,src->Linesize[0],full,bits);
+            DeferredVideoPicture.Attach(carrier,fullColor=>RenderDeferred(original,w,h,fullColor),()=>ReleaseOriginal(original,bytes));
+            Interlocked.Increment(ref _deferredFrames);return carrier;
+        }
+        catch
+        {
+            if(carrier is not null)ScannerPixels.ClearAndDispose(carrier);
+            ReleaseOriginal(original,bytes);throw;
+        }
+    }
+    private SKBitmap RenderDeferred(nint picture,int w,int h,bool full)
+    {
+        lock(_renderGate)
+        {
+            long start=Stopwatch.GetTimestamp();
+            try
+            {
+                var size=full?(w,h):_viewport!.Choose(w,h);
+                SKBitmap image;
+                try{image=ConvertColor(picture,size.Item1,size.Item2,false);}
+                catch(NetworkCameraException) when(size!=(w,h))
+                {image=ConvertColor(picture,w,h,false);} // supported original color fallback
+                if(full)Interlocked.Increment(ref _fullRendered);
+                else
+                {
+                    Interlocked.Increment(ref _previewRendered);
+                    Volatile.Write(ref _previewWidth,image.Width);Volatile.Write(ref _previewHeight,image.Height);
+                    Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                }
+                return image;
+            }
+            catch(Exception ex)
+            {
+                lock(_colorGate)_colorFailure??=ex;
+                throw;
+            }
+        }
+    }
+    private void ReleaseOriginal(nint picture,long bytes)
+    {
+        lock(_originalGate)
+        {
+            FreePicture(picture);_originals--;_originalBytes-=bytes;
+            if(_decoderDisposed&&_originals==0)ReleaseRuntime();
+        }
+    }
+    private SKBitmap ConvertPicture(nint picture)
+    {
+        lock(_renderGate)
+        {
+            var src=(FramePrefix*)picture;
+            return ConvertColor(picture,src->Width,src->Height,true);
+        }
+    }
+    private SKBitmap ConvertColor(nint picture,int w,int h,bool attachLuma)
+    {
+        var src=(FramePrefix*)picture;var dst=(FramePrefix*)_rgb;
+        // The bitmap allocation is independent of the decoder/runtime. The
+        // dynamic swscale graph scales directly from YUV to the requested BGRA.
+        var bitmap=VideoBitmapBuffer.Create(w,h);
+        _unrefFrame(_rgb);
+        try
+        {
+            dst->Width=w;dst->Height=h;dst->Format=_bgra;
+            dst->Data0=bitmap.GetPixels();dst->Linesize[0]=bitmap.RowBytes;dst->ExtendedData=_rgb;
+            dst->Buffer0=_wrapBuffer((byte*)dst->Data0,checked((nuint)((long)bitmap.RowBytes*h+64)),&BorrowedPixels,0,0);
+            if(dst->Buffer0==0)throw Fail("pixel reference");
+            int rc=_scaleFrame(_sws,_rgb,picture);if(rc<0)throw Fail("color",rc);
+            if(dst->Data0!=bitmap.GetPixels()||dst->Width!=w||dst->Height!=h||dst->Linesize[0]!=bitmap.RowBytes)throw Fail("output layout");
+            if(attachLuma&&LumaFormat(src,out bool full,out int bits))
+                ScannerVideoLuma.Attach(bitmap,src->Data0,src->Linesize[0],full,bits);
+            return bitmap;
+        }
+        catch{_unrefFrame(_rgb);ScannerPixels.ClearAndDispose(bitmap);throw;}
+        finally{_unrefFrame(_rgb);GC.KeepAlive(bitmap);}
+    }
+    public void Dispose()
+    {
+        StopColor();
+        lock(_originalGate)
+        {
+            if(_decoderDisposed)return;
+            _decoderDisposed=true;
+            if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
+            if(_packet!=0){nint v=_packet;_packet=0;_freePacket(&v);}
+            if(_frame!=0){nint v=_frame;_frame=0;_freeFrame(&v);}
+            if(_selected!=0){nint v=_selected;_selected=0;_freeFrame(&v);}
+            // An outstanding scanner lease may still materialize its exact
+            // original, even after transport stop/recovery. Keep only the
+            // conversion context and loaded modules alive until the last ref.
+            if(_originals==0)ReleaseRuntime();
+        }
+    }
+    private void ReleaseRuntime()
+    {
+        if(_rgb!=0){nint v=_rgb;_rgb=0;_freeFrame(&v);}
+        if(_sws!=0){_freeSws(_sws);_sws=0;}
+        if(_scale!=0){FreeLibrary(_scale);_scale=0;}if(_codec!=0){FreeLibrary(_codec);_codec=0;}if(_util!=0){FreeLibrary(_util);_util=0;}
+        _lease?.Dispose();_lease=null;
+    }
+    internal static void VerifyLayout()
+    {
+        AvCodecThreadTuning.Verify();
+        if(IntPtr.Size!=8)return;
+        if(Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Data)).ToInt32()!=24||Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Size)).ToInt32()!=32||
+            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Width)).ToInt32()!=104||Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Format)).ToInt32()!=116||
+            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Pts)).ToInt32()!=136||Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Buffer0)).ToInt32()!=184||
+            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.ColorRange)).ToInt32()!=280)
+            throw new InvalidDataException("FFmpeg x64 public prefix layout");
+    }
+}

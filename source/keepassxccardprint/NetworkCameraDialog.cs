@@ -74,7 +74,7 @@ internal static class NetworkCameraDialog
         var reconnect=new CheckBox{Content=T("Автоматическое переподключение","Автоматичне перепідключення","Automatic reconnect"),IsChecked=true};
         var pin=new TextBox{MaxLength=160,PlaceholderText=T("Пусто: системное доверие","Порожньо: системна довіра","Empty: system trust")};
         var ca=new TextBox{IsReadOnly=true,PlaceholderText=T("Пусто: системное доверие","Порожньо: системна довіра","Empty: system trust")};
-        var fps=new NumericUpDown{Minimum=1,Maximum=12,Increment=1,Value=5};var timeout=new NumericUpDown{Minimum=3,Maximum=60,Increment=1,Value=10};
+        var fps=new NumericUpDown{Minimum=0,Maximum=30,Increment=1,Value=0};var timeout=new NumericUpDown{Minimum=3,Maximum=60,Increment=1,Value=10};
         var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap};
         var testDetail=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11};var testDetails=new ScannerView.ScannerSection{Header=T("Подробности проверки","Подробиці перевірки","Test details"),Content=testDetail,IsVisible=false};var security=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12};
         var pinHint=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11,Text=T("Сверьте отпечаток с сертификатом на телефоне. Полученный из сети отпечаток сам по себе не доказывает подлинность.","Звірте відбиток із сертифікатом на телефоні. Отриманий з мережі відбиток сам по собі не доводить справжність.","Compare with the certificate on the phone. A fingerprint received from the network alone does not establish identity.")};
@@ -142,7 +142,7 @@ internal static class NetworkCameraDialog
         var caBox=new StackPanel{Spacing=4};Field(T("PEM (CA / сертификат)","PEM (CA / сертифікат)","PEM (CA / certificate)"),ca,caBox);
         var caActions=new WrapPanel();var chooseCa=Button(T("Выбрать PEM","Обрати PEM","Choose PEM"),Icon.FolderOpen,caActions);var clearCa=Button(T("Очистить","Очистити","Clear"),Icon.Dismiss,caActions);caBox.Children.Add(caActions);securityBox.Children.Add(caBox);form.Children.Add(Card(securityBox));
         var video=new StackPanel{Spacing=5};Section(T("Видео и подключение","Відео та підключення","Video and connection"),Icon.Video,video);video.Children.Add(engineBox);video.Children.Add(udp);
-        Field(T("Кадров/с (лимит)","Кадрів/с (ліміт)","FPS (limit)"),fps,video);Field(T("Тайм-аут, с","Тайм-аут, с","Timeout, s"),timeout,video);video.Children.Add(reconnect);
+        Field(T("Кадров/с (0 — авто)","Кадрів/с (0 — авто)","Output FPS (0 = auto)"),fps,video);Field(T("Тайм-аут, с","Тайм-аут, с","Timeout, s"),timeout,video);video.Children.Add(reconnect);
         form.Children.Add(Card(video));
         video.Children.Insert(1,codecBox);
         ToolTip.SetTip(address,T("URL потока или HTTPS-адрес WebRTC. Профиль хранится локально под DPAPI.","URL потоку або HTTPS-адреса WebRTC. Профіль зберігається локально під DPAPI.","Stream URL or WebRTC HTTPS endpoint. Profile is stored locally using DPAPI."));
@@ -209,7 +209,7 @@ internal static class NetworkCameraDialog
                 }
                 if(SrtPasswordError() is { } error){feedback.Text=error;srtPass.Focus();return null;}
                 if(srtLatency.Value is null or <20 or >10000){feedback.Text=T("Задержка SRT: от 20 до 10000 мс.","Затримка SRT: від 20 до 10000 мс.","SRT latency: 20–10000 ms.");srtLatency.Focus();return null;}
-                if(fps.Value is null or <1 or >12){feedback.Text=T("Кадров/с: от 1 до 12.","Кадрів/с: від 1 до 12.","FPS: 1–12.");fps.Focus();return null;}
+                if(fps.Value is null or <0 or >30){feedback.Text=T("Кадров/с: 0 (авто) или 1–30.","Кадрів/с: 0 (авто) або 1–30.","FPS: 0 (auto) or 1–30.");fps.Focus();return null;}
                 if(timeout.Value is null or <3 or >60){feedback.Text=T("Тайм-аут: от 3 до 60 секунд.","Тайм-аут: від 3 до 60 секунд.","Timeout: 3–60 seconds.");timeout.Focus();return null;}
             }
             if(uri is null||uri.Scheme!=SelectedScheme()){feedback.Text=T("Адрес не соответствует выбранному протоколу.","Адреса не відповідає обраному протоколу.","The URL does not match the selected protocol.");return null;}
@@ -218,7 +218,7 @@ internal static class NetworkCameraDialog
             if(web&&signaling.SelectedIndex==1&&!NetworkCameraProfile.IsGuardianEyeViewer(uri))
             {feedback.Text=T("Для Guardian Eye укажите HTTPS-адрес страницы /ge/webrtc/ с завершающим слешем.","Для Guardian Eye вкажіть HTTPS-адресу сторінки /ge/webrtc/ із завершальним слешем.","For Guardian Eye, enter the HTTPS viewer URL /ge/webrtc/ with a trailing slash.");return null;}
             var p=new NetworkCameraProfile{Id=id,Name=name.Text?.Trim()??"",Address=raw,User=srt?"":user.Text??"",Password=srt?"":password.Text??"",SrtPassphrase=srt?srtPass.Text??"":"",SrtLatencyMs=(int)(srtLatency.Value??500),AllowPlaintext=srt?string.IsNullOrEmpty(srtPass.Text):!web&&((uri.Scheme is "http" or "rtsp")||uri.Scheme=="rtsps"&&engine.SelectedIndex==1&&allow.IsChecked==true),WebRtc=web,WebRtcCodec=codec.SelectedIndex==1?"h264":codec.SelectedIndex==2?"h265":"auto",
-                Engine=srt?(srtEngine.SelectedIndex==1?"ffmpeg":"srt"):!web&&(uri.Scheme is "rtsp" or "rtsps")&&engine.SelectedIndex==1?"ffmpeg":"sharp",Decoder=DecoderId(),DecoderFallback=decoder.SelectedIndex<0?initial?.DecoderFallback==true:decoderFallback.IsChecked==true,Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??5),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
+                Engine=srt?(srtEngine.SelectedIndex==1?"ffmpeg":"srt"):!web&&(uri.Scheme is "rtsp" or "rtsps")&&engine.SelectedIndex==1?"ffmpeg":"sharp",Decoder=DecoderId(),DecoderFallback=decoder.SelectedIndex<0?initial?.DecoderFallback==true:decoderFallback.IsChecked==true,Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
             p.WebRtcCaCertificate=web?webCaData:"";
             p.WebRtcSignaling=web?(signaling.SelectedIndex==1?"guardian-eye":"whep"):"";
             if(p.Name.Length==0)p.Name=uri?.Host??"Camera";

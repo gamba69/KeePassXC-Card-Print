@@ -15,7 +15,7 @@ internal static class CardPrintUpdatePolicy
     internal const string Executable = "KeePassXCCardPrint.exe";
     internal const long MaxZipBytes = 256L * 1024 * 1024;
     private const long MaxExtractedBytes = 512L * 1024 * 1024;
-    private static readonly Regex VersionFormat = new(@"^v?[0-9]+\.[0-9]+\.[0-9]+$",
+    private static readonly Regex VersionFormat = new(@"\Av?[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?\z",
         RegexOptions.CultureInvariant);
     private static readonly Regex SafeSegment = new(@"\A[A-Za-z0-9_.+-]+\z",
         RegexOptions.CultureInvariant);
@@ -23,10 +23,8 @@ internal static class CardPrintUpdatePolicy
     internal static Version ParseVersion(string tag)
     {
         if (!VersionFormat.IsMatch(tag)) throw new InvalidDataException("Invalid release version.");
-        var fields = tag.TrimStart('v').Split('.');
-        if (!int.TryParse(fields[0],out var a) || !int.TryParse(fields[1],out var b) ||
-            !int.TryParse(fields[2],out var c)) throw new InvalidDataException("Version overflow.");
-        return new Version(a,b,c);
+        if(!Version.TryParse(tag.TrimStart('v'),out var version))throw new InvalidDataException("Version overflow.");
+        return version;
     }
 
     internal static bool IsEligible(string candidate,string current,bool reinstall)
@@ -37,7 +35,7 @@ internal static class CardPrintUpdatePolicy
     internal static bool IsNewer(string candidate,string current) =>
         ParseVersion(candidate)>ParseVersion(current);
     internal static string ZipName(string tag) =>
-        $"KeePassXCCardPrint-{ParseVersion(tag).ToString(3)}-win-x64.zip";
+        $"KeePassXCCardPrint-{ParseVersion(tag)}-win-x64.zip";
     internal static string ChecksumName(string tag) => ZipName(tag)+".sha256";
 
     // Directory separators in ZIPs are '/' only. No alternate separators,

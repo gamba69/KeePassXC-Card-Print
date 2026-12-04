@@ -32,10 +32,19 @@ internal static class NetworkFfmpegManager
         }
     }
     internal static bool IsReady=>InstalledVersion==Version;
+    private static readonly object RuntimeGate=new();
+    private static int _runtimeUsers;
     internal sealed class Lease:IDisposable
     {
+        private readonly bool _runtime;
         private int _disposed;
-        public void Dispose(){if(Interlocked.Exchange(ref _disposed,1)==0)Gate.Release();}
+        internal Lease(bool runtime=false)=>_runtime=runtime;
+        public void Dispose()
+        {
+            if(Interlocked.Exchange(ref _disposed,1)!=0)return;
+            if(!_runtime){Gate.Release();return;}
+            lock(RuntimeGate){if(--_runtimeUsers==0)Gate.Release();}
+        }
     }
     internal static Lease Acquire()
     {
@@ -44,9 +53,17 @@ internal static class NetworkFfmpegManager
     }
     internal static Lease AcquireRuntime()
     {
-        var lease=Acquire();
-        if(IsReady)return lease;
-        lease.Dispose();throw new NetworkCameraException(NetworkCameraState.DecoderMissing);
+        lock(RuntimeGate)
+        {
+            bool first=_runtimeUsers==0;
+            if(first&&!Gate.Wait(0))throw new IOException("FFmpeg is busy.");
+            try
+            {
+                if(!IsReady)throw new NetworkCameraException(NetworkCameraState.DecoderMissing);
+                var lease=new Lease(true);_runtimeUsers++;return lease;
+            }
+            catch{if(first)Gate.Release();throw;}
+        }
     }
     internal static async Task InstallAsync(IProgress<double>? progress,CancellationToken ct)
     {

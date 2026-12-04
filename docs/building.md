@@ -90,7 +90,10 @@ completed lane immediately starts the next queued component.
 The interactive console shows a live status table with elapsed time and the
 last real output line for each component; it does not invent percentages.
 GitHub Actions, redirected consoles and `KPC_BUILD_PLAIN=1` use prefixed
-streaming output instead. Full stdout and stderr logs for NuGet restore, managed compilation,
+streaming output instead. The console and failure log tails explicitly use UTF-8,
+including localized compiler errors. PowerShell progress-only serialization is
+omitted from the console; errors and unrecognized records are preserved.
+Full stdout and stderr logs for NuGet restore, managed compilation,
 regression, Native AOT and each native cache miss are retained in
 `.build-cache/logs/<build-id>/` even on failure; `clean.bat` removes them.
 The final report retains per-stage durations and total wall-clock time

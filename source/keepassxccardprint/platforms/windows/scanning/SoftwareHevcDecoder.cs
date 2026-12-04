@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using SkiaSharp;
 
 namespace KeePassXCCardPrint.Services;
@@ -9,6 +12,14 @@ internal sealed partial class SoftwareHevcDecoder : IDisposable
 {
     private const string Library="libde265.dll";
     private IntPtr _context;
+    [LibraryImport(Library,EntryPoint="de265_set_limit_TID")] private static partial void SetTemporalLimit(IntPtr ctx,int maxTid);
+    private bool _temporalLimited;
+    // Reserve logical CPUs for transport, UI and QR, without the previous 4-worker cap.
+    internal static int WorkerBudget(int logical)=>Math.Clamp(logical-(logical>=6?2:1),1,16);
+    internal int WorkerCount {get;}
+    internal int LastPictures {get;private set;}
+    internal double LastNativeMs {get;private set;}
+    internal double LastColorMs {get;private set;}
     [StructLayout(LayoutKind.Sequential)]
     private struct Limits { public byte Version; public uint Pixels,NalBytes,SeiMessages; }
     [LibraryImport(Library,EntryPoint="de265_new_decoder")] private static partial IntPtr New();
@@ -39,24 +50,38 @@ internal sealed partial class SoftwareHevcDecoder : IDisposable
         if(stage=="decode"&&_context!=IntPtr.Zero){int warning=Warning(_context);if(warning!=0)detail+="; warning "+warning+": "+Marshal.PtrToStringAnsi(ErrorText(warning));}
         return new(NetworkCameraState.VideoDecodeFailed,$"libde265 / {stage} / {code} {detail}");
     }
-    internal SoftwareHevcDecoder()
+    internal SoftwareHevcDecoder(int? workers=null)
     {
+        WorkerCount=workers??WorkerBudget(Environment.ProcessorCount);
         try
         {
             if(Version()<0x01010300)throw Failure("version",-1);
             _context=New();if(_context==IntPtr.Zero)throw Failure("open",-1);
             var limits=new Limits{Version=1,Pixels=32_000_000,NalBytes=24*1024*1024,SeiMessages=256};SetLimits(_context,in limits);
             SetBool(_context,6,1); // Suppress faulty pictures, not merely damaged-looking output.
-            int code=StartThreads(_context,Math.Clamp(Environment.ProcessorCount/2,1,4));
+            int code=StartThreads(_context,WorkerCount);
             if(IsOk(code)==0)throw Failure("workers",code);
         }
         catch(Exception ex) when(ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {Dispose();throw new NetworkCameraException(NetworkCameraState.VideoInitializationFailed,"libde265 / DLL / 0x"+ex.HResult.ToString("X8"));}
         catch {Dispose();throw;}
     }
-    internal unsafe SKBitmap? Decode(byte[] unit,long time,bool emit)
+    internal unsafe SKBitmap? Decode(byte[] unit,long time,bool emit,bool pressure=false)
     {
         if(unit.Length is <=0 or >NetworkCameraSource.MaxFrameBytes)throw Failure("input size",-1);
+        LastPictures=0;LastNativeMs=LastColorMs=0;long nativeStart=Stopwatch.GetTimestamp();
+        if(pressure&&!_temporalLimited)
+        {
+            int mask=VideoAccessUnitInfo.TemporalMask("H265",unit);
+            if(mask>1)
+            {
+                int highest=System.Numerics.BitOperations.Log2((uint)mask);
+                // The decoder's native API owns the temporal dependency logic.
+                // Do not remove NALs or guess whether reference pictures are disposable.
+                try{SetTemporalLimit(_context,highest-1);_temporalLimited=true;}
+                catch(EntryPointNotFoundException){_temporalLimited=true;}
+            }
+        }
         int code=0;
         foreach(var nal in AnnexBUnits.Split(unit))
         {
@@ -64,18 +89,25 @@ internal sealed partial class SoftwareHevcDecoder : IDisposable
             fixed(byte* p=nal.Span)code=Push(_context,p,nal.Length,time,IntPtr.Zero);
             if(IsOk(code)==0)throw Failure("push NAL",code);
         }
-        EndFrame(_context);SKBitmap? latest=null;
+        EndFrame(_context);LastNativeMs=Stopwatch.GetElapsedTime(nativeStart).TotalMilliseconds;SKBitmap? latest=null;
         try
         {
             for(int i=0;i<1024;i++)
             {
-                code=DecodeNative(_context,out int more);int pictures=0;
+                nativeStart=Stopwatch.GetTimestamp();
+                code=DecodeNative(_context,out int more);LastNativeMs+=Stopwatch.GetElapsedTime(nativeStart).TotalMilliseconds;int pictures=0;
                 while(Peek(_context) is var picture && picture!=IntPtr.Zero)
                 {
                     try
                     {
                         if(++pictures>64)throw Failure("picture queue",-1);
-                        if(emit){var next=ConvertPicture(picture);if(latest is not null)ScannerPixels.ClearAndDispose(latest);latest=next;}
+                        LastPictures++;
+                        if(emit)
+                        {
+                            long colorStart=Stopwatch.GetTimestamp();var next=ConvertPicture(picture);
+                            LastColorMs+=Stopwatch.GetElapsedTime(colorStart).TotalMilliseconds;
+                            if(latest is not null)ScannerPixels.ClearAndDispose(latest);latest=next;
+                        }
                     }
                     finally{Release(_context);}
                 }
@@ -102,28 +134,79 @@ internal sealed partial class SoftwareHevcDecoder : IDisposable
         try
         {
             if(bmp.GetPixels()==IntPtr.Zero)throw Failure("bitmap",-1);
-            static int Value(byte* row,int x,int depth)=>depth==8?row[x]:((ushort*)row)[x]>>(depth-8);
-            static byte Clip(int v)=>(byte)Math.Clamp(v,0,255);
-            byte* basePixels=(byte*)bmp.GetPixels();int rowBytes=bmp.RowBytes;
-            for(int y=0;y<h;y++)
+            nint basePixels=bmp.GetPixels();int rowBytes=bmp.RowBytes;
+            // Identical coefficients and clipping as the original scalar conversion.
+            int r=matrix==9?(full?377:430):full?(hd?403:359):(hd?459:409);
+            int b=matrix==9?(full?482:548):full?(hd?475:454):(hd?541:516);
+            int gu=matrix==9?(full?42:48):full?(hd?48:88):(hd?55:100);
+            int gv=matrix==9?(full?146:167):full?(hd?120:183):(hd?136:208);
+            bool fast=color&&bits==8&&cb==8&&cr==8&&cw==w/2&&w%2==0;
+            void Row(int y)
             {
-                byte* dest=basePixels+y*rowBytes;byte* yp=(byte*)yPlane+(long)y*ys;
+                byte* dest=(byte*)basePixels+(long)y*rowBytes,yp=(byte*)yPlane+(long)y*ys;
                 byte* up=(byte*)uPlane+(color?(long)(y*(long)ch/h)*us:0),vp=(byte*)vPlane+(color?(long)(y*(long)ch/h)*vs:0);
-                for(int x=0;x<w;x++)
-                {
-                    int l=Value(yp,x,bits),cx=color?(int)(x*(long)cw/w):0;
-                    int u=color?Value(up,cx,cb)-128:0,v=color?Value(vp,cx,cr)-128:0;
-                    int c=full?256*l:298*Math.Max(0,l-16);
-                    int r=matrix==9?(full?377:430):full?(hd?403:359):(hd?459:409);
-                    int b=matrix==9?(full?482:548):full?(hd?475:454):(hd?541:516);
-                    int gu=matrix==9?(full?42:48):full?(hd?48:88):(hd?55:100);
-                    int gv=matrix==9?(full?146:167):full?(hd?120:183):(hd?136:208);
-                    dest[x*4]=Clip((c+b*u+128)>>8);dest[x*4+1]=Clip((c-gu*u-gv*v+128)>>8);dest[x*4+2]=Clip((c+r*v+128)>>8);dest[x*4+3]=255;
-                }
+                ConvertRow(dest,yp,up,vp,w,cw,bits,cb,cr,color,full,r,b,gu,gv,fast);
             }
+            // Decode workers are idle while their picture is retained for conversion.
+            // Join all row workers before releasing any native plane.
+            if((long)w*h>=1920L*1080&&WorkerCount>1)
+                Parallel.For(0,h,new ParallelOptions{MaxDegreeOfParallelism=Math.Min(WorkerCount,8)},Row);
+            else for(int y=0;y<h;y++)Row(y);
             return bmp;
         }
         catch{ScannerPixels.ClearAndDispose(bmp);throw;}
+    }
+    // SSE4.1 processes four 8-bit 4:2:x pixels at once. Other layouts/depths and
+    // older CPUs use the exact same integer transform, never reduced resolution.
+    private static unsafe void ConvertRow(byte* dest,byte* yp,byte* up,byte* vp,int w,int cw,int bits,int cb,int cr,bool color,bool full,int r,int b,int gu,int gv,bool fast)
+    {
+        static int Value(byte* row,int x,int depth)=>depth==8?row[x]:((ushort*)row)[x]>>(depth-8);
+        static byte Clip(int v)=>(byte)Math.Clamp(v,0,255);
+        int x=0;
+        if(fast&&Sse41.IsSupported)
+        {
+            var zero=Vector128<int>.Zero;var max=Vector128.Create(255);var rounding=Vector128.Create(128);
+            var offset=Vector128.Create(full?0:16);var scale=Vector128.Create(full?256:298);
+            var rr=Vector128.Create(r);var bb=Vector128.Create(b);var gU=Vector128.Create(gu);var gV=Vector128.Create(gv);
+            var alpha=Vector128.Create(unchecked((int)0xff000000));
+            Vector128<int> ClipVector(Vector128<int> n)=>Sse41.Min(max,Sse41.Max(zero,Sse2.ShiftRightArithmetic(Sse2.Add(n,rounding),8)));
+            for(;x<=w-4;x+=4)
+            {
+                int i=x/2,u0=up[i]-128,u1=up[i+1]-128,v0=vp[i]-128,v1=vp[i+1]-128;
+                var u=Vector128.Create(u0,u0,u1,u1);var v=Vector128.Create(v0,v0,v1,v1);
+                var l=Vector128.Create((int)yp[x],(int)yp[x+1],(int)yp[x+2],(int)yp[x+3]);
+                var c=Sse41.MultiplyLow(Sse41.Max(zero,Sse2.Subtract(l,offset)),scale);
+                var blue=ClipVector(Sse2.Add(c,Sse41.MultiplyLow(bb,u)));
+                var green=ClipVector(Sse2.Subtract(Sse2.Subtract(c,Sse41.MultiplyLow(gU,u)),Sse41.MultiplyLow(gV,v)));
+                var red=ClipVector(Sse2.Add(c,Sse41.MultiplyLow(rr,v)));
+                var packed=Sse2.Or(alpha,Sse2.Or(blue,Sse2.Or(Sse2.ShiftLeftLogical(green,8),Sse2.ShiftLeftLogical(red,16))));
+                Sse2.Store((int*)(dest+x*4),packed);
+            }
+        }
+        for(;x<w;x++)
+        {
+            int l=Value(yp,x,bits),cx=color?(int)(x*(long)cw/w):0;
+            int u=color?Value(up,cx,cb)-128:0,v=color?Value(vp,cx,cr)-128:0;
+            int c=full?256*l:298*Math.Max(0,l-16);
+            dest[x*4]=Clip((c+b*u+128)>>8);dest[x*4+1]=Clip((c-gu*u-gv*v+128)>>8);dest[x*4+2]=Clip((c+r*v+128)>>8);dest[x*4+3]=255;
+        }
+    }
+    internal static unsafe void VerifyColorConversion()
+    {
+        var random=new Random(172);byte[] y=new byte[258],u=new byte[129],v=new byte[129],scalar=new byte[1032],vector=new byte[1032];
+        random.NextBytes(y);random.NextBytes(u);random.NextBytes(v);
+        foreach(bool full in new[]{false,true})foreach(int matrix in new[]{1,5,9})
+        {
+            bool hd=matrix==1;
+            int r=matrix==9?(full?377:430):full?(hd?403:359):(hd?459:409),b=matrix==9?(full?482:548):full?(hd?475:454):(hd?541:516);
+            int gu=matrix==9?(full?42:48):full?(hd?48:88):(hd?55:100),gv=matrix==9?(full?146:167):full?(hd?120:183):(hd?136:208);
+            fixed(byte* yp=y,up=u,vp=v,a=scalar,z=vector)
+            {
+                ConvertRow(a,yp,up,vp,y.Length,u.Length,8,8,8,true,full,r,b,gu,gv,false);
+                ConvertRow(z,yp,up,vp,y.Length,u.Length,8,8,8,true,full,r,b,gu,gv,true);
+            }
+            if(!scalar.AsSpan().SequenceEqual(vector))throw new InvalidDataException("HEVC SIMD/scalar color conversion mismatch");
+        }
     }
     public void Dispose(){if(_context!=IntPtr.Zero){Free(_context);_context=IntPtr.Zero;}}
 }

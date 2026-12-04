@@ -15,7 +15,9 @@ internal sealed class NetworkCameraProfile
     public bool AllowPlaintext { get; set; }
     public string Pin { get; set; } = ""; // exact SHA-256 of HTTPS / built-in RTSPS leaf DER
     public string CaFile { get; set; } = ""; // optional local PEM trust anchor for RTSPS
-    public int Fps { get; set; } = 5;
+    // 0 = automatic. Preserve explicit values from existing device-local profiles.
+    public int Fps { get; set; } = 0;
+    internal int OutputFps(int automatic=30)=>Fps==0?automatic:Fps;
     public int TimeoutSeconds { get; set; } = 10;
     public bool Reconnect { get; set; } = true;
     public string Engine { get; set; } = "sharp";
@@ -90,7 +92,7 @@ internal sealed class NetworkCameraProfile
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 80 || Address.Length > 2048 || User.Length > 128 || Password.Length > 512 ||
             !Uri.TryCreate(Address.Trim(), UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https" or "rtsp" or "rtsps" or "srt") ||
             string.IsNullOrWhiteSpace(parsed.Host) || parsed.UserInfo.Length != 0 || parsed.Fragment.Length != 0 ||
-            parsed.HostNameType == UriHostNameType.Unknown || parsed.Port == 0 || Fps is < 1 or > 12 || TimeoutSeconds is < 3 or > 60 ||
+            parsed.HostNameType == UriHostNameType.Unknown || parsed.Port == 0 || Fps is < 0 or > 30 || TimeoutSeconds is < 3 or > 60 ||
             User.Any(char.IsControl) || Password.Any(char.IsControl) || (User.Length == 0 && Password.Length > 0) ||
             User.Contains(':') || (parsed.Scheme is "http" or "rtsp") && !AllowPlaintext) return false;
         if (Engine is not ("sharp" or "ffmpeg" or "srt")) return false;

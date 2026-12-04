@@ -8,7 +8,7 @@ try {
     $archiveFile = (Resolve-Path -LiteralPath $ArchivePath -ErrorAction Stop).Path
     $checksumFile = (Resolve-Path -LiteralPath $ChecksumPath -ErrorAction Stop).Path
     $archiveName = [System.IO.Path]::GetFileName($archiveFile)
-    if ($archiveName -notmatch '^KeePassXCCardPrint-[0-9]+[.][0-9]+[.][0-9]+-win-x64[.]zip$') {
+    if ($archiveName -notmatch '\AKeePassXCCardPrint-[0-9]+[.][0-9]+[.][0-9]+(?:[.][0-9]+)?-win-x64[.]zip\z') {
         throw "Unexpected release filename: $archiveName"
     }
     $hashLine = [System.IO.File]::ReadAllText($checksumFile,
@@ -92,7 +92,7 @@ try {
         } finally { $archive.Dispose() }
     } finally { $stream.Dispose() }
 } catch {
-    [Console]::Error.WriteLine('[FAIL] Release package verification: ' + $_.Exception.Message)
+    Write-Host ('[FAIL] Release package verification: ' + $_.Exception.Message) -ForegroundColor Red
     exit 1
 }
 exit 0

@@ -2,6 +2,11 @@
 param([ValidateSet('fast','release','clean')][string]$Mode = 'fast')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Windows PowerShell 5.1 defaults to a legacy code page for some native output.
+# Match the UTF-8 worker logs and preserve the caller's language.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$ProgressPreference = 'SilentlyContinue'
 $buildLock = $null
 $nativeBuildDir = $null
 $nativeWorkers = New-Object 'System.Collections.Generic.List[object]'
@@ -18,6 +23,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-parallel.ps1')
 $buildLock = Enter-KpcBuildLock $root
 Assert-KpcBuildScripts $PSScriptRoot
+Assert-KpcBuildLogDisplay
 # CI must never accidentally run the fast path.
 if ($env:GITHUB_ACTIONS -eq 'true' -and $Mode -eq 'fast') { throw 'GitHub Actions must use release or clean mode.' }
 $runTests = $Mode -ne 'fast'
@@ -90,7 +96,7 @@ if (-not $versionMatch.Success) { throw 'Missing project version in KeePassXCCar
 $sourceVersion = $versionMatch.Groups[1].Value.Trim()
 Write-Host "BUILD SOURCE: $sourceVersion" -ForegroundColor Cyan
 Write-Host "SOURCE ROOT: $root" -ForegroundColor Cyan
-if ($sourceVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version.' }
+if ($sourceVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid application version.' }
 if ($runTests) {
 # Build contract checks for the current source tree.
 $programText = Get-Content -LiteralPath (Join-Path $sourceRoot 'platforms\windows\Program.cs') -Raw -Encoding UTF8
@@ -107,13 +113,13 @@ if ($printDialogText -match '_printer\.SelectionChanged\s*\+=\s*\([^)]*\)\s*=>\s
 Write-Host '[PASS] printer selection handler syntax.' -ForegroundColor Green
 # Only the project version is authoritative; MSBuild generates AppBuildInfo.
 $mainWindowText = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainWindow.axaml') -Raw -Encoding UTF8
-if ($sourceVersion -notmatch '^\d+\.\d+\.\d+$' -or
+if ($sourceVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$' -or
     $projectText -notmatch 'GenerateAppBuildInfo' -or
     $projectText -notmatch 'AppBuildInfo.g.cs' -or
     $programText -match 'const string Version' -or
     $mainWindowText -match 'Title="KeePassXC Card Print\s+\d+\.' -or
     $programText -notmatch 'AppStartupState.ResetWindowPlacement') {
-    throw 'APPLICATION VERSION CONTRACT: only the project may declare a stable N.N.N version.'
+    throw 'APPLICATION VERSION CONTRACT: only the project may declare a stable N.N.N or N.N.N.N version.'
 }
 Write-Host '[PASS] Single application version source and generated Native AOT metadata.' -ForegroundColor Green
 if ($xpsCanvasText -notmatch 'resourcePrefix\.EndsWith\("/",\s*StringComparison\.Ordinal\)' -or
@@ -1702,7 +1708,7 @@ Write-Host "SHA256: $checksum"
 Write-Host 'Launch with run.bat.'
 
 } catch {
-    [Console]::Error.WriteLine('[FAIL] BUILD: ' + $_.Exception.Message)
+    Write-Host ('[FAIL] BUILD: ' + $_.Exception.Message) -ForegroundColor Red
     exit 1
 } finally {
     $env:DOTNET_PROCESSOR_COUNT = $oldProcessorCount
