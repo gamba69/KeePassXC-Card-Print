@@ -18,10 +18,10 @@ internal static class FfmpegComponentDialog
         var win=new Window{Title="FFmpeg",Width=520,MinWidth=420,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,WindowDecorations=WindowDecorations.Full,ShowInTaskbar=false};
         PrintWindowIcons.Attach(win);
         var stack=new StackPanel{Spacing=9,Margin=new Thickness(14)};win.Content=stack;
-        stack.Children.Add(new TextBlock{Text=T("Альтернативный движок RTSP и SRT. Не нужен для встроенных транспортов и декодеров.","Альтернативний рушій RTSP та SRT. Не потрібний для вбудованих транспортів і декодерів.","Alternative RTSP and SRT engine. Not required by built-in transports and decoders."),TextWrapping=TextWrapping.Wrap});
+        stack.Children.Add(new TextBlock{Text=T("Единый комплект FFmpeg для RTSP/SRT, декодирования и генерации тестовых потоков. GPL Shared заменяет прежний LGPL-комплект.","Єдиний комплект FFmpeg для RTSP/SRT, декодування та генерації тестових потоків. GPL Shared замінює попередній комплект LGPL.","Single FFmpeg runtime for RTSP/SRT, decoding and test-stream generation. GPL Shared replaces the previous LGPL runtime."),TextWrapping=TextWrapping.Wrap});
         var installed=new TextBlock();stack.Children.Add(installed);
         stack.Children.Add(new TextBlock{Text=T("Доступная версия: ","Доступна версія: ","Available version: ")+NetworkFfmpegManager.Version});
-        stack.Children.Add(new TextBlock{Text=T("Загрузка: ","Завантаження: ","Download: ")+$"{NetworkFfmpegManager.ArchiveBytes/1024.0/1024:0.#} MiB · SHA-256 · LGPL",TextWrapping=TextWrapping.Wrap,FontSize=11});
+        stack.Children.Add(new TextBlock{Text=T("Загрузка: ","Завантаження: ","Download: ")+$"{NetworkFfmpegManager.ArchiveBytes/1024.0/1024:0.#} MiB · SHA-256 · GPL Shared",TextWrapping=TextWrapping.Wrap,FontSize=11});
         var bar=new ProgressBar{Minimum=0,Maximum=100,Height=7,IsVisible=false};stack.Children.Add(bar);
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};stack.Children.Add(status);
         var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};stack.Children.Add(buttons);
@@ -48,9 +48,10 @@ internal static class FfmpegComponentDialog
             {
                 var progress=new Progress<double>(value=>{bar.Value=100*value;});
                 await NetworkFfmpegManager.InstallAsync(progress,cancel.Token);
-                status.Text=T("Установлено. Архив и версия проверены.","Встановлено. Архів і версію перевірено.","Installed. Archive and version verified.");
+                status.Text=T("Установлено. Архив, ABI, H.264, HEVC и Main10 проверены.","Встановлено. Архів, ABI, H.264, HEVC та Main10 перевірено.","Installed. Archive, ABI, H.264, HEVC and Main10 verified.");
             }
             catch(OperationCanceledException){status.Text=T("Операция отменена","Операцію скасовано","Canceled");}
+            catch(InvalidDataException ex){status.Text=T("Проверка библиотек не пройдена: ","Перевірку бібліотек не пройдено: ","Library validation failed: ")+ex.Message;}
             catch{status.Text=T("Не удалось установить FFmpeg. Проверьте сеть, свободное место и остановите сетевую камеру.","Не вдалося встановити FFmpeg. Перевірте мережу, вільне місце та зупиніть мережеву камеру.","Could not install FFmpeg. Check network, free disk space and stop the network camera.");}
             finally{cancel?.Dispose();cancel=null;busy=false;bar.IsVisible=false;Refresh();}
         };

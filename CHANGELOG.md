@@ -1,5 +1,59 @@
 # Changelog
 
+## [12.2.9] - 2026-12-05
+
+- Move the Windows-specific FFmpeg CPU calibration implementation into the Windows scanning platform boundary without changing its namespace or behavior.
+
+## [12.2.8] - 2026-12-05
+
+- Consolidate camera decoder selection on libavcodec CPU and D3D11VA. Migrate retired decoder identifiers while retaining the selected adapter or CPU policy.
+- Benchmark the production asynchronous pipeline at 30 FPS for ten seconds; remove decode-only fencing from benchmark selection. Report output cadence and preserve individual readback failures. Invalidate old measurements without regenerating valid test streams.
+
+## [12.2.7] - 2026-12-05
+
+- Fix integrated FFmpeg installation and benchmark generation on Windows checkouts: normalize CRLF in the embedded QR marker, retain strict geometry and binary pixel checks, and test both line-ending variants.
+
+## [12.2.6] - 2026-12-05
+
+- Replace the optional LGPL FFmpeg component with the pinned GPL Shared build from the identical upstream commit. Validate real H.264, HEVC Main and HEVC Main10 encoding before committing the component update; preserve the existing decoder ABI and transport validation.
+- Generate deterministic benchmark streams directly with libavcodec and managed YUV scene generation. Remove the external FFmpeg selector; retain independent stream and result removal, detailed generation errors and cancellation.
+- Invalidate previous fixture and performance cache revisions; retain the existing benchmark and live decoder selection architecture.
+
+## [12.2.5] - 2026-12-05
+
+- Generate deterministic synthetic AVC/HEVC test streams locally at 720p, 1080p, 1440p and 2160p; optionally select a trusted standalone FFmpeg encoder without replacing the LGPL decoder runtime. Keep stream files and hardware benchmark results independently removable.
+- Measure completed decoder and scanner-pipeline throughput, including fenced D3D11VA decode-only and separate staging/FFmpeg readback trials, CPU utilization and call P95. Persist exact-resolution measurements and expose them separately from compatibility and live observations.
+- Use matching offline measurements for automatic decoder/readback ranking at the initial nominal 30 fps target; retain manual decoder policy and live overload recovery.
+
+## [12.2.4] - 2026-12-04
+
+- Keep GPU readback bounded but allow late completed surfaces to reach the scanner; do not apply the CPU 250 ms freshness limit to a slow hardware pipeline. Keep random-access epoch isolation and retain the established CPU path.
+- Separate synthetic codec compatibility from observed live resolution/profile, actual input/decoded/delivered FPS, queue age and skipped AU counters. Display live measurements in decoder diagnostics and copied reports.
+- In automatic mode with fallback enabled, allow a D3D11VA decoder with sustained measured overload to advance to the next candidate only on a complete random-access AU. Manual selection remains intact.
+
+## [12.2.3] - 2026-12-04
+
+- Use a bounded D3D11VA staging-texture ring and nonblocking read maps for live NV12/P010 readback. Serialize immediate-context calls with FFmpeg's device lock, but copy mapped planes outside that lock directly into reusable CPU AVFrame buffers.
+- Retain full-resolution scanner pixels and synchronous FFmpeg verification probes. Fall back to FFmpeg for unsupported staging formats/APIs; report actual driver failures normally.
+- Add separate staging submission, readiness, map and CPU-copy counters, and optional process-local readback diagnostic overrides. Preserve software decoding and transport implementations.
+
+## [12.2.2] - 2026-12-04
+
+- Move live FFmpeg D3D11VA readback into the bounded latest-picture worker; release hardware surfaces before scanner/preview processing, including at fixed output FPS. Synchronous diagnostic probes remain synchronous.
+- Reuse a bounded pool of writable CPU readback buffers and retain a healthy GPU context across verified random-access recovery. Never retain GPU surfaces in scanner leases; preserve full-resolution NV12 luma and the established full-resolution fallback for unsupported luma packing.
+- Report per-adapter device/open, decode-call, readback, prepare, queue, pool and flush metrics. CPU decoder tuning and the existing transport protocol implementations remain unchanged.
+
+## [12.2.1] - 2026-12-04
+
+- Add independent per-adapter libavcodec D3D11VA candidates for H.264 and HEVC, with strict hardware pixel-format negotiation and original-resolution GPU readback into the existing scanner pipeline.
+- Verify decoded GPU pictures in existing diagnostics; retain software and legacy hardware alternatives, CPU calibration, transport security and session-local fallback. Other FFmpeg hardware interfaces remain scheduled for later versions.
+
+## [12.2.0] - 2026-12-04
+
+- Introduce an in-process FFmpeg shared-library runtime with explicit ABI/export validation, scoped DLL loading and lifetime coordination with the existing optional runtime installer and transport.
+- Add libavcodec registration and hardware configuration inventory, DXGI adapter inventory and per-adapter D3D11VA context creation to decoder diagnostics and copied reports. Distinguish advertised capabilities from verified picture decoding.
+- Preserve existing transports, software/hardware decoders, calibration and scanner behavior. Existing CPU libavcodec uses the shared loader; new hardware modes are diagnostic only.
+
 ## [12.1.22] - 2026-12-04
 
 - Separate measured calibration ratings from execution failures; leave the rating blank when an attempt produces no measurement or a confirmation is interrupted. Retain prior measurements with an explicit note and show localized failure reasons in their own column.

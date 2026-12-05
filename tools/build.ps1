@@ -1547,7 +1547,7 @@ Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'PASS' $phase
     Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'SKIPPED' $phase
 }
 # All native workers have completed; preserve the original deployment/test order.
-foreach ($name in @('KpcVideoBridge.dll','libde265.dll','KpcVendorVideo.dll','libvpl.dll','KpcSrtBridge.dll')) {
+foreach ($name in @('KpcVideoBridge.dll','KpcSrtBridge.dll')) {
     Copy-Item -LiteralPath (Join-Path $nativeBuildDir $name) -Destination (Join-Path $publish $name) -Force
 }
 $phase = [Diagnostics.Stopwatch]::StartNew()
@@ -1600,7 +1600,7 @@ foreach ($notice in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
 # every full video license/notice. The source repository copy stays unchanged.
 $noticePath = Join-Path $publish 'THIRD_PARTY_NOTICES.md'
 $noticeText = [System.IO.File]::ReadAllText($noticePath)
-foreach ($fragment in @('libde265-notices.txt', 'vendor-video-notices.txt', 'srt-notices.txt')) {
+foreach ($fragment in @('srt-notices.txt')) {
     $fragmentPath = Join-Path $nativeBuildDir $fragment
     if (-not (Test-Path -LiteralPath $fragmentPath -PathType Leaf)) {
         throw "Missing generated video notice: $fragment"

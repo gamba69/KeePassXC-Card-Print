@@ -130,12 +130,16 @@ internal static class SharpNetworkCameraSource
                 if(watch.ElapsedMilliseconds>=nextStats)
                 {
                     nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
+                    decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
                     diagnostic?.Invoke(FormattableString.Invariant($"RTSP PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
                 }
                 if(decoder.TakeReadyColor() is { } ready)
                 {
                     if(!queue.IsCurrent(epoch)){ScannerPixels.ClearAndDispose(ready);continue;}
                     long presented=watch.ElapsedMilliseconds;
+                    // An asynchronous fixed-FPS GPU pipeline may finish multiple queued pictures.
+                    // Enforce the output cap at publication as well as at submission.
+                    if(p.Fps>0&&last>=0&&presented-last<1000d/p.Fps){ScannerPixels.ClearAndDispose(ready);continue;}
                     double interval=last<0?presented:presented-last;last=presented;deadline=presented+p.TimeoutSeconds*1000L;
                     governor.Published(presented,decoder.OutputTime);
                     if(emit(ready,checked(ready.Width*ready.Height*4),"SharpRTSP / "+decoder.Format,interval,null))return;

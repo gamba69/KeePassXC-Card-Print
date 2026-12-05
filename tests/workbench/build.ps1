@@ -40,16 +40,6 @@ try {
         param($work,$payload)
         Invoke-KpcMsvcBridge $vcvars (Join-Path $sourceRoot 'platforms\windows\native\KpcVideoBridge.cpp') (Join-Path $payload 'KpcVideoBridge.dll') $work 'ole32.lib mfplat.lib mf.lib mfuuid.lib uuid.lib d3d11.lib dxgi.lib'
     }
-    Invoke-KpcNativeComponent @componentArgs -Name 'libde265' -Inputs @('tools/build-libde265.ps1') -Outputs @('libde265.dll','libde265-notices.txt') -Build {
-        param($work,$payload)
-        & (Join-Path $tools 'build-libde265.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall
-        Copy-Item -LiteralPath (Join-Path $work 'libde265-notices.txt') -Destination $payload
-    }
-    Invoke-KpcNativeComponent @componentArgs -Name 'vendor-video' -Inputs @('tools/build-vendor-video.ps1', ($nativePrefix + 'KpcVendorVideo.cpp')) -Outputs @('KpcVendorVideo.dll','libvpl.dll','vendor-video-notices.txt') -Build {
-        param($work,$payload)
-        & (Join-Path $tools 'build-vendor-video.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -VcVars $vcvars -SourceRoot $sourceRoot
-        Copy-Item -LiteralPath (Join-Path $work 'vendor-video-notices.txt') -Destination $payload
-    }
     $srtInputs = @('tools/build-srt.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'platforms\windows\native\srt') -File -Recurse | ForEach-Object {
         $_.FullName.Substring($root.Length + 1).Replace('\','/')
     })
@@ -61,7 +51,7 @@ try {
     }
     Publish-KpcTestHost -Project $project -Publish $publish -Artifacts $artifacts
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Workbench executable missing.' }
-    foreach ($name in @('KpcVideoBridge.dll','libde265.dll','KpcVendorVideo.dll','libvpl.dll','KpcSrtBridge.dll','libde265-notices.txt','vendor-video-notices.txt','srt-notices.txt')) {
+    foreach ($name in @('KpcVideoBridge.dll','KpcSrtBridge.dll','srt-notices.txt')) {
         Copy-Item -LiteralPath (Join-Path $nativeBuildDir $name) -Destination (Join-Path $publish $name) -Force
     }
     Write-Host "[PASS] Workbench: $exe" -ForegroundColor Green

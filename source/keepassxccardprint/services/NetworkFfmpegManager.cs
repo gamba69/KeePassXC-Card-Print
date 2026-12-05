@@ -9,13 +9,14 @@ namespace KeePassXCCardPrint.Services;
 // a mutable "latest" URL or silently download a third-party binary.
 internal static class NetworkFfmpegManager
 {
-    internal const string Version="9.0.2-982-g836df4e858";
-    internal const string ArchiveSha256="f7ba27e7986a2d0835881e742a682dec17896f6dc2cdcf9e596f043d2763d894";
+    internal const string Version="9.0.2-982-g836df4e858-gpl-shared";
+    internal const string ArchiveSha256="f37999a6f9efb828addfc58f1a93142c73f50045bcfbc8575aa45ed40e98b2e6";
     private const string Tag="autobuild-2026-11-26-12-56";
-    internal const string ArchiveUrl="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"+Tag+"/ffmpeg-n9.0.2-982-g836df4e858-win64-lgpl-shared-9.0.zip";
-    internal const long ArchiveBytes=77_787_475;
+    internal const string ArchiveUrl="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"+Tag+"/ffmpeg-n9.0.2-982-g836df4e858-win64-gpl-shared-9.0.zip";
+    internal const long ArchiveBytes=87_163_377;
     private static string Root=>Path.Combine(SettingsLocation.AppDataRoot,"components","ffmpeg");
     private static string Installed=>Path.Combine(Root,"current");
+    internal static string RuntimeDirectory=>Installed;
     internal static string Exe=>Path.Combine(Installed,"ffmpeg.exe");
     private static readonly SemaphoreSlim Gate=new(1,1);
     internal static string? InstalledVersion
@@ -99,8 +100,9 @@ internal static class NetworkFfmpegManager
             // Extraction and runtime validation are done off the dispatcher.
             await Task.Run(()=>Extract(archive,stage,ct),ct).ConfigureAwait(false);progress?.Report(.93);
             await ValidateRuntime(stage,ct).ConfigureAwait(false);
+            await Task.Run(()=>FfmpegRuntime.Validate(stage,ct),ct).ConfigureAwait(false);
             File.WriteAllText(Path.Combine(stage,"VERSION.txt"),Version);
-            File.WriteAllText(Path.Combine(stage,"SOURCE.txt"),$"Optional unmodified LGPL shared FFmpeg runtime.\nArchive: {ArchiveUrl}\nSHA-256: {ArchiveSha256}\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/836df4e858\nBuild recipes: https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/{Tag}\n");
+            File.WriteAllText(Path.Combine(stage,"SOURCE.txt"),$"Unmodified GPL shared FFmpeg runtime; downloaded directly from the build provider.\nArchive: {ArchiveUrl}\nSHA-256: {ArchiveSha256}\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/836df4e858\nx264 source: https://code.videolan.org/videolan/x264\nx265 source: https://bitbucket.org/multicoreware/x265_git\nRelease and provider source/build information: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/{Tag}\nBuild recipes: https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/{Tag}\n");
             ct.ThrowIfCancellationRequested();
             if(Directory.Exists(Installed))Directory.Move(Installed,backup);
             try{Directory.Move(stage,Installed);committed=true;}
@@ -171,6 +173,9 @@ internal static class NetworkFfmpegManager
         if(!version.Contains("836df4e858",StringComparison.Ordinal))throw new IOException("Unexpected FFmpeg version.");
         var rtsp=await Run("-hide_banner","-h","demuxer=rtsp").ConfigureAwait(false);
         if(!rtsp.Contains("tls_verify",StringComparison.Ordinal)||!rtsp.Contains("verifyhost",StringComparison.Ordinal))throw new IOException("FFmpeg TLS options unavailable.");
+        var requiredSrt=await Run("-hide_banner","-h","protocol=srt").ConfigureAwait(false);
+        foreach(var option in new[]{"passphrase","enforced_encryption","mode","caller","latency","connect_timeout","timeout","transtype"})
+            if(!requiredSrt.Contains(option,StringComparison.Ordinal))throw new IOException("FFmpeg SRT options unavailable.");
     }
     internal static void Remove()
     {

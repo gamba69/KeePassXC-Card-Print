@@ -11,10 +11,6 @@ namespace KeePassXCCardPrint.Services;
 // All other native objects are opaque and allocated/freed by the same libraries.
 internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
 {
-    [LibraryImport("kernel32.dll",EntryPoint="LoadLibraryExW",StringMarshalling=StringMarshalling.Utf16,SetLastError=true)]
-    private static partial nint LoadLibrary(string path,nint file,uint flags);
-    [LibraryImport("kernel32.dll",EntryPoint="FreeLibrary")]
-    private static partial int FreeLibrary(nint module);
     [StructLayout(LayoutKind.Sequential)]
     private struct PacketPrefix { public nint Buffer;public long Pts,Dts;public nint Data;public int Size; }
     [StructLayout(LayoutKind.Sequential)]
@@ -33,8 +29,16 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         public int ExtendedBufferCount;
         public nint SideData;
         public int SideDataCount,Flags,ColorRange,ColorPrimaries,ColorTransfer,ColorSpace,ChromaLocation;
+        // Remaining public prefix through AVFrame.hw_frames_ctx (FFmpeg 63 x64).
+        public long BestEffortTimestamp;
+        public nint Metadata;
+        public int DecodeErrorFlags;
+        public nint HardwareFrames;
     }
-    private NetworkFfmpegManager.Lease? _lease;
+    private FfmpegRuntime? _runtime;
+    private readonly int _adapter;
+    private AvCodecD3D11? _hardware;
+    internal int? HardwareStage=>_hardware?.Stage;
     private nint _util,_codec,_scale,_context,_packet,_frame,_selected,_rgb,_sws;
     private delegate* unmanaged[Cdecl]<nint,nint> _allocContext;
     private delegate* unmanaged[Cdecl]<nint,nint,nint,int> _open;
@@ -70,7 +74,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private long _pendingAt;
     private sealed record ReadyPicture(SKBitmap Bitmap,long At,long Pts,int Bytes);
     private readonly Queue<ReadyPicture> _readyColor=new();
-    private readonly object _presentationSource=new();
+    private object _presentationSource=new();
     private const int ReadyCapacity=2;
     private int _pendingBytes;
     private Action? _colorReady;
@@ -86,11 +90,18 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private readonly HashSet<int> _lumaFull=[];
     private readonly HashSet<int> _luma10=[];
     private const int ColorFreshMs=250;
+    // Hardware readback may legitimately complete later than CPU conversion.
+    // Queues remain bounded; old epochs are discarded by StopColor/recovery.
+    private const int GpuFreshMs=2000;
+    private int PictureFreshMs=>_hardware is null?ColorFreshMs:GpuFreshMs;
+    private int _gpuWidth,_gpuHeight,_gpuBits;
+    internal (int Width,int Height,int Bits) GpuGeometry=>(_gpuWidth,_gpuHeight,_gpuBits);
+    internal string GpuReadbackMode=>Volatile.Read(ref _stagingDisabled)?"ffmpeg":_readbackMode;
     internal int ColorWorkers=>_threadPlan.ColorWorkers;
     internal long? OutputTime {get;private set;}
     internal string ColorReport
     {
-        get {lock(_colorGate)return FormattableString.Invariant($" · color workers {ColorWorkers} / color queued {_colorQueued} / color completed {_colorCompleted} / color skipped {_colorDropped} / color delivered {_colorDelivered} / pending skipped {_colorPendingDropped} / ready skipped {_colorReadyDropped} / deferred {Interlocked.Read(ref _deferredFrames)} / preview converted {Interlocked.Read(ref _previewRendered)} / full converted {Interlocked.Read(ref _fullRendered)} / preview {Volatile.Read(ref _previewWidth)} x {Volatile.Read(ref _previewHeight)} / originals {Volatile.Read(ref _originals)} / thread mode {_threadPlan.Mode} / tuning {(_threadSession?.Running==true?1:0)}")+ThreadReport()+(_viewport?.PacingReport??"");}
+        get {lock(_colorGate)return FormattableString.Invariant($" · color workers {ColorWorkers} / color queued {_colorQueued} / color completed {_colorCompleted} / color skipped {_colorDropped} / color delivered {_colorDelivered} / pending skipped {_colorPendingDropped} / ready skipped {_colorReadyDropped} / deferred {Interlocked.Read(ref _deferredFrames)} / preview converted {Interlocked.Read(ref _previewRendered)} / full converted {Interlocked.Read(ref _fullRendered)} / preview {Volatile.Read(ref _previewWidth)} x {Volatile.Read(ref _previewHeight)} / originals {Volatile.Read(ref _originals)} / thread mode {_threadPlan.Mode} / tuning {(_threadSession?.Running==true?1:0)}")+ThreadReport()+(_viewport?.PacingReport??"")+GpuReport();}
     }
     // Called by the transport owner, never by the color worker. The rate
     // sample includes UI submissions, not only decoder throughput.
@@ -105,32 +116,20 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private static NetworkCameraException Fail(string stage,int code=0)=>new(NetworkCameraState.VideoDecodeFailed,$"libavcodec / {stage} / {code}");
     private static NetworkCameraException Init(string stage,int code=0)=>new(NetworkCameraState.VideoInitializationFailed,$"libavcodec / {stage} / {code}");
     private static nint Export(nint module,string name)=>NativeLibrary.GetExport(module,name);
-    private static nint Load(string directory,string name)
+    internal AvCodecVideoDecoder(int adapter=-1)
     {
-        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32.
-        nint handle=LoadLibrary(Path.Combine(directory,name),0,0x900);
-        if(handle==0)throw Init("DLL unavailable",Marshal.GetLastPInvokeError());
-        return handle;
-    }
-    private static void CheckVersion(nint module,string symbol,int major)
-    {
-        var version=(delegate* unmanaged[Cdecl]<uint>)Export(module,symbol);
-        if(version()!=((uint)major<<16|1u<<8|103u))throw Init("DLL version mismatch");
-    }
-    internal AvCodecVideoDecoder()
-    {
+        _adapter=adapter;
         try
         {
             if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
             if(!NetworkFfmpegManager.IsReady)throw Init("install FFmpeg runtime");
-            _lease=NetworkFfmpegManager.AcquireRuntime();
-            string directory=Path.GetDirectoryName(NetworkFfmpegManager.Exe)!;
-            _util=Load(directory,"avutil-61.dll");
-            _codec=Load(directory,"avcodec-63.dll");
-            _scale=Load(directory,"swscale-10.dll");
-            CheckVersion(_util,"avutil_version",61);CheckVersion(_codec,"avcodec_version",63);CheckVersion(_scale,"swscale_version",10);
-            var info=(delegate* unmanaged[Cdecl]<nint>)Export(_util,"av_version_info");
-            if(!(Marshal.PtrToStringUTF8(info())??"").Contains("836df4e858",StringComparison.Ordinal))throw Init("DLL build mismatch");
+            _runtime=FfmpegRuntime.OpenInstalled();
+            _util=_runtime.Util;_codec=_runtime.Codec;_scale=_runtime.Scale;
+            if(_adapter>=0)
+            {
+                _hardware=new AvCodecD3D11(_runtime,_adapter);
+                InitializeGpuPipeline();
+            }
             ((delegate* unmanaged[Cdecl]<int,void>)Export(_util,"av_log_set_level"))(-8); // no unsolicited native stream logs
             _allocContext=(delegate* unmanaged[Cdecl]<nint,nint>)Export(_codec,"avcodec_alloc_context3");
             _open=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(_codec,"avcodec_open2");
@@ -177,7 +176,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             }
         }
         catch(NetworkCameraException){Dispose();throw;}
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
+        catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
         {Dispose();throw Init("runtime unavailable",ex.HResult);}
         catch{Dispose();throw;}
     }
@@ -197,12 +196,12 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         ReadOnlySpan<byte> name=codec=="H264"?"h264\0"u8:codec=="H265"?"hevc\0"u8:throw Init("unsupported codec");
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
         if(decoder==0)throw Init("codec unavailable");
-        _measureThreads=deferredColor&&_viewport is not null;
+        _measureThreads=_hardware is null&&deferredColor&&_viewport is not null;
         var baseline=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
         if(_measureThreads&&_threadSession is not null)
             _threadPlan=_threadSession.Open(codec,Environment.ProcessorCount).Plan;
         try{OpenContext(decoder);}
-        catch(NetworkCameraException) when(_threadPlan!=baseline)
+        catch(NetworkCameraException) when(_hardware is null&&_threadPlan!=baseline)
         {
             // An unsupported trial must not remove a previously working decoder.
             _threadSession?.Reject(codec,Environment.ProcessorCount,_threadPlan);
@@ -210,16 +209,28 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
             OpenContext(decoder);
         }
-        _openedCodec=codec;Format=$"libavcodec CPU {codec}";
+        _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec D3D11VA adapter {_adapter} {codec}";
     }
     private void OpenContext(nint decoder)
     {
         _context=_allocContext(decoder);if(_context==0)throw Init("allocation");
-        Option("threads\0"u8,Workers);Option("thread_type\0"u8,_threadPlan.Mode);
+        Option("threads\0"u8,_hardware is null?Workers:1);Option("thread_type\0"u8,_hardware is null?_threadPlan.Mode:0);
+        if(_hardware is not null)
+        {
+            long deviceStart=Stopwatch.GetTimestamp();
+            _hardware.Bind(_context,decoder);
+            _gpuDeviceTicks+=Stopwatch.GetTimestamp()-deviceStart;
+            _gpuDeviceCreates++;
+            // Three in-flight staging copies, one pending, and one selected/receive frame.
+            // Additional surfaces are reserved only for the hardware decoder.
+            Option("extra_hw_frames\0"u8,_readbackMode=="staging"?StagingCapacity+3:3);
+        }
         Option("max_pixels\0"u8,32_000_000);Option("err_detect\0"u8,8); // AV_EF_EXPLODE
         fixed(byte* name="threads\0"u8)
         {int r=_setOption(_sws,name,ColorWorkers,0);if(r<0)throw Init("color threads",r);}
+        long openStart=_hardware is null?0:Stopwatch.GetTimestamp();
         int rc=_open(_context,decoder,0);if(rc<0)throw Init("open",rc);
+        if(_hardware is not null)_gpuOpenTicks+=Stopwatch.GetTimestamp()-openStart;
     }
     private void Drain(bool emit)
     {
@@ -232,10 +243,22 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             {
                 var f=(FramePrefix*)_frame;
                 if(f->Width<=0||f->Height<=0||(long)f->Width*f->Height>32_000_000||f->Data0==0||f->Format<0)throw Fail("dimensions");
+                _hardware?.RequireSurface(f->Format);
+                if(_hardware is not null)
+                {
+                    var key=ReadbackKey(f);_gpuWidth=f->Width;_gpuHeight=f->Height;
+                    _gpuBits=key.Format==_gpuNv12?8:key.Format==_gpuP010?10:0;
+                }
                 LastPictures++;
                 if(_measureThreads)
                     _measurement.Output(Stopwatch.GetTimestamp(),PacketMetadata(FrameTime(_frame)).Submitted,f->Width,f->Height,f->Format);
-                if(emit){_unrefFrame(_selected);_moveFrame(_selected,_frame);}
+                if(emit)
+                {
+                    // Retain only the latest decoded surface. The live worker owns
+                    // its independent AVFrame reference, not a borrowed decoder pointer.
+                    if(_hardware is not null&&((FramePrefix*)_selected)->Data0!=0)_gpuDrainDropped++;
+                    _unrefFrame(_selected);_moveFrame(_selected,_frame);
+                }
             }
             finally{_unrefFrame(_frame);}
         }
@@ -249,6 +272,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         if(!deferredColor)Volatile.Write(ref _lastColorMs,0);
         long start=Stopwatch.GetTimestamp();
         Open(codec,deferredColor);
+        long gpuDecodeStart=_hardware is null?0:Stopwatch.GetTimestamp();
         try
         {
             int rc=_newPacket(_packet,bytes.Length);if(rc<0)throw Fail("packet allocation",rc);
@@ -264,19 +288,38 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             if(rc<0)throw Fail("send",rc);
             Drain(emit);
             LastNativeMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if(_hardware is not null)
+            {
+                _gpuDecodeTicks+=Stopwatch.GetTimestamp()-gpuDecodeStart;
+                _gpuInputs++;_gpuSurfaces+=LastPictures;
+            }
             if(_measureThreads&&_measurement.Finish(Stopwatch.GetTimestamp(),_colorDelivered,_viewport!.Displayed,_viewport!.Scanned,_threadSession?.NeedsDiscovery==true) is { } sample)
                 _threadSession?.Observe(codec,Environment.ProcessorCount,_threadPlan,sample);
             if(deferredColor)
             {
                 // Move the AVFrame reference, not its pixel planes. The decoder may
                 // immediately accept the next compressed AU while color runs elsewhere.
-                if(emit&&LastPictures>0)QueueColor();
+                if(emit&&LastPictures>0&&(_hardware is null||OfferGpuColor()))QueueColor();
                 return null; // completion wakes the transport owner independently of incoming AUs
             }
             if(!emit||LastPictures==0)return null;
             long color=Stopwatch.GetTimestamp();
             OutputTime=FrameTime(_selected);OutputBytes=PacketBytes(OutputTime);
-            try{return ConvertPicture(_selected);}finally{Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}
+            if(_hardware is null)
+            {
+                try{return ConvertPicture(_selected);}finally{Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}
+            }
+            // Synchronous diagnostic probes still verify every emitted picture.
+            // All live transports pass a wake callback and use the deferred path.
+            nint downloaded=_allocFrame();if(downloaded==0)throw Fail("readback frame allocation");
+            try
+            {
+                DownloadGpuPicture(downloaded,_selected);
+                color=Stopwatch.GetTimestamp();
+                Format=$"libavcodec D3D11VA adapter {_adapter} {_openedCodec} / {_hardware.PixelName(((FramePrefix*)downloaded)->Format)}";
+                return ConvertPicture(downloaded);
+            }
+            finally{FreePicture(downloaded);Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}
         }
         finally{_unrefPacket(_packet);_unrefFrame(_selected);}
     }
@@ -323,7 +366,10 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             {
                 if(!_readyColor.TryDequeue(out var next))return null;
                 picture=next;
-                if(Environment.TickCount64-picture.At<=ColorFreshMs)
+                // Preserve FIFO in the healthy path; under overload prefer a newer
+                // ready picture, but do not starve the scanner if this is the only one.
+                long age=Environment.TickCount64-picture.At;
+                if(age<=PictureFreshMs&&(_hardware is null||age<=ColorFreshMs||_readyColor.Count==0))
                 {
                     _colorDelivered++;OutputTime=picture.Pts==long.MinValue?null:picture.Pts;
                     OutputBytes=picture.Bytes;
@@ -337,12 +383,18 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     private void ColorLoop()
     {
+        nint downloaded=0;
         try
         {
             while(true)
             {
-                nint frame;long at;int bytes;
-                lock(_colorGate)
+                nint frame;long at;int bytes;bool direct=false;
+                if(_hardware is not null)
+                {
+                    if(downloaded==0){downloaded=_allocFrame();if(downloaded==0)throw Fail("readback frame allocation");}
+                    if(!NextGpuColor(downloaded,out frame,out at,out bytes,out direct))return;
+                }
+                else lock(_colorGate)
                 {
                     while(!_colorStopping&&_pendingColor==0)Monitor.Wait(_colorGate);
                     if(_colorStopping)return;
@@ -351,21 +403,39 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                 SKBitmap? image=null;
                 try
                 {
-                    if(Environment.TickCount64-at>ColorFreshMs){lock(_colorGate){_colorDropped++;_colorPendingDropped++;}continue;}
+                    if(Environment.TickCount64-at>PictureFreshMs){lock(_colorGate){_colorDropped++;_colorPendingDropped++;}continue;}
                     long pts=FrameTime(frame)??long.MinValue;
+                    nint cpuPicture=frame;
+                    if(_hardware is not null)
+                    {
+                        if(!direct)
+                        {
+                            Interlocked.Add(ref _gpuQueueMs,Math.Max(0,Environment.TickCount64-at));
+                            Volatile.Write(ref _gpuInFlight,1);
+                            DownloadGpuPicture(downloaded,frame); // FFmpeg compatibility path
+                        }
+                        // Release the decoder surface immediately, before QR/color work.
+                        FreePicture(frame);frame=0;Volatile.Write(ref _gpuInFlight,0);
+                        cpuPicture=downloaded;
+                    }
                     long start=Stopwatch.GetTimestamp();
-                    image=CreateDeferredPicture(frame);
+                    image=CreateDeferredPicture(cpuPicture);
                     if(image is null)
                     {
-                        image=ConvertPicture(frame);
+                        image=ConvertPicture(cpuPicture);
                         Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                         Volatile.Write(ref _previewWidth,image.Width);Volatile.Write(ref _previewHeight,image.Height);
+                    }
+                    if(_hardware is not null)
+                    {
+                        Interlocked.Add(ref _gpuPrepareTicks,Stopwatch.GetTimestamp()-start);
+                        Interlocked.Increment(ref _gpuPrepared);
                     }
                     ReadyPicture? old=null;bool notify=false;
                     lock(_colorGate)
                     {
                         _colorCompleted++;
-                        if(!_colorStopping&&Environment.TickCount64-at<=ColorFreshMs)
+                        if(!_colorStopping&&Environment.TickCount64-at<=PictureFreshMs)
                         {
                             if(_readyColor.Count==ReadyCapacity){old=_readyColor.Dequeue();_colorDropped++;_colorReadyDropped++;}
                             _readyColor.Enqueue(new ReadyPicture(image,at,pts,bytes));image=null;notify=true;
@@ -378,10 +448,17 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                     if(old is not null)ScannerPixels.ClearAndDispose(old.Bitmap);
                     if(notify)_colorReady?.Invoke();
                 }
-                finally{if(image is not null)ScannerPixels.ClearAndDispose(image);FreePicture(frame);}
+                finally
+                {
+                    if(image is not null)ScannerPixels.ClearAndDispose(image);
+                    FreePicture(frame);
+                    if(downloaded!=0)_unrefFrame(downloaded);
+                    if(_hardware is not null)Volatile.Write(ref _gpuInFlight,0);
+                }
             }
         }
         catch(Exception ex){lock(_colorGate){_colorFailure=ex;Monitor.PulseAll(_colorGate);}}
+        finally{ReleaseStaging();FreePicture(downloaded);}
     }
     private void StopColor()
     {
@@ -446,6 +523,11 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                 try{image=ConvertColor(picture,size.Item1,size.Item2,false);}
                 catch(NetworkCameraException) when(size!=(w,h))
                 {image=ConvertColor(picture,w,h,false);} // supported original color fallback
+                if(_hardware is not null)
+                {
+                    Interlocked.Add(ref _gpuRenderTicks,Stopwatch.GetTimestamp()-start);
+                    Interlocked.Increment(ref _gpuRendered);
+                }
                 if(full)Interlocked.Increment(ref _fullRendered);
                 else
                 {
@@ -511,6 +593,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             if(_packet!=0){nint v=_packet;_packet=0;_freePacket(&v);}
             if(_frame!=0){nint v=_frame;_frame=0;_freeFrame(&v);}
             if(_selected!=0){nint v=_selected;_selected=0;_freeFrame(&v);}
+            if(_hardware is not null)FreeGpuReadbackPool();
             // An outstanding scanner lease may still materialize its exact
             // original, even after transport stop/recovery. Keep only the
             // conversion context and loaded modules alive until the last ref.
@@ -521,8 +604,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     {
         if(_rgb!=0){nint v=_rgb;_rgb=0;_freeFrame(&v);}
         if(_sws!=0){_freeSws(_sws);_sws=0;}
-        if(_scale!=0){FreeLibrary(_scale);_scale=0;}if(_codec!=0){FreeLibrary(_codec);_codec=0;}if(_util!=0){FreeLibrary(_util);_util=0;}
-        _lease?.Dispose();_lease=null;
+        _scale=_codec=_util=0;
+        _runtime?.Dispose();_runtime=null;
     }
     internal static void VerifyLayout()
     {
@@ -531,7 +614,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         if(Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Data)).ToInt32()!=24||Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Size)).ToInt32()!=32||
             Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Width)).ToInt32()!=104||Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Format)).ToInt32()!=116||
             Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Pts)).ToInt32()!=136||Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.Buffer0)).ToInt32()!=184||
-            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.ColorRange)).ToInt32()!=280)
+            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.ColorRange)).ToInt32()!=280||
+            Marshal.OffsetOf<FramePrefix>(nameof(FramePrefix.HardwareFrames)).ToInt32()!=328)
             throw new InvalidDataException("FFmpeg x64 public prefix layout");
     }
 }

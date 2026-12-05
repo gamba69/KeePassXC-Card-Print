@@ -54,8 +54,8 @@ internal static class NetworkCameraSource
                         previous = now;
                         if(!received){Diagnostic("");State(NetworkCameraState.Receiving,reconnects);journal?.FirstFrame(w,h,now);}
                         received = true;
-                        // Native SRT verifies receive KM state on every read; optional FFmpeg requires enforced encryption.
-                        var sample=new NetworkCameraSample(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,(tls && !(rtsp && profile.Engine=="ffmpeg")) || (srt && profile.SrtEncrypted),w,h,decodeMs);
+                        // Native SRT verifies receive KM state on every read.
+                        var sample=new NetworkCameraSample(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,tls || (srt && profile.SrtEncrypted),w,h,decodeMs);
                         journal?.Frame(sample);frame(bitmap,sample);
                         handedOff = true;
                         return once;
@@ -63,9 +63,8 @@ internal static class NetworkCameraSource
                     finally { if (!handedOff) ScannerPixels.ClearAndDispose(bitmap); }
                 }
                 if (profile.WebRtc) await WebRtcNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec,Diagnostic).ConfigureAwait(false);
-                else if (rtsp && profile.Engine=="sharp") await SharpNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec,Diagnostic).ConfigureAwait(false);
-                else if (srt&&profile.Engine=="srt") await SrtNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec,Diagnostic).ConfigureAwait(false);
-                else if (rtsp||srt) await ReadFfmpegWithFallback(profile,uri,Emit,ct,Diagnostic).ConfigureAwait(false);
+                else if (rtsp) await SharpNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec,Diagnostic).ConfigureAwait(false);
+                else if (srt) await SrtNetworkCameraSource.Run(profile,uri,Emit,ct,streamCodec,Diagnostic).ConfigureAwait(false);
                 else await ReadHttp(profile,uri,Emit,ct,Diagnostic).ConfigureAwait(false);
                 if (once && received) return;
                 throw new NetworkCameraException(NetworkCameraState.Error);

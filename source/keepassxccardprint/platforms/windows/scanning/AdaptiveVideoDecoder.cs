@@ -23,8 +23,24 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
     internal (int Workers,double NativeMs,double ColorMs)? CpuTiming=>_backend?.CpuTiming;
     internal long? OutputTime=>_backend?.OutputTime;
     internal int OutputBytes=>_backend?.OutputBytes??0;
-    internal SKBitmap? TakeReadyColor()=>_backend?.TakeReadyColor();
-    internal string ColorReport=>_backend?.ColorReport??"";
+    private readonly LiveDecoderPerformance _performance=new();
+    private int _performanceFallbacks;
+    private (int Width,int Height,int Bits) _benchmarkGeometry;
+    private double _benchmarkTarget=DecoderBenchmark.SourceFps;
+    internal SKBitmap? TakeReadyColor()
+    {
+        var picture=_backend?.TakeReadyColor();
+        if(picture is not null)_performance.Output(picture.Width,picture.Height);
+        return picture;
+    }
+    internal string ColorReport=>(_backend?.ColorReport??"")+_performance.Report+(_performanceFallbacks>0?FormattableString.Invariant($" / performance fallback {_performanceFallbacks}"):"");
+    internal void ObserveLive(long ingress,long skipped,long queueAge,int fpsCap)
+    {
+        if(_backend is null||_index>=_plan.Length||_codec is null)return;
+        var candidate=_plan[_index];var geometry=_backend.GpuGeometry;
+        string codec=_codec=="H264"?"H264":geometry.Bits==10||_profile==2?"Main10":geometry.Bits==8||_profile==1?"H265":"HEVC";
+        _performance.Observe(candidate.Id,codec,geometry.Width,geometry.Height,geometry.Bits,_backend.LiveReadback,ingress,skipped,queueAge,fpsCap,Environment.TickCount64);
+    }
     internal static (bool Key,int Profile) Inspect(byte[] unit,bool hevc)
     {
         bool key=false;int profile=0;
@@ -35,9 +51,15 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         }
         return (key,profile);
     }
-    private void ResetBackend(){_backend?.Dispose();_backend=null;_waitingForKey=true;_missingOutputs=0;_firstMissing=0;}
+    private void ResetBackend(){_backend?.Dispose();_backend=null;_performance.Reset();_waitingForKey=true;_missingOutputs=0;_firstMissing=0;}
     // A verified complete random-access suffix is the only allowed resumption point.
-    internal void RecoverAtRandomAccess(){ResetBackend();_recoveryAttempts=0;}
+    internal bool TryRecoverHardwareAtRandomAccess()
+    {
+        if(_backend?.TryRecoverHardwareAtRandomAccess()!=true)return false;
+        _waitingForKey=true;_missingOutputs=0;_firstMissing=0;_recoveryAttempts=0;
+        return true;
+    }
+    internal void RecoverAtRandomAccess(){if(!TryRecoverHardwareAtRandomAccess())ResetBackend();_recoveryAttempts=0;}
     internal SKBitmap? Decode(string codec,byte[] unit,long time,bool emit,bool pressure=false,bool deferredColor=false,Action? colorReady=null)
     {
         DecodedPictures=null;
@@ -48,7 +70,10 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         {
             _codec=codec;if(profile!=0)_profile=profile;
             _streamCodec?.Invoke(hevc?(_profile==2?"Main10":_profile==1?"H265":"HEVC"):"H264");
-            ResetBackend();_plan=VideoDecoderManager.Plan(_selection,_fallbackAllowed,codec,_profile);_index=0;_recoveryAttempts=0;_failure="";
+            _benchmarkGeometry=BenchmarkStreamFormat.Inspect(unit,hevc);_benchmarkTarget=DecoderBenchmark.SourceFps;
+            // Unrecognized SPS or unmatched bit depth deliberately leaves the existing plan unchanged.
+            if(hevc&&_benchmarkGeometry.Bits!=(_profile==2?10:8))_benchmarkGeometry=default;
+            ResetBackend();_plan=VideoDecoderManager.Plan(_selection,_fallbackAllowed,codec,_profile,_benchmarkGeometry.Width,_benchmarkGeometry.Height);_index=0;_recoveryAttempts=0;_failure="";
         }
         if(_plan.Length==0)throw new NetworkCameraException(NetworkCameraState.VideoInitializationFailed,"No decoder matches the selected policy / codec: "+_selection+" / "+codec);
         // Planned calibration switches use the same random-access boundary as recovery,
@@ -65,19 +90,46 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         _waitingForKey=false;
         while(_index<_plan.Length)
         {
+            // Only a measured, sustained D3D11VA bottleneck can trigger this
+            // optional automatic fallback. Manual selections are never changed.
+            if(key&&_selection=="auto"&&_fallbackAllowed&&_plan[_index].IsD3D11AvCodec&&_index+1<_plan.Length&&_performance.ShouldSwitch)
+            {
+                var types=AnnexBUnits.Split(unit).Select(n=>SharpNetworkCameraSource.NalType(n,hevc)).ToHashSet();
+                if(hevc?types.Contains(32)&&types.Contains(33)&&types.Contains(34):types.Contains(7)&&types.Contains(8))
+                {
+                    var geometry=_backend?.GpuGeometry??default;
+                    if(geometry.Width>0&&geometry.Height>0)_benchmarkGeometry=geometry;
+                    _benchmarkTarget=_performance.MeasuredInputFps>0?_performance.MeasuredInputFps:DecoderBenchmark.SourceFps;
+                    string probeCodec=hevc?(_profile==2?"Main10":"H265"):"H264";
+                    var remaining=DecoderBenchmark.Rank(_plan[(_index+1)..],probeCodec,_benchmarkGeometry.Width,_benchmarkGeometry.Height,_benchmarkTarget);
+                    Array.Copy(remaining,0,_plan,_index+1,remaining.Length);
+                    ResetBackend();_index++;_performanceFallbacks++;_waitingForKey=false;
+                }
+            }
             var candidate=_plan[_index];
             try
             {
-                _backend??=new DecoderBackend(candidate,_tuning);
-                var result=_backend.Decode(codec,unit,time,emit,hevc?_profile:0,pressure,deferredColor,colorReady);
+                if(_backend is null)
+                {
+                    _backend=new DecoderBackend(candidate,_tuning);
+                    if(candidate.IsD3D11AvCodec)
+                    {
+                        string probeCodec=hevc?(_profile==2?"Main10":"H265"):"H264";
+                        _backend.PreferReadback(DecoderBenchmark.PreferredReadback(candidate.Id,probeCodec,_benchmarkGeometry.Width,_benchmarkGeometry.Height,_benchmarkTarget));
+                    }
+                }
+                bool asynchronous=deferredColor||candidate.IsD3D11AvCodec&&colorReady is not null;
+                var result=_backend.Decode(codec,unit,time,emit,hevc?_profile:0,pressure,asynchronous,colorReady);
                 DecodedPictures=_backend.DecodedPictures;
+                _performance.Input(DecodedPictures,pressure);
+                if(result is not null)_performance.Output(result.Width,result.Height);
                 if(candidate.Id=="libde265"&&DecodedPictures is >0&&_backend.CpuTiming is { } cpu)_tuning.Observe(cpu.Workers,cpu.NativeMs);
                 Format=_backend.Format+(_failure.Length==0?"":" · "+_failure);
-                if(result is not null||deferredColor&&candidate.Id=="libavcodec"&&DecodedPictures is >0){_missingOutputs=0;_firstMissing=0;_recoveryAttempts=0;}
+                if(result is not null||asynchronous&&candidate.IsAvCodec&&DecodedPictures is >0){_missingOutputs=0;_firstMissing=0;_recoveryAttempts=0;}
                 else if(emit)
                 {
                     long now=Environment.TickCount64;if(_missingOutputs++==0)_firstMissing=now;
-                    if((!deferredColor||candidate.Id!="libavcodec")&&_missingOutputs>=24||now-_firstMissing>=2500)throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"No picture output");
+                    if((!asynchronous||!candidate.IsAvCodec)&&_missingOutputs>=24||now-_firstMissing>=2500)throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"No picture output");
                 }
                 return result;
             }

@@ -60,6 +60,28 @@ internal static class VideoDecoderDialog
             lines.Add(T("Время на готовый кадр: ","Час на готовий кадр: ","Time per ready picture: ")+$"{p.Milliseconds:F2} ms");
             lines.Add(T("Первый кадр / P95 вызова: ","Перший кадр / P95 виклику: ","First picture / call P95: ")+$"{p.FirstPictureMs:F1} / {p.P95Ms:F1} ms");
         }
+        lines.Add(T("Нагрузочная проверка (локальный кеш):","Навантажувальна перевірка (локальний кеш):","Offline benchmark (local cache):"));
+        var offline=DecoderBenchmark.Results(c.Id,p.Codec).OrderBy(r=>r.Width).ThenBy(r=>r.Mode).ToArray();
+        if(offline.Length==0)lines.Add(T("Не измерена — запустите нагрузочную проверку.","Не виміряно — запустіть навантажувальну перевірку.","Not measured — run the benchmark."));
+        foreach(var r in offline)lines.Add(DecoderBenchmarkDialog.Detail(r));
+        lines.Add(T("Пригодность для реального потока (за текущий запуск программы):","Придатність для реального потоку (за поточний запуск програми):","Live stream suitability (this application run):"));
+        var observed=LiveDecoderPerformance.Samples(c.Id,p.Codec);
+        if(observed.Length==0)lines.Add(T("Не измерена. Тест 640 × 368 подтверждает только совместимость; запустите камеру с этим декодером и нужным разрешением.","Не виміряно. Тест 640 × 368 підтверджує лише сумісність; запустіть камеру з цим декодером і потрібною роздільністю.","Not measured. The 640 × 368 test verifies compatibility only; run the camera with this decoder at the required resolution."));
+        foreach(var m in observed)
+        {
+            string state=m.Status switch
+            {
+                "adequate"=>T("Достаточно","Достатньо","Adequate"),
+                "insufficient"=>T("Недостаточно","Недостатньо","Insufficient"),
+                "unstable"=>T("Нестабильно","Нестабільно","Unstable"),
+                "limited"=>T("FPS ограничен настройкой","FPS обмежено налаштуванням","FPS capped"),
+                "decode-only"=>T("Без readback","Без readback","Decode only"),
+                _=>T("Не измерено","Не виміряно","Not measured")
+            };
+            lines.Add($"{m.Width} × {m.Height} · {(m.Bits>0?m.Bits.ToString():"?")}-bit · {m.Readback} · {state}\n"+
+                T("Вход / декодировано / выдано: ","Вхід / декодовано / видано: ","Input / decoded / delivered: ")+$"{m.InputFps:F1} / {m.DecodedFps?.ToString("F1")??"—"} / {m.OutputFps:F1} FPS; "+
+                T("пропущено AU / очередь (пик): ","пропущено AU / черга (пік): ","skipped AUs / queue (peak): ")+$"{m.Skipped} / {m.QueueAge} ms; {m.Seconds:F1} s");
+        }
         lines.Add(T("Что делать: ","Що робити: ","What to do: ")+Advice(c,p.Codec,p));
         lines.Add(T("Технические данные: ","Технічні дані: ","Technical details: ")+p.Detail);
         return string.Join("\n",lines);
@@ -70,6 +92,8 @@ internal static class VideoDecoderDialog
         if(p.Passed)return T("Ничего устанавливать не нужно. Можно использовать этот декодер в профиле камеры. Время теста не гарантирует такую же скорость на 1080p.","Нічого встановлювати не потрібно. Можна використовувати цей декодер у профілі камери. Час тесту не гарантує таку саму швидкість на 1080p.","No installation required. Use this decoder in the camera profile. The test does not guarantee the same speed at 1080p.");
         string alternative=codec=="H264"?T(" Выберите работающий H.264 или режим «Автоматически»."," Виберіть робочий H.264 або режим «Автоматично»."," Choose a working H.264 decoder or Automatic."):
             T(" Для H.265 можно использовать встроенный libde265 (CPU), без покупки кодека."," Для H.265 можна використовувати вбудований libde265 (CPU), без купівлі кодека."," For H.265, use the bundled libde265 (CPU) without buying a codec.");
+        if(c.IsAvCodec&&p.Status==VideoProbeStatus.RuntimeMissing)return T("Установите FFmpeg в настройках сетевых камер и повторите проверку.","Встановіть FFmpeg у налаштуваннях мережевих камер і повторіть перевірку.","Install FFmpeg in network camera settings and retest.");
+        if(c.IsD3D11AvCodec)return T("Проверьте драйвер выбранного GPU и поддержку профиля. Системные HEVC Video Extensions не нужны для libavcodec. При необходимости выберите CPU или другой декодер.","Перевірте драйвер вибраного GPU та підтримку профілю. Системні HEVC Video Extensions не потрібні для libavcodec. За потреби виберіть CPU або інший декодер.","Check the selected GPU driver and profile support. System HEVC Video Extensions are not required by libavcodec. Use CPU or another decoder if needed.");
         if(p.Status==VideoProbeStatus.Unsupported&&c.Id=="libde265")return T("libde265 предназначен только для H.265. Для H.264 выберите другой декодер.","libde265 призначений лише для H.265. Для H.264 виберіть інший декодер.","libde265 supports H.265 only. Choose another decoder for H.264.");
         if(p.Status==VideoProbeStatus.Unsupported)return T("Установка кодека не добавит отсутствующий аппаратный профиль. Проверьте спецификацию GPU; если профиль действительно поддерживается, проверьте совместимый драйвер.","Встановлення кодека не додасть відсутній апаратний профіль. Перевірте специфікацію GPU; якщо профіль справді підтримується, перевірте сумісний драйвер.","Installing a codec cannot add a missing hardware profile. Check GPU specifications; if the profile is supported, check the compatible driver.")+alternative;
         if(p.Status==VideoProbeStatus.CodecMissing&&codec!="H264")return T("Для системного HEVC можно проверить HEVC Video Extensions в Microsoft Store (может быть платным). Это необязательно и не добавляет аппаратных возможностей GPU.","Для системного HEVC можна перевірити HEVC Video Extensions у Microsoft Store (може бути платним). Це необов’язково і не додає апаратних можливостей GPU.","For system HEVC, check HEVC Video Extensions in Microsoft Store (may be paid). This is optional and cannot add GPU hardware capabilities.")+alternative;
@@ -103,7 +127,15 @@ internal static class VideoDecoderDialog
         var status=new TextBlock{TextWrapping=TextWrapping.Wrap};header.Children.Add(status);
         var progressBar=new ProgressBar{Minimum=0,Maximum=1,Height=4,IsVisible=false};header.Children.Add(progressBar);
         var stack=new StackPanel{Spacing=6};root.Children.Add(new ScrollViewer{Content=stack,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalContentAlignment=HorizontalAlignment.Stretch});
+        var benchSize=new ComboBox{ItemsSource=DecoderBenchmark.Sizes.Select(s=>s.ToString()).ToArray(),SelectedIndex=3,MinWidth=145};
+        var benchButton=PrintDialogButtons.Create(T("Нагрузочная проверка…","Навантажувальна перевірка…","Benchmark…"),ActionIconVectors.Create(Icon.ArrowSync));
+        var benchRow=new WrapPanel();benchRow.Children.Add(benchSize);benchButton.Margin=new Thickness(5,0,0,0);benchRow.Children.Add(benchButton);stack.Children.Add(benchRow);
         var table=new StackPanel{Spacing=0};var tableCard=new Border{Padding=new Thickness(0),Child=table};tableCard.Classes.Add("settings-card");stack.Children.Add(tableCard);
+        var ffmpegTitle=new TextBlock{Text=T("FFmpeg — возможности библиотек","FFmpeg — можливості бібліотек","FFmpeg — library capabilities")};ffmpegTitle.Classes.Add("section-heading");
+        var ffmpegText=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12};
+        var ffmpegBody=new StackPanel{Spacing=4};ffmpegBody.Children.Add(ffmpegTitle);
+        ffmpegBody.Children.Add(new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11,Text=T("AVCodec — наличие декодера; AVCodecHWConfig — объявленная конфигурация; AVHWDeviceContext — создание GPU-контекста. Ни один из этих результатов не подтверждает декодирование кадров. D3D11VA проверяется отдельно в таблице реальным декодированием кадров.","AVCodec — наявність декодера; AVCodecHWConfig — оголошена конфігурація; AVHWDeviceContext — створення GPU-контексту. Жоден із цих результатів не підтверджує декодування кадрів. D3D11VA перевіряється окремо в таблиці реальним декодуванням кадрів.","AVCodec — decoder registration; AVCodecHWConfig — advertised configuration; AVHWDeviceContext — GPU context creation. None verifies picture decoding. D3D11VA is tested separately in the table by actual picture decoding.")});
+        ffmpegBody.Children.Add(ffmpegText);var ffmpegCard=new Border{Padding=new Thickness(7),Child=ffmpegBody};ffmpegCard.Classes.Add("settings-card");stack.Children.Add(ffmpegCard);
         var summary=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12};
         var summaryTitle=new TextBlock{Text=T("Итоги проверки","Підсумки перевірки","Test summary")};summaryTitle.Classes.Add("section-heading");
         var summaryBody=new StackPanel{Spacing=4};summaryBody.Children.Add(summaryTitle);summaryBody.Children.Add(summary);
@@ -136,7 +168,22 @@ internal static class VideoDecoderDialog
             var state=p?.Status??VideoProbeStatus.NotTested;
             var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5,HorizontalAlignment=HorizontalAlignment.Center};
             content.Children.Add(ActionIconVectors.Create(running?Icon.ArrowSync:StateIcon(state),14));
-            content.Children.Add(new TextBlock{Text=running?T("Проверяется…","Перевіряється…","Testing…"):p?.Passed==true?$"{p.Milliseconds:F1} ms":State(state),TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center,FontSize=12});
+            var live=LiveDecoderPerformance.Samples(c.Id,codec).FirstOrDefault();
+            string liveState=live?.Status switch
+            {
+                "adequate"=>T("Достаточно","Достатньо","Adequate"),
+                "insufficient"=>T("Медленно","Повільно","Slow"),
+                "unstable"=>T("Нестабильно","Нестабільно","Unstable"),
+                "limited"=>T("Лимит FPS","Ліміт FPS","FPS capped"),
+                "decode-only"=>T("Без readback","Без readback","Decode only"),
+                _=>T("FPS не измерен","FPS не виміряно","FPS not measured")
+            };
+            string liveText=live is null?liveState:live.Status=="decode-only"?$"{live.Width}×{live.Height}: {live.DecodedFps:F1} FPS · {liveState}":$"{live.Width}×{live.Height}: {live.OutputFps:F1}/{live.InputFps:F1} FPS · {liveState}";
+            string compatibility=State(state);
+            var target=DecoderBenchmark.Sizes[Math.Clamp(benchSize.SelectedIndex,0,DecoderBenchmark.Sizes.Length-1)];
+            var measured=DecoderBenchmark.DisplayResult(c.Id,codec,target.Width,target.Height);
+            string offlineText=measured is null?T("FPS не измерен","FPS не виміряно","FPS not measured"):measured.Valid?$"{measured.Fps:F1} FPS · {DecoderBenchmarkDialog.State(measured)}":DecoderBenchmarkDialog.State(measured);
+            content.Children.Add(new TextBlock{Text=running?T("Проверяется…","Перевіряється…","Testing…"):compatibility+"\n"+offlineText,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center,FontSize=12});
             cell.Content=content;ToolTip.SetTip(cell,running?T("Идёт тестирование","Триває тестування","Test in progress"):State(state)+"\n"+Explanation(state));
             if(selected is { } key&&key.Id==c.Id&&key.Codec==codec)ShowDetail(c,codec);
         }
@@ -189,9 +236,19 @@ internal static class VideoDecoderDialog
             if(busy)return;busy=true;int id=++run;repeat.IsEnabled=false;copy.IsEnabled=false;close.IsEnabled=false;stop.IsVisible=true;stop.IsEnabled=true;cancel=new();
             done=total=0;stage=T("Поиск декодеров…","Пошук декодерів…","Discovering decoders…");watch.Restart();timer.Start();UpdateStatus();
             progressBar.IsVisible=true;progressBar.IsIndeterminate=true;progressBar.Value=0;completed.Clear();selected=null;table.Children.Clear();cells.Clear();candidates=[];summary.Text="";summaryCard.IsVisible=false;detailText.Text="";help.IsVisible=false;helpUrl=null;
+            ffmpegText.Text=T("Ожидание проверки…","Очікування перевірки…","Awaiting inspection…");
             try
             {
                 var token=cancel.Token;var inventory=await Task.Run(VideoDecoderManager.Candidates,token);token.ThrowIfCancellationRequested();BuildTable(inventory);
+                stage=T("Проверка FFmpeg…","Перевірка FFmpeg…","Inspecting FFmpeg…");UpdateStatus();
+                var ffmpeg=await Task.Run(()=>FfmpegRuntime.InspectInstalled(token),token);token.ThrowIfCancellationRequested();
+                ffmpegText.Text=ffmpeg.Status switch
+                {
+                    "ok"=>ffmpeg.Report,
+                    "missing"=>T("Установите актуальный FFmpeg в Настройки → Сетевые камеры → Управление.","Установіть актуальний FFmpeg у Налаштування → Мережеві камери → Керування.","Install the current FFmpeg in Settings → Network cameras → Manage."),
+                    "busy"=>T("FFmpeg занят. Остановите камеру или дождитесь завершения установки и повторите проверку.","FFmpeg зайнятий. Зупиніть камеру або дочекайтеся завершення встановлення й повторіть перевірку.","FFmpeg is busy. Stop the camera or finish installation and retest."),
+                    _=>T("Ошибка загрузки DLL. Переустановите FFmpeg: ","Помилка завантаження DLL. Перевстановіть FFmpeg: ","DLL load failed. Reinstall FFmpeg: ")+ffmpeg.Report
+                };
                 total=inventory.Length*3;progressBar.Maximum=Math.Max(1,total);progressBar.IsIndeterminate=false;
                 stage=T("Проверка кеша и возможностей…","Перевірка кешу й можливостей…","Checking cache and capabilities…");UpdateStatus();
                 var updates=new Progress<VideoDecoderProgress>(p=>
@@ -203,7 +260,7 @@ internal static class VideoDecoderDialog
                 });
                 var results=await Task.Run(()=>VideoDecoderManager.ProbeAll(force,token,inventory,updates),token);token.ThrowIfCancellationRequested();
                 foreach(var p in results)Accept(p);done=completed.Count;progressBar.Value=done;BuildSummary();
-                report=string.Join("\n\n",candidates.SelectMany(c=>codecs.Select((codec,i)=>Details(c,labels[i],completed.GetValueOrDefault((c.Id,codec))))));copy.IsEnabled=true;
+                report=string.Join("\n\n",candidates.SelectMany(c=>codecs.Select((codec,i)=>Details(c,labels[i],completed.GetValueOrDefault((c.Id,codec))))))+"\n\n"+ffmpegTitle.Text+"\n"+ffmpegText.Text;copy.IsEnabled=true;
                 if(selected is null)detailText.Text=T("Выберите результат в таблице, чтобы увидеть конкретные действия.","Виберіть результат у таблиці, щоб побачити конкретні дії.","Select a result in the table for specific next steps.");
                 status.Text=T("Проверка завершена","Перевірку завершено","Decoder checks completed")+$" · {done}/{total} · {watch.Elapsed:mm\\:ss}";
             }
@@ -211,6 +268,18 @@ internal static class VideoDecoderDialog
             catch(Exception ex){status.Text=T("Не удалось завершить проверку: ","Не вдалося завершити перевірку: ","Could not complete test: ")+ex.GetType().Name;}
             finally{timer.Stop();watch.Stop();cancel?.Dispose();cancel=null;busy=false;repeat.IsEnabled=true;close.IsEnabled=true;stop.IsVisible=false;progressBar.IsVisible=false;}
         }
+        void RefreshBenchCells()
+        {
+            foreach(var c in candidates)foreach(var codec in codecs)SetCell(c,codec,completed.GetValueOrDefault((c.Id,codec)));
+            if(completed.Count>0)report=string.Join("\n\n",candidates.SelectMany(c=>codecs.Select((codec,i)=>Details(c,labels[i],completed.GetValueOrDefault((c.Id,codec))))))+"\n\n"+ffmpegTitle.Text+"\n"+ffmpegText.Text;
+        }
+        benchSize.SelectionChanged+=(_,_)=>{if(!busy)RefreshBenchCells();};
+        benchButton.Click+=async (_,_)=>
+        {
+            if(busy||candidates.Length==0)return;
+            await DecoderBenchmarkDialog.Show(win,candidates,selected?.Id,selected?.Codec,Math.Clamp(benchSize.SelectedIndex,0,DecoderBenchmark.Sizes.Length-1));
+            RefreshBenchCells();
+        };
         repeat.Click+=async (_,_)=>await Refresh(true);stop.Click+=(_,_)=>{stop.IsEnabled=false;cancel?.Cancel();stage=T("Отмена после текущего вызова декодера…","Скасування після поточного виклику декодера…","Canceling after the current decoder call…");UpdateStatus();};close.Click+=(_,_)=>win.Close();
         win.Closing+=(_,e)=>{if(busy){e.Cancel=true;cancel?.Cancel();stage=T("Отмена после текущего вызова декодера…","Скасування після поточного виклику декодера…","Canceling after the current decoder call…");UpdateStatus();}};
         win.Opened+=async (_,_)=>await Refresh(false);

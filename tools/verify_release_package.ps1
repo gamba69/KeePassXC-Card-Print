@@ -31,21 +31,14 @@ try {
         try {
             $names = @($archive.Entries | ForEach-Object { $_.FullName })
             foreach ($required in @('KeePassXCCardPrint.exe', 'KpcXpsBridge.dll',
-                'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'KpcVideoBridge.dll', 'libde265.dll',
-                'KpcVendorVideo.dll', 'libvpl.dll', 'KpcSrtBridge.dll')) {
+                'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'KpcVideoBridge.dll', 'KpcSrtBridge.dll')) {
                 if ($names -cnotcontains $required) { throw "Missing packaged file: $required" }
             }
             $noticeEntry = $archive.GetEntry('THIRD_PARTY_NOTICES.md')
             $noticeReader = [System.IO.StreamReader]::new($noticeEntry.Open())
             try { $noticeText = $noticeReader.ReadToEnd() }
             finally { $noticeReader.Dispose() }
-            foreach ($requiredNotice in @('## libde265 1.1.3 - COPYING',
-                'GNU LESSER GENERAL PUBLIC LICENSE', 'GNU GENERAL PUBLIC LICENSE',
-                '## Intel oneVPL - LICENSE', '## Intel oneVPL - third-party-programs.txt',
-                '## AMD AMF - LICENSE', '## NVIDIA - dynlink_cuda.h',
-                '## NVIDIA - dynlink_cuviddec.h', '## NVIDIA - dynlink_nvcuvid.h',
-                'https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz',
-                'tools/build-libde265.ps1', '## SRT dependency - libsrt',
+            foreach ($requiredNotice in @('## SRT dependency - libsrt',
                 '## SRT dependency - openssl', 'tools/build-srt.ps1',
                 'ed403b337098c6dab8fbdf4dfdba9ec89612eb27')) {
                 if (-not $noticeText.Contains($requiredNotice)) { throw "Missing video license/source notice: $requiredNotice" }

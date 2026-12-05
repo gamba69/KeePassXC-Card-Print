@@ -170,7 +170,7 @@ internal static class ScannerSelfTests
             var srt=new NetworkCameraProfile{Name="SRT",Address="srt://127.0.0.1:9000",Engine="srt"};
             Require(srt.Validate(out _)&&!srt.SrtEncrypted&&!srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"SRT native plaintext caller");
             srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
-            srt.Engine="ffmpeg";Require(srt.Validate(out _)&&srt.UsesFfmpeg&&!srt.UsesNativeVideoDecoder,"SRT optional FFmpeg caller");
+            srt.Engine="ffmpeg";Require(!srt.Validate(out _),"Retired CLI rejected");srt.Engine="srt";
             var srtArgs=NetworkCameraSource.SrtInputOptions(srt);
             Require(srtArgs.Contains("-enforced_encryption")&&srtArgs[Array.IndexOf(srtArgs,"-enforced_encryption")+1]=="1"&&
                 srtArgs[Array.IndexOf(srtArgs,"-passphrase")+1]==srt.SrtPassphrase&&srtArgs.Contains("500000"),"SRT enforced encryption and latency");
@@ -194,7 +194,7 @@ internal static class ScannerSelfTests
                 !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Error),true,false)&&
                 !NetworkCameraSource.MayRetryFfmpegStartup(new OperationCanceledException(),false,true),"FFmpeg startup fallback never bypasses security or cancellation");
             srt.SrtPassphrase="short";Require(!srt.Validate(out _),"SRT rejects short password");
-            foreach(string engineId in new[]{"srt","ffmpeg"})
+            foreach(string engineId in new[]{"srt"})
             {
                 srt.Engine=engineId;
                 foreach(int count in new[]{0,9,10,64,65,80,81})
@@ -221,7 +221,7 @@ internal static class ScannerSelfTests
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
             SrtDemuxSelfTests.Run();
             IndependentVideoFrameSelfTests.Run();
-            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();VideoBitmapBuffer.Verify();
+            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveDecoderPerformance.Verify();DecoderBenchmark.Verify();BenchmarkStreamFormat.Verify();VideoBitmapBuffer.Verify();
             using(var wakeQueue=new SrtAccessUnitQueue())
             {
                 wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);
@@ -240,7 +240,7 @@ internal static class ScannerSelfTests
             profile.Pin=new string('A',64);Require(profile.Validate(out _),"built-in RTSPS exact pin");
             profile.Engine="ffmpeg";Require(!profile.Validate(out _),"FFmpeg cannot silently discard RTSPS pin");
             profile.Pin="";profile.AllowPlaintext=false;Require(!profile.Validate(out _),"FFmpeg unverified transport requires explicit consent");
-            profile.AllowPlaintext=true;Require(profile.Validate(out _),"explicit FFmpeg demo mode");profile.Engine="sharp";
+            profile.AllowPlaintext=true;Require(!profile.Validate(out _),"Retired CLI rejected even with consent");profile.Engine="sharp";
             var annex=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0x65,0x11}],[new byte[]{0x67,0x22}]);
             Require(annex.SequenceEqual(new byte[]{0,0,0,1,0x67,0x22,0,0,0,1,0x65,0x11}),"Annex B keyframe with SDP parameter sets");
             var alreadyPrefixed=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0,0,0,1,0x65,0x11}],[new byte[]{0,0,1,0x67,0x22}]);
@@ -251,7 +251,8 @@ internal static class ScannerSelfTests
             Require(AdaptiveVideoDecoder.Inspect(inBand,true).Key,"prefixed HEVC keyframe detection");
             Require(VideoDecoderManager.Plan("software",true,"H265",1).All(c=>!c.Hardware),"software-only decoder policy");
             Require(VideoDecoderManager.Plan("hardware",true,"H265",1).All(c=>c.Hardware),"hardware-only decoder policy");
-            Require(VideoDecoderManager.Plan("libde265",false,"H264",0).Length==0,"manual decoder without fallback");
+            Require(VideoDecoderManager.Candidates().All(c=>c.IsAvCodec),"FFmpeg-only inventory");
+            Require(VideoDecoderManager.NormalizeSelection("libde265")=="libavcodec"&&VideoDecoderManager.NormalizeSelection("mf-gpu-0-1234")=="ffmpeg-d3d11va-0-1234","Legacy decoder migration");
             var candidates=new[]{new VideoDecoderCandidate("gpu","GPU",1,0,true,1),new VideoDecoderCandidate("cpu","CPU",2,-1,false)};
             var probes=new[]{new VideoDecoderProbe("gpu","H264",true,24,80,"",VideoProbeStatus.Working,P95Ms:90,Inputs:24),new VideoDecoderProbe("cpu","H264",true,24,10,"",VideoProbeStatus.Working,P95Ms:12,Inputs:24)};
             Require(VideoDecoderManager.Rank(candidates,probes,"auto",false,"H264").First().Id=="cpu","fastest decoder wins independent of hardware");
@@ -358,57 +359,12 @@ internal static class ScannerSelfTests
                 using var embeddedReader=new NetworkCameraReader(new MemoryStream(embedded));
                 Require(embeddedReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"embedded JPEG thumbnail not truncated");
             }
-            // Generated 160x96 constrained-baseline Annex B, 10 fps, 48 consecutive
-            // access units, IDR every 12 frames, no B frames. Alternating black/white
-            // halves. Never recycle predicted pictures out of their coded order.
-            // Verify live output before end-of-stream; draining alone cannot prove
-            // that the live camera works. Keep the real Windows test mandatory if
-            // a system H.264 decoder exists.
-            string mfStatus="not packaged";
-            if(File.Exists(Path.Combine(AppContext.BaseDirectory,"KpcVideoBridge.dll")))
-                mfStatus=Task.Run(()=>
-                {
-                    using var mf=new MediaFoundationVideoDecoder();
-                    if(!mf.Initialize("H264"))
-                    {
-                        if(mf.LastHResult==MediaFoundationVideoDecoder.CodecNotFound)return "system H.264 decoder unavailable";
-                        throw new InvalidOperationException($"Media Foundation H.264 open: HRESULT=0x{mf.LastHResult:X8}");
-                    }
-                    var frames=HevcDecoderSelfTests.H264;
-                    int decoded=0,first=-1;bool normal=false,inverted=false;
-                    for(int i=0;i<frames.Length;i++)
-                    {
-                        SKBitmap? pixels;
-                        try{pixels=mf.Decode("H264",Convert.FromBase64String(frames[i]),i*1_000_000L,true);}
-                        catch(NetworkCameraException)
-                        {throw new InvalidOperationException($"Media Foundation H.264 input {i+1}/{frames.Length}, decoded={decoded}, HRESULT=0x{mf.LastHResult:X8}");}
-                        if(pixels is null)continue;
-                        if(first<0)first=i+1;
-                        using var picture=pixels;
-                        Require((picture.Width,picture.Height)==(160,96),"Media Foundation H.264 dimensions");
-                        var left=picture.GetPixel(40,48).Red;var right=picture.GetPixel(120,48).Red;
-                        normal|=left<50&&right>200;inverted|=left>200&&right<50;
-                        decoded++;
-                    }
-                    Require(decoded>=2&&normal&&inverted,$"Media Foundation synthetic H.264 stream: input={frames.Length}, decoded={decoded}, first={first}, normal={normal}, inverted={inverted}, HRESULT=0x{mf.LastHResult:X8}");
-                    return $"H.264 decoded {decoded}/{frames.Length}; first output at input {first}";
-                }).GetAwaiter().GetResult();
-            string hevcStatus="not packaged";
-            if(File.Exists(Path.Combine(AppContext.BaseDirectory,"KpcVideoBridge.dll")))
+            // FFmpeg is optional in the build environment; test only the production registry.
+            if(NetworkFfmpegManager.IsReady)
             {
-                Require(File.Exists(Path.Combine(AppContext.BaseDirectory,"libde265.dll")),"Bundled HEVC decoder missing");
-                try{hevcStatus=HevcDecoderSelfTests.Run();}
-                catch(NetworkCameraException ex){throw new InvalidOperationException("HEVC self-test: "+ex.Detail);}
+                var result=Task.Run(()=>VideoDecoderManager.ProbeAll(true,CancellationToken.None)).GetAwaiter().GetResult();
+                Require(result.All(r=>VideoDecoderManager.Candidates().Any(c=>c.Id==r.Id)),"FFmpeg-only probes");
             }
-            // The direct GPU bridge and dispatcher must load even without a GPU.
-            // Driver-specific frame tests are performed by the decoder diagnostics.
-            foreach(var (fixture,hevc) in new[]{(DecoderProbeFixtures.H264,false),(DecoderProbeFixtures.Main8,true),(DecoderProbeFixtures.Main10,true)})
-            {
-                Require(VendorStreamSize.TryRead(Convert.FromBase64String(fixture[0]),hevc,out uint w,out uint h)&&
-                    w==DecoderProbeFixtures.Width&&h==DecoderProbeFixtures.Height,"Vendor decoder SPS dimensions");
-            }
-            Require(!VendorStreamSize.TryRead([0,0,0,1,0x67],false,out _,out _),"Vendor decoder rejects truncated SPS");
-            if(File.Exists(Path.Combine(AppContext.BaseDirectory,"KpcVideoBridge.dll")))VendorVideoDecoder.VerifyPackagedBridge();
             // Exercise the actual packaged native PDF library and decoder on synthetic data.
             using var output = new MemoryStream();
             using (var pdf = SKDocument.CreatePdf(output) ?? throw new InvalidOperationException())
@@ -422,7 +378,7 @@ internal static class ScannerSelfTests
             hits = ScannerDecoder.Decode(pageImage);
             try { Require(hits.Count == 1 && hits[0].Payload.Text == "scanner self-test", "PDF QR round trip"); }
             finally { foreach (var hit in hits) hit.Dispose(); }
-            Report = "PASS: TOTP, recognition filter, QR round trip, inversion, faint and dense QR, multiple QR, diagnostics, camera quality metrics, PDF QR round trip, rolling statistics, ROI, geometry, network profile policy, TLS pinning, engine selection, RTP access-unit assembly, image framing, vendor bridge exports and SPS dimensions. Media Foundation: " + mfStatus + ". HEVC: " + hevcStatus + ". Density sweep: " + string.Join("; ",sweep);
+            Report = "PASS: TOTP, recognition filter, QR round trip, inversion, faint and dense QR, multiple QR, diagnostics, camera quality metrics, PDF QR round trip, rolling statistics, ROI, geometry, network profile policy, TLS pinning, engine selection, RTP access-unit assembly, image framing, FFmpeg-only decoder inventory. Density sweep: " + string.Join("; ",sweep);
             return 0;
         }
         catch (Exception e) { Report = "FAIL: " + e.GetType().Name + ": " + (e is InvalidOperationException ? e.Message : "scanner test error"); return 1; }

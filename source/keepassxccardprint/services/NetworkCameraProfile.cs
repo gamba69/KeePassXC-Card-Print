@@ -26,7 +26,8 @@ internal sealed class NetworkCameraProfile
     public string WebRtcSignaling { get; set; } = "";
     public string WebRtcCodec { get; set; } = "auto";
     public string WebRtcCaCertificate { get; set; } = ""; // verified CA DER, base64; inside the device-local DPAPI profile
-    public string Decoder { get; set; } = "auto";
+    private string _decoder="auto";
+    public string Decoder { get=>_decoder; set=>_decoder=VideoDecoderManager.NormalizeSelection(value); }
     public bool DecoderFallback { get; set; } = false;
     public bool RtspUdp { get; set; } // plaintext RTSP only; never available for RTSPS
     public string SrtPassphrase { get; set; } = ""; // separate DPAPI-protected field, never part of the saved URL
@@ -95,11 +96,11 @@ internal sealed class NetworkCameraProfile
             parsed.HostNameType == UriHostNameType.Unknown || parsed.Port == 0 || Fps is < 0 or > 30 || TimeoutSeconds is < 3 or > 60 ||
             User.Any(char.IsControl) || Password.Any(char.IsControl) || (User.Length == 0 && Password.Length > 0) ||
             User.Contains(':') || (parsed.Scheme is "http" or "rtsp") && !AllowPlaintext) return false;
-        if (Engine is not ("sharp" or "ffmpeg" or "srt")) return false;
+        if (Engine is not ("sharp" or "srt")) return false;
         if (parsed.Scheme=="srt")
         {
             // Only a caller endpoint; never allow URI options to override encryption or mode.
-            if(WebRtc||Engine is not ("srt" or "ffmpeg")||!ValidSrtEndpoint(parsed)||
+            if(WebRtc||Engine!="srt"||!ValidSrtEndpoint(parsed)||
                 User.Length!=0||Password.Length!=0||RtspUdp||
                 Pin.Length!=0||CaFile.Length!=0||WebRtcCaCertificate.Length!=0||
                 SrtLatencyMs is <20 or >10000||!ValidSrtPassphrase(SrtPassphrase))return false;
@@ -111,7 +112,6 @@ internal sealed class NetworkCameraProfile
         if (WebRtc && (parsed.Scheme != "https" || AllowPlaintext || RtspUdp || Engine != "sharp")) return false;
         if (WebRtcCaCertificate.Length != 0 && (!WebRtc || !WebRtcNetworkCameraSource.ValidStoredCa(WebRtcCaCertificate,Pin))) return false;
         if (!VideoDecoderManager.ValidSelection(Decoder)) return false;
-        if (Engine=="ffmpeg" && parsed.Scheme=="rtsps" && !AllowPlaintext) return false;
         if (RtspUdp && parsed.Scheme != "rtsp") return false;
         if (Pin.Length != 0 && (!(parsed.Scheme == "https" || parsed.Scheme == "rtsps" && Engine == "sharp") || Pin.Length != 64 || !Pin.All(Uri.IsHexDigit))) return false;
         if (Pin.Length != 0 && CaFile.Length != 0) return false;
@@ -152,7 +152,12 @@ internal static class NetworkCameraProfiles
         if (new FileInfo(fileName).Length > 256 * 1024) throw new IOException("Profile store too large.");
         var encrypted = File.ReadAllBytes(fileName);
         var plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
-        try { return JsonSerializer.Deserialize(plain, NetworkCameraJson.Default.ListNetworkCameraProfile) ?? []; }
+        try
+        {
+            var profiles=JsonSerializer.Deserialize(plain, NetworkCameraJson.Default.ListNetworkCameraProfile) ?? [];
+            foreach(var profile in profiles)if(profile.Engine=="ffmpeg")profile.Engine=profile.Srt?"srt":"sharp";
+            return profiles;
+        }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
     internal static void Save(List<NetworkCameraProfile> profiles) => SaveTo(FileName, profiles);

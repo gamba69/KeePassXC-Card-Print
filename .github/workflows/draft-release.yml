@@ -141,22 +141,6 @@ jobs:
           key: kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcVideoBridge.cpp') }}-${{ steps.runner-image.outputs.version }}
           restore-keys: |
             kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore libde265 cache
-        uses: actions/cache/restore@v4
-        id: cache-libde265
-        with:
-          path: .build-cache/native/libde265
-          key: kpc-v2-libde265-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-libde265.ps1') }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: |
-            kpc-v2-libde265-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore vendor-video cache
-        uses: actions/cache/restore@v4
-        id: cache-vendor-video
-        with:
-          path: .build-cache/native/vendor-video
-          key: kpc-v2-vendor-video-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-vendor-video.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcVendorVideo.cpp') }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: |
-            kpc-v2-vendor-video-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore srt-openssl cache
         uses: actions/cache/restore@v4
         id: cache-srt-openssl
@@ -181,14 +165,6 @@ jobs:
           key: kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-srt.ps1', 'tools/triplets/**') }}
           restore-keys: |
             kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore libde265-download cache
-        uses: actions/cache/restore@v4
-        id: cache-libde265-download
-        with:
-          path: .build-cache/downloads
-          key: kpc-v2-libde265-download-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-libde265.ps1') }}
-          restore-keys: |
-            kpc-v2-libde265-download-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore hyphenation cache
         uses: actions/cache/restore@v4
         id: cache-hyphenation

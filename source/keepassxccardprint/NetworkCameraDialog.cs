@@ -41,12 +41,12 @@ internal static class NetworkCameraDialog
         var srtEngine=new ComboBox{ItemsSource=new[]{"Haivision SRT"},SelectedIndex=0};
         void RefreshSrtEngine(bool keepFfmpeg)
         {
-            srtEngine.ItemsSource=NetworkFfmpegManager.IsReady||keepFfmpeg?new[]{"Haivision SRT","FFmpeg"}:new[]{"Haivision SRT"};
-            srtEngine.SelectedIndex=keepFfmpeg?1:0;
+            srtEngine.ItemsSource=new[]{"Haivision SRT"};
+            srtEngine.SelectedIndex=0;
         }
         var allow=new CheckBox{Content=T("Разрешить незашифрованное HTTP / RTSP","Дозволити незашифроване HTTP / RTSP","Allow unencrypted HTTP / RTSP")};
         var udp=new CheckBox{Content=T("RTSP: RTP через UDP (если TCP не поддерживается)","RTSP: RTP через UDP (якщо TCP не підтримується)","RTSP: RTP over UDP (if TCP is unsupported)")};
-        var engine=new ComboBox{ItemsSource=new[]{"SharpRTSP","FFmpeg"},SelectedIndex=0};
+        var engine=new ComboBox{ItemsSource=new[]{"SharpRTSP"},SelectedIndex=0};
         var transport=new ComboBox{ItemsSource=new[]{"HTTP","HTTPS","RTSP","RTSPS","WebRTC","SRT"},SelectedIndex=3};
         bool syncingProtocol=false;
         var signaling=new ComboBox{ItemsSource=new[]{T("WHEP — стандартная сигнализация","WHEP — стандартна сигналізація","WHEP — standard signaling"),"Guardian Eye — JSON ICE"},SelectedIndex=0};
@@ -155,7 +155,7 @@ internal static class NetworkCameraDialog
         void Security()
         {
             Uri.TryCreate(address.Text,UriKind.Absolute,out var uri);string scheme=SelectedScheme();
-            bool web=transport.SelectedIndex==4;bool rtsp=scheme is "rtsp" or "rtsps";bool srt=scheme=="srt";bool ffmpeg=srt?srtEngine.SelectedIndex==1:rtsp&&engine.SelectedIndex==1;
+            bool web=transport.SelectedIndex==4;bool rtsp=scheme is "rtsp" or "rtsps";bool srt=scheme=="srt";bool ffmpeg=false;
             srtBox.IsVisible=srt;
             if(user.Parent is Control userRow)userRow.IsVisible=!srt;
             if(password.Parent is Control passwordRow)passwordRow.IsVisible=!srt;
@@ -163,7 +163,7 @@ internal static class NetworkCameraDialog
             signalingHint.Text=signaling.SelectedIndex==1?
                 T("WebRTC + расширение Guardian Eye: HTTPS, CSRF и двусторонний JSON ICE.","WebRTC + розширення Guardian Eye: HTTPS, CSRF і двосторонній JSON ICE.","WebRTC + Guardian Eye extension: HTTPS, CSRF and bidirectional JSON ICE."):
                 T("WebRTC + WHEP: прямой HTTPS-адрес сеанса, полный SDP с ICE-кандидатами.","WebRTC + WHEP: пряма HTTPS-адреса сеансу, повний SDP з ICE-кандидатами.","WebRTC + WHEP: direct HTTPS session endpoint, complete SDP with ICE candidates.");
-            codecBox.IsVisible=web;engineBox.IsVisible=rtsp||web||srt;engine.IsEnabled=!web&&!srt; if(engine.Parent is Control engineRow)engineRow.IsVisible=!web&&!srt;if(srtEngine.Parent is Control srtEngineRow)srtEngineRow.IsVisible=srt;decoderBox.IsVisible=(rtsp||web||srt)&&!ffmpeg;ffmpegActions.IsVisible=ffmpeg;engineStatus.IsVisible=ffmpeg;engineStatus.Text=ffmpeg?FfmpegComponentDialog.Status():"";
+            codecBox.IsVisible=web;engineBox.IsVisible=rtsp||web||srt;engine.IsEnabled=false;if(engine.Parent is Control engineRow)engineRow.IsVisible=false;if(srtEngine.Parent is Control srtEngineRow)srtEngineRow.IsVisible=false;decoderBox.IsVisible=rtsp||web||srt;ffmpegActions.IsVisible=decoderBox.IsVisible;engineStatus.IsVisible=decoderBox.IsVisible;engineStatus.Text=FfmpegComponentDialog.Status();
             pinBox.IsVisible=web||scheme=="https"||scheme=="rtsps";pin.IsEnabled=scheme!="rtsps"||!ffmpeg||!string.IsNullOrWhiteSpace(pin.Text);caBox.IsVisible=!web&&scheme=="rtsps";probe.IsVisible=web||scheme=="https";probe.IsEnabled=uri?.Scheme=="https";allow.IsVisible=scheme=="rtsps"&&ffmpeg;allow.Content=T("Разрешить непроверенный медиатранспорт FFmpeg (только демо)","Дозволити неперевірений медіатранспорт FFmpeg (лише демо)","Allow unverified FFmpeg transport (demo only)");udp.IsVisible=!web&&scheme=="rtsp";
             address.PlaceholderText=transport.SelectedIndex switch{0=>"http://192.168.1.10:8080/…",1=>"https://192.168.1.10:8443/…",2=>"rtsp://192.168.1.10:554/…",3=>"rtsps://192.168.1.10:322/…",5=>"srt://192.168.1.10:9000",_=>signaling.SelectedIndex==1?"https://192.168.1.10:8443/ge/webrtc/":"https://192.168.1.10:8443/whep"};
             bool plain=(scheme is "http" or "rtsp")||srt&&string.IsNullOrEmpty(srtPass.Text);
@@ -218,7 +218,7 @@ internal static class NetworkCameraDialog
             if(web&&signaling.SelectedIndex==1&&!NetworkCameraProfile.IsGuardianEyeViewer(uri))
             {feedback.Text=T("Для Guardian Eye укажите HTTPS-адрес страницы /ge/webrtc/ с завершающим слешем.","Для Guardian Eye вкажіть HTTPS-адресу сторінки /ge/webrtc/ із завершальним слешем.","For Guardian Eye, enter the HTTPS viewer URL /ge/webrtc/ with a trailing slash.");return null;}
             var p=new NetworkCameraProfile{Id=id,Name=name.Text?.Trim()??"",Address=raw,User=srt?"":user.Text??"",Password=srt?"":password.Text??"",SrtPassphrase=srt?srtPass.Text??"":"",SrtLatencyMs=(int)(srtLatency.Value??500),AllowPlaintext=srt?string.IsNullOrEmpty(srtPass.Text):!web&&((uri.Scheme is "http" or "rtsp")||uri.Scheme=="rtsps"&&engine.SelectedIndex==1&&allow.IsChecked==true),WebRtc=web,WebRtcCodec=codec.SelectedIndex==1?"h264":codec.SelectedIndex==2?"h265":"auto",
-                Engine=srt?(srtEngine.SelectedIndex==1?"ffmpeg":"srt"):!web&&(uri.Scheme is "rtsp" or "rtsps")&&engine.SelectedIndex==1?"ffmpeg":"sharp",Decoder=DecoderId(),DecoderFallback=decoder.SelectedIndex<0?initial?.DecoderFallback==true:decoderFallback.IsChecked==true,Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
+                Engine=srt?"srt":"sharp",Decoder=DecoderId(),DecoderFallback=decoder.SelectedIndex<0?initial?.DecoderFallback==true:decoderFallback.IsChecked==true,Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
             p.WebRtcCaCertificate=web?webCaData:"";
             p.WebRtcSignaling=web?(signaling.SelectedIndex==1?"guardian-eye":"whep"):"";
             if(p.Name.Length==0)p.Name=uri?.Host??"Camera";

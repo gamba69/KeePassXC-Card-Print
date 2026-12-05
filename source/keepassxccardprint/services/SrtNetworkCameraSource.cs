@@ -127,12 +127,16 @@ internal static class SrtNetworkCameraSource
                     double inputFps=(stats.Ingress-priorIngress)*1000d/Math.Max(1,now-priorAt);priorIngress=stats.Ingress;priorAt=now;
                     string detail=FormattableString.Invariant($"SRT PIPE queue age {stats.Age} ms / depth {stats.Count} · ingress {inputFps:F1} fps / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable} · units {processed} / decoded {decoded} / output {pictures} · demux {Volatile.Read(ref demuxTotal):F1} ms / decode {decodeTotal:F1} ms · discontinuities {resets}");
                     if(cpu is { } c)detail+=FormattableString.Invariant($" · CPU workers {c.Workers} / native {c.NativeMs:F1} ms / color {c.ColorMs:F1} ms");
+                    decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
                     diagnostic?.Invoke(detail+accessUnits.Structure()+governor.Report()+decoder.ColorReport);
                 }
                 if(decoder.TakeReadyColor() is { } ready)
                 {
                     if(!accessUnits.IsCurrent(epoch)){ScannerPixels.ClearAndDispose(ready);continue;}
                     long presented=watch.ElapsedMilliseconds;
+                    // An asynchronous fixed-FPS GPU pipeline may finish multiple queued pictures.
+                    // Enforce the output cap at publication as well as at submission.
+                    if(p.Fps>0&&lastOutput>=0&&presented-lastOutput<1000d/p.Fps){ScannerPixels.ClearAndDispose(ready);continue;}
                     double interval=lastOutput<0?presented:presented-lastOutput;
                     lastOutput=presented;deadline=presented+p.TimeoutSeconds*1000L;recoveriesWithoutPicture=0;
                     pictures++;governor.Published(presented,decoder.OutputTime);
@@ -147,7 +151,14 @@ internal static class SrtNetworkCameraSource
                 }
                 if(unit.Epoch!=epoch)
                 {
-                    if(epoch>=0){decoder.Dispose();decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec,tuning);resets++;}
+                    if(epoch>=0)
+                    {
+                        // Keep a healthy GPU device across verified random-access epochs.
+                        // Preserve the original CPU and legacy decoder recovery policy.
+                        if(!decoder.TryRecoverHardwareAtRandomAccess())
+                        {decoder.Dispose();decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec,tuning);}
+                        resets++;
+                    }
                     epoch=unit.Epoch;
                     diagnostic?.Invoke("SRT STAGE random access picture");
                 }
