@@ -95,7 +95,7 @@ internal static class FfmpegComponentDialog
         var close=PrintDialogButtons.Create(T("Закрыть","Закрити","Close"),ActionIconVectors.Create(Icon.Dismiss));close.HorizontalAlignment=HorizontalAlignment.Right;close.Margin=new Thickness(0,8,0,0);
         DockPanel.SetDock(close,Dock.Bottom);root.Children.Add(close);close.Click+=(_,_)=>win.Close();
         var text=new TextBox{Text=report,IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.NoWrap,FontFamily=new FontFamily("Consolas, monospace"),FontSize=12};
-        ScrollViewer.SetHorizontalScrollBarVisibility(text,Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);ScrollViewer.SetVerticalScrollBarVisibility(text,Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);root.Children.Add(text);
+        ScrollViewer.SetHorizontalScrollBarVisibility(text,Avalonia.Controls.Primitives.ScrollBarVisibility.Visible);ScrollViewer.SetVerticalScrollBarVisibility(text,Avalonia.Controls.Primitives.ScrollBarVisibility.Visible);root.Children.Add(text);
         await win.ShowDialog(owner);
     }
 }

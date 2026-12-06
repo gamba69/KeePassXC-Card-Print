@@ -97,6 +97,32 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             return ((delegate* unmanaged[Cdecl]<byte*, nint>)NativeLibrary.GetExport(_codec, "avcodec_find_decoder_by_name"))(p);
     }
 
+    // Registration only: no AVHWDeviceContext or picture is created here.
+    // A positive result is never proof of profile or physical-device support.
+    internal string? CompatibilityIssue(string codec,VideoHardwareInterface? entry)
+    {
+        string name=entry?.DecoderName(codec)??codec;
+        nint decoder=FindDecoder(name);
+        if(decoder==0)return "decoder not registered: "+name;
+        if(entry is null)return null;
+        var iterate=(delegate* unmanaged[Cdecl]<int,int>)NativeLibrary.GetExport(_util,"av_hwdevice_iterate_types");
+        int type=0,target=0;
+        for(int i=0;i<64;i++)
+        {
+            type=iterate(type);if(type==0)break;
+            if(DeviceName(type)==entry.DeviceType){target=type;break;}
+        }
+        if(target==0)return "hardware device type not registered: "+entry.DeviceType;
+        var config=(delegate* unmanaged[Cdecl]<nint,int,HardwareConfig*>)NativeLibrary.GetExport(_codec,"avcodec_get_hw_config");
+        for(int i=0;i<64;i++)
+        {
+            var hw=config(decoder,i);if(hw==null)break;
+            // Our context binding requires AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX.
+            if(hw->DeviceType==target&&(hw->Methods&1)!=0)return null;
+        }
+        return "decoder has no hardware device configuration: "+name+" / "+entry.DeviceType;
+    }
+
     // Validate ABI/exports, software decoder registration and fixed decode fixtures.
     // Hardware availability must never make installation fail on a CPU-only PC.
     internal static void Validate(string directory,CancellationToken ct=default)
@@ -115,7 +141,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct HardwareConfig { internal int PixelFormat, Methods, DeviceType; }
 
-    private string Error(int code)
+    internal string Error(int code)
     {
         byte* message = stackalloc byte[256];
         message[0] = 0;
@@ -179,7 +205,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             }
             report.AppendLine($"{name}: registered (AVCodec) · " + (configurations.Count == 0 ? "AVCodecHWConfig: —" : string.Join(", ", configurations)));
         }
-        report.AppendLine("DXGI / D3D11VA (device creation and driver advertisement only):");
+        report.AppendLine("DXGI / D3D11VA / D3D12VA / DXVA2 / QSV / CUDA (device creation and driver advertisement only):");
         if (string.IsNullOrWhiteSpace(adapters)) report.AppendLine("DXGI: N/A");
         foreach (var line in adapters.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -189,6 +215,40 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             if (devices.TryGetValue(VideoHardwareRegistry.D3D11.DeviceType, out int d3d11))
                 report.AppendLine("  D3D11VA: " + TestDevice(d3d11, ordinal));
             else report.AppendLine("  D3D11VA: N/A");
+            ct.ThrowIfCancellationRequested();
+            Probe(VideoHardwareRegistry.D3D12,()=>new AvCodecD3D12(this,ordinal));
+            ct.ThrowIfCancellationRequested();
+            Probe(VideoHardwareRegistry.Dxva2,()=>new AvCodecDxva2(this,ordinal));
+            ct.ThrowIfCancellationRequested();
+            Probe(VideoHardwareRegistry.Vulkan,()=>new AvCodecVulkan(this,ordinal));
+            ct.ThrowIfCancellationRequested();
+            if(VideoHardwareRegistry.IsAmd(identity))Probe(VideoHardwareRegistry.Amf,()=>new AvCodecAmf(this,ordinal));
+            ct.ThrowIfCancellationRequested();
+            if(VideoHardwareRegistry.IsIntel(identity))
+            {
+                Probe(VideoHardwareRegistry.Qsv,()=>new AvCodecQsv(this,ordinal));
+                ct.ThrowIfCancellationRequested();
+                Probe(VideoHardwareRegistry.Qsv9,()=>new AvCodecQsv9(this,ordinal));
+            }
+            if(VideoHardwareRegistry.IsNvidia(identity))
+            {
+                // Report driver export compatibility without starting a camera.
+                report.AppendLine("  "+CudaDriverInspection.Read().Report);
+                // NVDEC and CUVID share the CUDA device, not the decoder registration.
+                Probe(VideoHardwareRegistry.Cuda,()=>new AvCodecCuda(this,ordinal,false));
+                report.AppendLine("  CUVID: shares CUDA device; named decoder registration above; live test required");
+            }
+            void Probe(VideoHardwareInterface entry,Func<AvCodecHardwareDevice> create)
+            {
+                if(!devices.ContainsKey(entry.DeviceType)){report.AppendLine("  "+entry.Label+": N/A (not advertised)");return;}
+                try
+                {
+                    var context=create();context.ProbeDevice();
+                    report.AppendLine("  "+entry.Label+": OK (device only; decoding not tested; mode "+context.DeviceCreationMode+")");
+                }
+                catch(NetworkCameraException ex){report.AppendLine("  "+entry.Label+": "+ex.Detail);}
+                catch(EntryPointNotFoundException){report.AppendLine("  "+entry.Label+": required FFmpeg export missing");}
+            }
             foreach (var (codec, profile, label) in new[]{(264, 0, "H.264"), (265, 1, "HEVC Main"), (265, 2, "HEVC Main10")})
             {
                 ct.ThrowIfCancellationRequested();

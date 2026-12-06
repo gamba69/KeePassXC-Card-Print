@@ -9,6 +9,7 @@
 #include <mferror.h>
 #include <d3d11.h>
 #include <d3d10.h>
+#include <d3d9.h>
 #include <dxgi.h>
 #include <wrl/client.h>
 #include <vector>
@@ -340,6 +341,64 @@ extern "C" __declspec(dllexport) HRESULT __cdecl KpcVideoAdapters(wchar_t* text,
         append(id);for(auto& c:d.Description){if(c==L'|'||c==L'\r'||c==L'\n')c=L' ';}append(d.Description);append(L"\n");
     }
     return S_OK;
+}
+
+// Return the exact physical Windows adapter identity for Vulkan mapping.
+extern "C" __declspec(dllexport) HRESULT __cdecl KpcVideoAdapterLuid(int adapterIndex,UINT64* luid) noexcept {
+    if(!luid||adapterIndex<0||adapterIndex>=32)return E_INVALIDARG;
+    *luid=0;
+    ComPtr<IDXGIFactory1> factory;HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));if(FAILED(hr))return hr;
+    ComPtr<IDXGIAdapter1> adapter;hr=factory->EnumAdapters1((UINT)adapterIndex,&adapter);if(FAILED(hr))return hr;
+    DXGI_ADAPTER_DESC1 desc{};hr=adapter->GetDesc1(&desc);if(FAILED(hr))return hr;
+    if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)return E_INVALIDARG;
+    *luid=(static_cast<UINT64>(static_cast<UINT32>(desc.AdapterLuid.HighPart))<<32)|desc.AdapterLuid.LowPart;
+    return S_OK;
+}
+
+// Resolve the selected physical DXGI adapter to the API-specific ordinal.
+// D3D9Ex uses the adapter LUID; CUDA uses the official D3D11 interop mapping.
+// No name matching, guessed ordinal, default device or vendor fallback.
+extern "C" __declspec(dllexport) HRESULT __cdecl KpcVideoMapDevice(int adapterIndex,int api,int* device,int* nativeCode) noexcept {
+    if(!device||!nativeCode||adapterIndex<0||adapterIndex>=32||(api!=9&&api!=10))return E_INVALIDARG;
+    *device=-1;*nativeCode=0;
+    ComPtr<IDXGIFactory1> factory;HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));if(FAILED(hr))return hr;
+    ComPtr<IDXGIAdapter1> adapter;hr=factory->EnumAdapters1((UINT)adapterIndex,&adapter);if(FAILED(hr))return hr;
+    DXGI_ADAPTER_DESC1 desc{};hr=adapter->GetDesc1(&desc);if(FAILED(hr))return hr;
+    if((desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)||(api==10&&desc.VendorId!=0x10DE))return E_INVALIDARG;
+    HMODULE module=LoadLibraryExW(api==9?L"d3d9.dll":L"nvcuda.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!module)return HRESULT_FROM_WIN32(GetLastError());
+    hr=[&]() noexcept -> HRESULT {
+        if(api==9){
+            using Create9=HRESULT (WINAPI*)(UINT,IDirect3D9Ex**);
+            auto create=reinterpret_cast<Create9>(GetProcAddress(module,"Direct3DCreate9Ex"));if(!create)return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+            ComPtr<IDirect3D9Ex> d3d;HRESULT r=create(D3D_SDK_VERSION,&d3d);if(FAILED(r))return r;
+            UINT count=d3d->GetAdapterCount();if(count>128)return E_FAIL;
+            for(UINT i=0;i<count;++i){LUID luid{};if(SUCCEEDED(d3d->GetAdapterLUID(i,&luid))&&luid.LowPart==desc.AdapterLuid.LowPart&&luid.HighPart==desc.AdapterLuid.HighPart){
+                if(*device>=0)return E_FAIL;*device=(int)i;}}
+            return *device>=0?S_OK:DXGI_ERROR_NOT_FOUND;
+        }
+        using Init=int (WINAPI*)(unsigned int);
+        using Count=int (WINAPI*)(int*);
+        using Get=int (WINAPI*)(int*,int);
+        using Interop=int (WINAPI*)(int*,IDXGIAdapter*);
+        using GetLuid=int (WINAPI*)(char*,unsigned int*,int);
+        auto init=reinterpret_cast<Init>(GetProcAddress(module,"cuInit"));
+        auto count=reinterpret_cast<Count>(GetProcAddress(module,"cuDeviceGetCount"));
+        auto get=reinterpret_cast<Get>(GetProcAddress(module,"cuDeviceGet"));
+        auto interop=reinterpret_cast<Interop>(GetProcAddress(module,"cuD3D11GetDevice"));
+        auto luidFn=reinterpret_cast<GetLuid>(GetProcAddress(module,"cuDeviceGetLuid"));
+        if(!init||!count||!get||(!interop&&!luidFn))return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+        if((*nativeCode=init(0))!=0)return E_FAIL;
+        int devices=0;if((*nativeCode=count(&devices))!=0||devices<0||devices>128)return E_FAIL;
+        int mapped=-1;bool hasInterop=interop&&interop(&mapped,adapter.Get())==0;
+        for(int i=0;i<devices;++i){int current=-1;if(get(&current,i)!=0)continue;
+            bool match=hasInterop&&current==mapped;
+            if(!hasInterop&&luidFn){LUID luid{};unsigned int mask=0;
+                match=luidFn(reinterpret_cast<char*>(&luid),&mask,current)==0&&mask!=0&&luid.LowPart==desc.AdapterLuid.LowPart&&luid.HighPart==desc.AdapterLuid.HighPart;}
+            if(match){if(*device>=0)return E_FAIL;*device=i;}}
+        return *device>=0?S_OK:DXGI_ERROR_NOT_FOUND;
+    }();
+    FreeLibrary(module);if(FAILED(hr))*device=-1;return hr;
 }
 
 // Query driver-advertised profiles independently of registered Media Foundation transforms.

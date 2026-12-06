@@ -129,8 +129,14 @@ internal sealed class ScannerDashboard : StackPanel
         Children.Add(_cards);Children.Add(_detailHeader);Children.Add(_windowLabel);Children.Add(_details);Children.Add(_legend);
         Reflow(0);SizeChanged+=(_,e)=>Reflow(e.NewSize.Width);Localize();Refresh(true);
     }
-    // Keep complete rows at each width. The eighth useful card is scan time.
-    internal static (int Columns,int Count) CardLayout(double width)=>width>=720?(4,8):width>=475?(3,6):width>0&&width<240?(1,4):(2,6);
+    // Width is in Avalonia DIPs, not physical screen pixels. Allow compact
+    // 96-DIP cards plus the existing 5-DIP gaps, and keep complete rows.
+    internal static (int Columns,int Count) CardLayout(double width)
+    {
+        const double cardWidth=96,gap=5;
+        int columns=width>=8*cardWidth+7*gap?8:width>=4*cardWidth+3*gap?4:width>=2*cardWidth+gap?2:1;
+        return (columns,8);
+    }
     private void Reflow(double width)
     {
         var layout=CardLayout(width);int columns=layout.Columns;

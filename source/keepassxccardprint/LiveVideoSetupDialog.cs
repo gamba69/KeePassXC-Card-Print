@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
+using Avalonia.Platform.Storage;
 using Avalonia.Media;
 using Avalonia.Threading;
 using FluentIcons.Common;
@@ -14,7 +16,7 @@ internal static class LiveVideoSetupDialog
 {
     private static string T(string ru,string uk,string en)=>ScannerResultDialog.T(ru,uk,en);
     private static TextBlock Text(string value="")=>new(){Text=value,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
-    private static string Source(Setup.Source? s)=>s is {Valid:true}?$"{s.Codec switch{"H264"=>"H.264","H265"=>"HEVC",_=>"HEVC Main10"}} · {s.Width} × {s.Height} · {s.Fps:F1} FPS"+(s.Cap>0?$" → {s.Cap} FPS":""):
+    private static string Source(Setup.Source? s)=>s is {Valid:true}?$"{s.Codec switch{"H264"=>"H.264","H265"=>"HEVC Main",_=>"HEVC Main10"}} · {s.Width} × {s.Height} · {s.Bits} bit · {s.Fps:F1} FPS"+(s.Cap>0?$" → {s.Cap} FPS":" · "+T("авто FPS","авто FPS","auto FPS")):
         T("Параметры потока ещё не определены","Параметри потоку ще не визначено","Stream parameters not known yet");
     private static string Reason(string reason)=>reason switch
     {
@@ -29,14 +31,36 @@ internal static class LiveVideoSetupDialog
         "partial"=>T("Неполный замер","Неповний замір","Partial measurement"),
         "no-output"=>T("Нет кадров / остановка выдачи","Немає кадрів / зупинка видачі","No pictures / output stalled"),
         "no-key"=>T("Не получен ключевой кадр","Не отримано ключовий кадр","No random-access picture"),
-        _ when reason.StartsWith("previous-",StringComparison.Ordinal)=>T("Не подтверждено; предыдущий замер","Не підтверджено; попередній замір","Not confirmed; previous measurement"),
-        _=>T("Ошибка декодирования","Помилка декодування","Decode error")
+        _ when reason.StartsWith("previous-",StringComparison.Ordinal)=>T("Предыдущий замер: ","Попередній замір: ","Previous measurement: ")+Reason(reason[9..]),
+        _=>TechnicalReason(reason)
     };
+    private static string TechnicalReason(string reason)
+    {
+        const string incompatibleMarker="CUDA driver incompatible / ";
+        int incompatible=reason.IndexOf(incompatibleMarker,StringComparison.Ordinal);
+        if(incompatible>=0)
+            return T("Несовместимый драйвер CUDA","Несумісний драйвер CUDA","Incompatible CUDA driver")+": "+reason[(incompatible+incompatibleMarker.Length)..];
+        int missingSymbol=reason.IndexOf("Cannot load ",StringComparison.Ordinal);
+        if(missingSymbol>=0&&reason.Contains("Could not dynamically load CUDA",StringComparison.Ordinal))
+        {
+            // Show the actual loader failure rather than the generic AVERROR(-1).
+            string detail=reason[missingSymbol..];int end=detail.IndexOf('[');
+            if(end>0)detail=detail[..end].TrimEnd();
+            return T("Ошибка загрузки CUDA","Помилка завантаження CUDA","CUDA loader failure")+": "+(detail.Length>150?detail[..150]+"…":detail);
+        }
+        string category=reason.Contains("readback",StringComparison.OrdinalIgnoreCase)||reason.Contains("transfer",StringComparison.OrdinalIgnoreCase)?T("Выгрузка кадра","Вивантаження кадру","Readback"):
+            reason.Contains("codec unavailable",StringComparison.OrdinalIgnoreCase)||reason.Contains("configuration",StringComparison.OrdinalIgnoreCase)?T("Кодек / формат","Кодек / формат","Codec / format"):
+            reason.Contains("device",StringComparison.OrdinalIgnoreCase)||reason.Contains("derivation",StringComparison.OrdinalIgnoreCase)||reason.Contains("adapter",StringComparison.OrdinalIgnoreCase)||reason.Contains(" / open /",StringComparison.OrdinalIgnoreCase)?T("Инициализация","Ініціалізація","Initialization"):
+            T("Декодирование","Декодування","Decode");
+        int trace=reason.IndexOf(" / FFmpeg: ",StringComparison.Ordinal);
+        string brief=trace>=0?reason[..trace]:reason;
+        return category+": "+(brief.Length>150?brief[..150]+"…":brief);
+    }
     private static string Label(VideoDecoderCandidate[] inventory,Setup.Configuration? c)
     {
         if(c is null)return T("Не назначен","Не призначено","Not assigned");
         var name=inventory.FirstOrDefault(x=>x.Id==c.Id)?.Label??c.Id;
-        if(c.Cpu is { } p)return name+" · "+p.ToString()+(p==Setup.Default.Cpu?" · "+T("по умолчанию","типово","default"):"");
+        if(c.Cpu is { } p)return name+" · "+(p.Mode==1?T("кадры","кадри","frame"):p.Mode==2?T("срезы","зрізи","slice"):T("кадры + срезы","кадри + зрізи","frame + slice"))+" · "+T("декод.","декод.","decode")+" "+p.Workers+" · "+T("цвет","колір","color")+" "+p.ColorWorkers;
         return name+" · "+(c.Readback=="staging"?T("Буфер GPU","Буфер GPU","GPU staging"):T("Передача FFmpeg","Передача FFmpeg","FFmpeg transfer"));
     }
     private static bool Measured(Setup.Result? r)=>r is not null&&(r.Seconds>0||r.Input>0);
@@ -82,53 +106,111 @@ internal static class LiveVideoSetupDialog
     }
     private static Setup.Configuration[] AllConfigurations(VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration? active=null,Setup.Configuration? testing=null)
         =>Setup.Configurations(inventory).Concat(rows.Select(r=>r.Config)).Concat(new[]{active,testing}.OfType<Setup.Configuration>()).Distinct().OrderBy(c=>Array.FindIndex(inventory,x=>x.Id==c.Id)).ToArray();
-    // The comparison dialog intentionally includes failed and untested rows too.
-    // Only stable, available configurations can be assigned to the saved pair.
-    private static async Task<(bool Accepted,Setup.Configuration? Config)> Choose(Window owner,VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration[] configs,Setup.Configuration? selected,Setup.Configuration? excluded,bool reserve)
+    private static bool Assignable(Setup.Configuration c,Setup.Result[] rows,VideoDecoderCandidate[] inventory)
+        =>inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Working);
+    private static string ShortResult(Setup.Result? r)=>r is null?T("Не проверен","Не перевірено","Not tested"):
+        r.Passed?T("Стабильно","Стабільно","Stable"):r.Working?T("Ограниченно","Обмежено","Degraded"):
+        Setup.NeedsMeasurement(r)?T("Не завершён","Не завершено","Incomplete"):T("Недоступен","Недоступний","Unavailable");
+    private static string MetricValue(double? value)=>value?.ToString("F1")??"—";
+    private static string TrialMetricsText(Setup.Result r)
     {
-        var win=CreateWindow(owner,reserve?T("Выбор резервной конфигурации","Вибір резервної конфігурації","Choose reserve configuration"):T("Выбор основной конфигурации","Вибір основної конфігурації","Choose primary configuration"),1000,560);
+        var m=r.Metrics;
+        return $"{T("Вход / декод. / выдача / превью","Вхід / декод. / видача / прев’ю","Input / decode / delivery / preview")}: {r.Input:F1} / {r.Decode:F1} / {r.Delivery:F1} / {r.Preview:F1} FPS\n"+
+            $"P95 {T("очередь","черга","queue")} {MetricValue(m?.QueueP95)} · {T("интервал","інтервал","gap")} {MetricValue(m?.GapP95)} · {T("декод.","декод.","decode")} {MetricValue(m?.DecodeP95)} · readback {MetricValue(m?.ReadbackP95)} ms\n"+
+            $"{T("Макс. очередь / пауза","Макс. черга / пауза","Peak queue / gap")}: {r.QueuePeak} / {r.Gap:F0} ms · RAM {MetricValue(m?.PeakWorkingSetMiB)} MiB";
+    }
+    private static async Task<(bool Accepted,Setup.Configuration? Config,bool Retry)> Choose(Window owner,VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration? selected,bool hardware,bool canTest)
+    {
+        var choices=rows.Where(r=>Assignable(r.Config,rows,inventory)&&(r.Config.Cpu is null)==hardware).OrderByDescending(r=>r.Passed).ThenBy(r=>r.Cpu).ToArray();
+        var recommended=Setup.Best(choices,hardware);
+        var win=CreateWindow(owner,hardware?T("Аппаратный декодер","Апаратний декодер","Hardware decoder"):T("Программный декодер","Програмний декодер","Software decoder"),960,Math.Clamp(210+choices.Length*34,380,540));
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
-        var footer=new StackPanel{Spacing=5};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        var explanation=Text(T("Доступны все результаты. Назначить можно только устойчивую конфигурацию, отличную от второй в паре.","Доступні всі результати. Призначити можна лише стійку конфігурацію, відмінну від другої в парі.","All results are visible. Only a stable configuration distinct from the other member of the pair can be assigned."));footer.Children.Add(explanation);
+        var footer=new StackPanel{Spacing=6,Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var summary=Text();footer.Children.Add(summary);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);
-        var accept=PrintDialogButtons.Create(T("Выбрать","Обрати","Select"),ActionIconVectors.Create(Icon.Checkmark));var cancel=PrintDialogButtons.Create(T("Отмена","Скасувати","Cancel"),ActionIconVectors.Create(Icon.Dismiss));
-        foreach(var b in new[]{accept,cancel}){b.Margin=new Thickness(4,3,0,0);actions.Children.Add(b);}
-        // Horizontal scrolling measures each row at infinite width. Fixed columns
-        // prevent its individual label length from changing the numeric grid.
-        var table=new StackPanel{Spacing=0,MinWidth=974,Margin=new Thickness(0,0,12,12)};root.Children.Add(Scroll(table,true));
-        const string columns="330,60,60,60,60,70,70,210";
-        table.Children.Add(Row(owner,Cells(columns,[T("Конфигурация","Конфігурація","Configuration"),T("Вход","Вхід","Input"),"FPS", "QR/s","CPU %",T("Пропуски","Пропуски","Drops"),T("Сбросы","Скидання","Resets"),T("Оценка","Оцінка","Result")],true,1,6),-1));
-        Setup.Configuration? choice=selected;bool accepted=false;var controls=new List<(Setup.Configuration? Config,RadioButton Radio,Border Border)>();
-        bool Eligible(Setup.Configuration? c)=>c is null?reserve:c!=excluded&&inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Passed);
+        var accept=PrintDialogButtons.Create(T("Выбрать","Обрати","Select"),ActionIconVectors.Create(Icon.Checkmark));
+        var cancel=PrintDialogButtons.Create(T("Отмена","Скасувати","Cancel"),ActionIconVectors.Create(Icon.Dismiss));
+        var retry=PrintDialogButtons.Create(T("Проверить","Перевірити","Test"),ActionIconVectors.Create(Icon.ArrowSync));
+        foreach(var b in new[]{retry,accept,cancel}){b.Margin=new Thickness(4,3,0,0);actions.Children.Add(b);}
+        var table=new StackPanel{Spacing=0};root.Children.Add(Scroll(Card(table,new Thickness(0))));
+        const string columns="*,55,55,68,76,76,92";
+        var heading=Cells(columns,[T("Конфигурация","Конфігурація","Configuration"),"FPS","CPU %","QR/s Fast",T("P95 оч. мс","P95 чер. мс","P95 Q ms"),T("P95 пауза","P95 пауза","P95 gap"),T("Состояние","Стан","Status")],true,1,5);
+        ToolTip.SetTip(heading,T("QR/s — проходы быстрого поиска. P95 — 95-й процентиль наблюдаемого возраста очереди и интервала выдачи кадров, мс. —: нет измерений. Максимумы и остальные показатели — в подсказке строки.","QR/s — проходи швидкого пошуку. P95 — 95-й процентиль спостережуваного віку черги та інтервалу видачі кадрів, мс. —: немає вимірювань. Максимуми та решта показників — у підказці рядка.","QR/s: Fast search passes. P95: 95th percentile of observed queue age and delivered-frame interval, ms. —: no samples. Peaks and other metrics are in the row tooltip."));
+        table.Children.Add(Row(owner,heading,-1));
+        Setup.Configuration? choice=choices.Any(r=>r.Config==selected)?selected:recommended??choices.FirstOrDefault()?.Config;
+        var controls=new List<(Setup.Configuration Config,RadioButton Radio,Border Border)>();
         void RefreshChoice()
         {
-            accept.IsEnabled=Eligible(choice);var r=rows.FirstOrDefault(r=>r.Config==choice);
-            summary.Text=Label(inventory,choice)+(r is null?"":$" · {r.Preview:F1} FPS · CPU {r.Cpu:F1}% · QR {r.Qr:F1}/s · {Reason(r.Reason)}");
+            var r=choices.FirstOrDefault(x=>x.Config==choice);accept.IsEnabled=r is not null;retry.IsEnabled=canTest&&r is not null;
+            summary.Text=r is null?T("Нет проверенных конфигураций","Немає перевірених конфігурацій","No verified configurations"):
+                $"{Label(inventory,r.Config)} · {r.Preview:F1} FPS · CPU {r.Cpu:F1}% · QR/s Fast {(r.FastQr?r.Qr.ToString("F1"):"—")} · {ShortResult(r)}"+"\n"+TrialMetricsText(r)+
+                (!r.Passed?"\n"+T("Возможны пропуски кадров и задержки.","Можливі пропуски кадрів і затримки.","Frame drops and delays are possible."):"");
             foreach(var item in controls)
             {
-                bool mark=item.Config==choice;item.Border.Background=mark?VideoDiagnosticsUi.Brush(owner,"KpRowMarkedBrush"):null;
-                if(!mark)item.Border.ClearValue(Border.BackgroundProperty);
-                item.Border.BorderBrush=mark?VideoDiagnosticsUi.Brush(owner,"KpAccentBrush"):null;item.Border.BorderThickness=new Thickness(mark?2:0,0,0,0);
-                item.Border.Padding=new Thickness(mark?5:7,4,7,4);
+                bool mark=item.Config==choice;
+                if(mark){item.Border.Background=VideoDiagnosticsUi.Brush(owner,"KpRowMarkedBrush");item.Border.BorderBrush=VideoDiagnosticsUi.Brush(owner,"KpAccentBrush");}
+                else{item.Border.ClearValue(Border.BackgroundProperty);item.Border.ClearValue(Border.BorderBrushProperty);}
+                item.Border.BorderThickness=new Thickness(mark?2:0,0,0,0);item.Border.Padding=new Thickness(mark?5:7,4,7,4);
             }
         }
         int line=0;
-        foreach(var c in (reserve?new Setup.Configuration?[]{null}.Concat(configs):configs.Cast<Setup.Configuration?>()))
+        foreach(var r in choices)
         {
-            var r=rows.FirstOrDefault(x=>x.Config==c);var grid=Cells(columns,["",Number(r,r?.Input??0),Number(r,r?.Preview??0),Number(r,r?.Qr??0),Number(r,r?.Cpu??0,"F0"),Number(r,r?.Skipped??0,"F0"),Number(r,r?.Recoveries??0,"F0"),c is null?T("Без резерва","Без резерву","No reserve"):Verdict(c,r)+(c==excluded?" · "+T("Уже назначен","Вже призначено","Already assigned"):"")],false,1,6);
-            var radio=new RadioButton{GroupName="DecoderChoice",Content=Text(Label(inventory,c)),IsEnabled=Eligible(c),IsChecked=c==choice,VerticalAlignment=VerticalAlignment.Center};grid.Children.Add(radio);
-            var row=Row(owner,grid,line++);table.Children.Add(row);controls.Add((c,radio,row));
-            radio.IsCheckedChanged+=(_,_)=>{if(radio.IsChecked==true&&Eligible(c)){choice=c;RefreshChoice();}};
-            row.PointerPressed+=(_,e)=>{if(Eligible(c)&&e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)radio.IsChecked=true;};
-            if(r is not null)ToolTip.SetTip(row,$"{Reason(r.Reason)} · {r.Seconds:F1} s · {r.QueuePeak} ms · {r.Gap:F0} ms"+(r.Reason.Length>0?"\n"+r.Reason:""));
+            string label=Label(inventory,r.Config)+(r.Config==recommended?" · "+T("Рекомендуемый","Рекомендований","Recommended"):"");
+            var cells=Cells(columns,["",$"{r.Preview:F1}",$"{r.Cpu:F0}",r.FastQr?$"{r.Qr:F1}":"—",MetricValue(r.Metrics?.QueueP95),MetricValue(r.Metrics?.GapP95),ShortResult(r)],false,1,5);
+            cells.Children.RemoveAt(0);
+            var title=Text(label);title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;
+            var radio=new RadioButton{GroupName="DecoderChoice",Content=title,IsChecked=r.Config==choice,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+            cells.Children.Add(radio);
+            var row=Row(owner,cells,line++);table.Children.Add(row);controls.Add((r.Config,radio,row));
+            radio.IsCheckedChanged+=(_,_)=>{if(radio.IsChecked==true){choice=r.Config;RefreshChoice();}};
+            row.PointerPressed+=(_,e)=>{if(e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)radio.IsChecked=true;};
+            ToolTip.SetTip(row,label+"\n"+Reason(r.Reason)+$" · {r.Seconds:F1} s · {T("Пропуски","Пропуски","Drops")}: {r.Skipped} · {T("Сбросы","Скидання","Resets")}: {r.Recoveries}\n"+TrialMetricsText(r));
         }
-        if(!Eligible(choice))choice=null;RefreshChoice();
-        accept.Click+=(_,_)=>{if(Eligible(choice)){accepted=true;win.Close();}};cancel.Click+=(_,_)=>win.Close();
-        await win.ShowDialog(owner);return (accepted,choice);
+        RefreshChoice();bool accepted=false,retest=false;
+        accept.Click+=(_,_)=>{if(accept.IsEnabled&&choice is not null){accepted=true;win.Close();}};
+        retry.Click+=(_,_)=>{if(retry.IsEnabled&&choice is not null){retest=true;win.Close();}};
+        cancel.Click+=(_,_)=>win.Close();await win.ShowDialog(owner);return (accepted,choice,retest);
+    }
+    private static async Task<Setup.Configuration?> Diagnose(Window owner,VideoDecoderCandidate[] inventory,Setup.Configuration[] configs,Setup.Result[] rows,bool canTest)
+    {
+        var win=CreateWindow(owner,T("Диагностика декодеров","Діагностика декодерів","Decoder diagnostics"),800,580);
+        var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
+        var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
+        var retry=PrintDialogButtons.Create(T("Проверить выбранный","Перевірити обраний","Test selected"),ActionIconVectors.Create(Icon.ArrowSync));
+        var copy=PrintDialogButtons.Create(T("Копировать","Копіювати","Copy"),ActionIconVectors.Create(Icon.Copy));
+        var export=PrintDialogButtons.Create(T("Сохранить TXT…","Зберегти TXT…","Save TXT…"),ActionIconVectors.Create(Icon.FolderOpen));
+        var close=PrintDialogButtons.Create(T("Закрыть","Закрити","Close"),ActionIconVectors.Create(Icon.Dismiss));
+        foreach(var b in new[]{retry,copy,export,close}){b.Margin=new Thickness(4,4,0,0);footer.Children.Add(b);}
+        var items=configs.Where(c=>!Assignable(c,rows,inventory)).ToArray();
+        var picker=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,0,0,8)};
+        picker.ItemsSource=items.Select(c=>Label(inventory,c)+" · "+ShortResult(rows.FirstOrDefault(r=>r.Config==c))).ToArray();
+        DockPanel.SetDock(picker,Dock.Top);root.Children.Add(picker);
+        var report=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,FontFamily=new FontFamily("Consolas, monospace"),FontSize=12};
+        ScrollViewer.SetVerticalScrollBarVisibility(report,ScrollBarVisibility.Visible);ScrollViewer.SetHorizontalScrollBarVisibility(report,ScrollBarVisibility.Disabled);root.Children.Add(report);
+        string Detail(Setup.Configuration c)
+        {
+            var r=rows.FirstOrDefault(x=>x.Config==c);
+            if(r is not null&&VideoCompatibilityCache.IsPreflight(r.Reason))
+            {
+                string stage=r.Reason.StartsWith("compat-cache / ",StringComparison.Ordinal)?T("Исключено по кэшу совместимости","Виключено за кешем сумісності","Excluded by compatibility cache"):
+                    T("Не прошёл предварительную проверку","Не пройшов попередню перевірку","Failed compatibility check");
+                return Label(inventory,c)+"\n"+stage+"\n"+r.Reason+"\n"+T("Производительность не измерялась. «Проверить выбранный» повторяет предварительную проверку без кэша.","Продуктивність не вимірювалася. «Перевірити обраний» повторює попередню перевірку без кешу.","Performance was not measured. Test selected repeats the preflight without the cache.");
+            }
+            return Label(inventory,c)+"\n"+ShortResult(r)+"\n"+(r is null?T("Запустите поток и проверку этой конфигурации.","Запустіть потік і перевірку цієї конфігурації.","Start the stream and test this configuration."):
+                Reason(r.Reason)+"\n"+r.Reason+"\n"+(r.Seconds>0?$"Input {r.Input:F1} · Decode {r.Decode:F1} · Delivery {r.Delivery:F1} · Preview {r.Preview:F1} FPS\nCPU {r.Cpu:F1}% · QR/s Fast {(r.FastQr?r.Qr.ToString("F1"):"—")} · {r.Seconds:F1} s\n"+TrialMetricsText(r):T("Замер не выполнен","Замір не виконано","No measurement")));
+        }
+        Setup.Configuration? selected=null;
+        void Refresh(){int i=picker.SelectedIndex;var c=i>=0&&i<items.Length?items[i]:null;report.Text=c is null?T("Нет недоступных или непроверенных конфигураций.","Немає недоступних або неперевірених конфігурацій.","No unavailable or untested configurations."):Detail(c);retry.IsEnabled=canTest&&c is not null&&Setup.CanTest(c)&&inventory.Any(x=>x.Id==c.Id);}
+        picker.SelectionChanged+=(_,_)=>Refresh();picker.SelectedIndex=items.Length>0?0:-1;Refresh();
+        retry.Click+=(_,_)=>{if(retry.IsEnabled&&picker.SelectedIndex>=0){selected=items[picker.SelectedIndex];win.Close();}};
+        string FullReport()=>string.Join("\n\n",items.Select(Detail));
+        copy.Click+=async (_,_)=>{try{if(win.Clipboard is { } clipboard)await clipboard.SetTextAsync(FullReport());}catch{}};
+        export.Click+=async (_,_)=>{try{var file=await win.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions{Title=T("Экспорт диагностики","Експорт діагностики","Export diagnostics"),SuggestedFileName="KPC-decoder-diagnostics.txt",DefaultExtension="txt",FileTypeChoices=[new FilePickerFileType("Text (*.txt)"){Patterns=["*.txt"]}]});if(file is null)return;await using var stream=await file.OpenWriteAsync();if(stream.CanSeek)stream.SetLength(0);byte[] bytes=System.Text.Encoding.UTF8.GetBytes(FullReport());await stream.WriteAsync(bytes);await stream.FlushAsync();}catch{}};
+        close.Click+=(_,_)=>win.Close();await win.ShowDialog(owner);return selected;
     }
     internal enum CaptureState { Unavailable,Stopped,Connecting,Receiving,Frozen,Retrying,Failed }
-    internal static async Task Show(Window owner,string profile,int cap,Func<Setup.Session?> currentSession,Func<CaptureState> captureState,Func<Window,Task> startCapture,Func<Task> stopCapture)
+    internal static async Task Show(Window owner,string profile,int cap,Func<Setup.Session?> currentSession,Func<CaptureState> captureState,Func<Window,Task> startCapture,Func<Task> stopCapture,string protocol,bool nativeVideo,Func<NetworkCameraSample?> sample)
     {
         var live=currentSession();
         var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return VideoDecoderManager.Candidates();});
@@ -166,23 +248,21 @@ internal static class LiveVideoSetupDialog
         captureActions.Children.Add(capture);captureActions.Children.Add(restart);Grid.SetColumn(captureActions,1);headerRow.Children.Add(captureActions);
         header.Children.Add(headerRow);header.Children.Add(active);header.Children.Add(captureError);
         var headerCard=Card(header);headerCard.Margin=new Thickness(0,0,0,7);DockPanel.SetDock(headerCard,Dock.Top);root.Children.Add(headerCard);
-        var split=new Grid{RowDefinitions=new RowDefinitions("*,Auto,Auto"),RowSpacing=5};root.Children.Add(split);
-        var body=new StackPanel{Spacing=7,Margin=new Thickness(0,0,12,0)};split.Children.Add(Scroll(body));
+        var body=new StackPanel{Spacing=7,Margin=new Thickness(0,0,12,0)};root.Children.Add(Scroll(body));
         var streamPicker=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch};VideoDiagnosticsUi.Combo(owner,streamPicker);body.Children.Add(streamPicker);
-        var table=new StackPanel{Spacing=0};body.Children.Add(Card(table,new Thickness(0)));
-        var selection=new StackPanel{Spacing=5};
+        var selection=new StackPanel{Spacing=6};
         var primary=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};var reserve=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
-        void Field(string label,Control c){var g=new Grid{ColumnDefinitions=new ColumnDefinitions("105,*"),ColumnSpacing=6};g.Children.Add(Text(label));Grid.SetColumn(c,1);g.Children.Add(c);selection.Children.Add(g);}
-        Field(T("Основной","Основний","Primary"),primary);Field(T("Резервный","Резервний","Reserve"),reserve);
+        void Field(string label,Control c){selection.Children.Add(Text(label));selection.Children.Add(c);}
+        Field(T("Аппаратный декодер","Апаратний декодер","Hardware decoder"),primary);
+        Field(T("Программный декодер","Програмний декодер","Software decoder"),reserve);
+        var prefer=new CheckBox{Content=T("Предпочитать аппаратное декодирование","Надавати перевагу апаратному декодуванню","Prefer hardware decoding"),IsChecked=true};selection.Children.Add(prefer);
+        var recommend=PrintDialogButtons.Create(T("Выбрать рекомендуемые","Обрати рекомендовані","Use recommended"),ActionIconVectors.Create(Icon.ArrowSync));selection.Children.Add(recommend);
         var impact=Text();impact.FontSize=12;selection.Children.Add(impact);body.Children.Add(Card(selection));
-        var technical=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};Grid.SetRow(technical,1);split.Children.Add(technical);
-        var details=new StackPanel{Spacing=0,MinWidth=1430,Margin=new Thickness(0,0,12,12)};
-        var detailsViewport=Scroll(details,true);Grid.SetRow(detailsViewport,2);split.Children.Add(detailsViewport);detailsViewport.IsVisible=false;
-        bool expanded=false;
-        void DetailHeader(){var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};g.Children.Add(Text(T("Технические подробности — все конфигурации","Технічні подробиці — усі конфігурації","Technical details — all configurations")));var glyph=ActionIconVectors.Create(expanded?Icon.ChevronUp:Icon.ChevronDown);Grid.SetColumn(glyph,1);g.Children.Add(glyph);technical.Content=g;}
-        DetailHeader();technical.Click+=(_,_)=>{expanded=!expanded;detailsViewport.IsVisible=expanded;split.RowDefinitions=new RowDefinitions(expanded?"2*,Auto,3*":"*,Auto,Auto");DetailHeader();};
+        var technical=PrintDialogButtons.Create(T("Диагностика недоступных и непроверенных","Діагностика недоступних і неперевірених","Unavailable and untested diagnostics"),ActionIconVectors.Create(Icon.Settings));
+        body.Children.Add(technical);
         Setup.Result[] rows=[];Setup.Source? selectedSource=null;Setup.Configuration? chosenPrimary=null,chosenReserve=null;Setup.Snapshot? snapshot=null;
-        Setup.Configuration[] configs=[];bool rebuilding=false,choosing=false,changingCapture=false;string last="",lastProposal="";var expandedDevices=new HashSet<string>();
+        // UI slots are always GPU and CPU, independently of the runtime priority.
+        Setup.Configuration[] configs=[];bool rebuilding=false,choosing=false,changingCapture=false,jpegMode=!nativeVideo;string last="",lastProposal="";
         Setup.Snapshot? retained=null,actual=null;
         CaptureState? previousCaptureState=null;bool? previousChanging=null;
         bool IsCapturing(CaptureState state)=>state is CaptureState.Connecting or CaptureState.Receiving or CaptureState.Frozen or CaptureState.Retrying;
@@ -214,68 +294,36 @@ internal static class LiveVideoSetupDialog
         }
         string LabelOf(Setup.Configuration? c)=>Label(inventory,c);
         Setup.Result? ResultFor(Setup.Configuration c)=>rows.FirstOrDefault(r=>r.Config==c);
-        bool CanRunTest()=>!changingCapture&&!choosing&&Ready()&&live is not null&&ReferenceEquals(live,currentSession())&&actual is {Running:false,Source:{Valid:true},Active:not null};
+        bool CanRunTest()=>!jpegMode&&!changingCapture&&!choosing&&Ready()&&live is not null&&ReferenceEquals(live,currentSession())&&actual is {Running:false,Source:{Valid:true},Active:not null};
         void BeginTests(Setup.Configuration? only=null,bool rest=false)
         {
             if(!CanRunTest())return;
             if(live!.Begin(only,rest)){last="";Refresh();}
             else status.Text=T("Дождитесь стабильного потока","Дочекайтеся стабільного потоку","Wait for a stable stream");
         }
-        void RetryCell(Grid grid,int column,Setup.Configuration c)
-        {
-            var retry=new Button{Content=ActionIconVectors.Create(Icon.ArrowSync,14),Padding=new Thickness(2),Width=26,Height=24,MinWidth=0,MinHeight=0,VerticalAlignment=VerticalAlignment.Center,IsEnabled=CanRunTest()&&Setup.CanTest(c)&&inventory.Any(x=>x.Id==c.Id)};
-            string tip=T("Проверить только эту конфигурацию","Перевірити лише цю конфігурацію","Test this configuration only")+" · "+LabelOf(c);
-            ToolTip.SetTip(retry,tip);Avalonia.Automation.AutomationProperties.SetName(retry,tip);
-            retry.Click+=(_,_)=>BeginTests(c);Grid.SetColumn(retry,column);grid.Children.Add(retry);
-        }
-        string Roles(Setup.Configuration c)=>(c==chosenPrimary?" · "+T("Основной","Основний","Primary"):c==chosenReserve?" · "+T("Резервный","Резервний","Reserve"):"")+(c==snapshot?.Active?" · "+T("Активен","Активний","Active"):"");
-        void RebuildTables()
-        {
-            table.Children.Clear();details.Children.Clear();int line=0;
-            const string cols="2.3*,65,65,1.6*,28";
-            table.Children.Add(Row(owner,Cells(cols,[T("Устройство / конфигурация","Пристрій / конфігурація","Device / configuration"),"FPS","CPU",T("Оценка","Оцінка","Result"),""],true,1,2),-1));
-            foreach(var device in inventory)
-            {
-                var group=configs.Where(c=>c.Id==device.Id).ToArray();if(group.Length==0)continue;
-                var measured=rows.Where(r=>r.Config.Id==device.Id).ToArray();
-                // Summarize the selected/recommended stable variant, not the highest
-                // rounded FPS (which can have much higher CPU consumption).
-                var preferred=group.Contains(chosenPrimary)?chosenPrimary:group.Contains(chosenReserve)?chosenReserve:Setup.RecommendAvailable(measured,inventory).Primary;
-                var best=measured.FirstOrDefault(r=>r.Config==preferred)??measured.OrderByDescending(r=>r.Passed).ThenByDescending(r=>r.Preview).ThenBy(r=>r.Cpu).FirstOrDefault();
-                string verdict=group.Contains(snapshot?.Testing)?T("Проверяется…","Перевіряється…","Testing…"):best is null?T("Не проверялось","Не перевірялося","Not tested"):Reason(best.Reason);
-                var grid=Cells(cols,["",Number(best,best?.Preview??0),Measured(best)?$"{best!.Cpu:F0}%":"—",verdict+$" · {measured.Length}/{group.Length}"+(group.Contains(chosenPrimary)?" · "+T("Основной","Основний","Primary"):"")+(group.Contains(chosenReserve)?" · "+T("Резервный","Резервний","Reserve"):"")+(group.Contains(snapshot?.Active)?" · "+T("Активен","Активний","Active"):"")],false,1,2);
-                var toggle=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(1)};toggle.Classes.Add("table-sort");
-                var label=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=4};
-                label.Children.Add(ActionIconVectors.Create(expandedDevices.Contains(device.Id)?Icon.ChevronDown:Icon.ChevronRight,14));
-                var deviceName=Text(device.Label);Grid.SetColumn(deviceName,1);label.Children.Add(deviceName);ToolTip.SetTip(toggle,device.Label);toggle.Content=label;grid.Children.Add(toggle);
-                toggle.Click+=(_,_)=>{if(!expandedDevices.Add(device.Id))expandedDevices.Remove(device.Id);RebuildTables();};
-                table.Children.Add(Row(owner,grid,line++,group.Contains(chosenPrimary)||group.Contains(chosenReserve)));
-                if(expandedDevices.Contains(device.Id))foreach(var c in group)
-                {
-                    var r=ResultFor(c);var row=Cells(cols,["    "+LabelOf(c),Number(r,r?.Preview??0),Measured(r)?$"{r!.Cpu:F0}%":"—",Verdict(c,r,snapshot?.Testing)+Roles(c)],false,1,2);
-                    RetryCell(row,4,c);table.Children.Add(Row(owner,row,line++,c==chosenPrimary||c==chosenReserve));
-                }
-            }
-            const string detailCols="350,60,60,64,64,55,65,74,80,76,66,58,246,28";
-            details.Children.Add(Row(owner,Cells(detailCols,[T("Конфигурация","Конфігурація","Configuration"),T("Вход","Вхід","Input"),T("Декод.","Декод.","Decode"),T("Выдача","Видача","Delivery"),T("Превью","Прев'ю","Preview"),"QR/s","CPU %",T("Пропуски","Пропуски","Drops"),T("Очередь мс","Черга мс","Queue ms"),T("Пауза мс","Пауза мс","Gap ms"),T("Сбросы","Скидання","Resets"),T("Сек.","Сек.","Sec."),T("Оценка","Оцінка","Result")],true,1,11),-1));
-            line=0;foreach(var c in configs)
-            {
-                var r=ResultFor(c);var cells=Cells(detailCols,[LabelOf(c),Number(r,r?.Input??0),Number(r,r?.Decode??0),Number(r,r?.Delivery??0),Number(r,r?.Preview??0),Number(r,r?.Qr??0),Number(r,r?.Cpu??0),Number(r,r?.Skipped??0,"F0"),Number(r,r?.QueuePeak??0,"F0"),Number(r,r?.Gap??0,"F0"),Number(r,r?.Recoveries??0,"F0"),Number(r,r?.Seconds??0),Verdict(c,r,snapshot?.Testing)+Roles(c)],false,1,11);
-                RetryCell(cells,13,c);var row=Row(owner,cells,line++,c==chosenPrimary||c==chosenReserve);
-                if(r is not null)ToolTip.SetTip(row,Reason(r.Reason)+(r.Reason.Length>0?"\n"+r.Reason:""));details.Children.Add(row);
-            }
-        }
-        bool CanAssign(Setup.Configuration? c)=>c is not null&&inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Passed);
+        bool CanAssign(Setup.Configuration? c)=>c is not null&&Assignable(c,rows,inventory);
         void UpdateApply()
         {
-            bool completed=CanEdit();bool choose=completed&&rows.Any(r=>r.Passed);
-            primary.IsEnabled=reserve.IsEnabled=choose;
-            apply.IsEnabled=completed&&!choosing&&selectedSource is {Valid:true}&&CanAssign(chosenPrimary)&&chosenPrimary!=chosenReserve&&(chosenReserve is null||CanAssign(chosenReserve));
-            void Caption(Button b,Setup.Configuration? c){var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6};var r=rows.FirstOrDefault(x=>x.Config==c);g.Children.Add(Text(LabelOf(c)+(r is null?"":$" · {r.Preview:F1} FPS · CPU {r.Cpu:F0}%")));var glyph=ActionIconVectors.Create(Icon.ChevronRight,14);Grid.SetColumn(glyph,1);g.Children.Add(glyph);b.Content=g;}
-            Caption(primary,chosenPrimary);Caption(reserve,chosenReserve);
-            var result=rows.FirstOrDefault(x=>x.Config==chosenPrimary);var before=snapshot?.Before;
-            impact.Text=result is null?T("Назначить можно только устойчивые конфигурации. Все остальные замеры доступны для сравнения.","Призначити можна лише стійкі конфігурації. Усі інші заміри доступні для порівняння.","Only stable configurations can be assigned. All other measurements are available for comparison."):
-                $"{result.Preview:F1} FPS · CPU {result.Cpu:F1}% · QR {result.Qr:F1}/s"+(before is {Input:>0}?$" ({T("изменение CPU","зміна CPU","CPU change")}: {result.Cpu-before.Cpu:+0.0;-0.0;0.0} "+T("п.п.","в.п.","pp")+")":"");
+            bool completed=CanEdit()&&!jpegMode;
+            var working=rows.Where(r=>CanAssign(r.Config)).ToArray();
+            int gpuCount=working.Count(r=>r.Config.Cpu is null),cpuCount=working.Length-gpuCount;
+            primary.IsEnabled=completed&&gpuCount>0;reserve.IsEnabled=completed&&cpuCount>0;
+            prefer.IsEnabled=completed&&chosenPrimary is not null&&chosenReserve is not null;
+            recommend.IsEnabled=completed&&working.Any(r=>r.Passed);
+            technical.IsEnabled=!jpegMode&&!choosing&&snapshot?.Running!=true;technical.IsVisible=!jpegMode;
+            apply.IsEnabled=completed&&selectedSource is {Valid:true}&&(chosenPrimary is not null||chosenReserve is not null)&&
+                (chosenPrimary is null||CanAssign(chosenPrimary)&&chosenPrimary.Cpu is null)&&(chosenReserve is null||CanAssign(chosenReserve)&&chosenReserve.Cpu is not null);
+            void Caption(Button b,Setup.Configuration? c,bool hardware)
+            {
+                var r=rows.FirstOrDefault(x=>x.Config==c);var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6};
+                string label=jpegMode?(hardware?T("Нет альтернатив","Немає альтернатив","No alternatives"):"SkiaSharp · JPEG / MJPEG"):
+                    LabelOf(c)+(r is null?"":$" · {r.Preview:F1} FPS · CPU {r.Cpu:F0}% · {ShortResult(r)}")+(c is not null&&snapshot?.Active==c?" · "+T("Активен","Активний","Active"):"");
+                g.Children.Add(Text(label));var glyph=ActionIconVectors.Create(Icon.ChevronRight,14);Grid.SetColumn(glyph,1);g.Children.Add(glyph);b.Content=g;ToolTip.SetTip(b,label);
+            }
+            Caption(primary,chosenPrimary,true);Caption(reserve,chosenReserve,false);
+            impact.Text=jpegMode?T("Для JPEG/MJPEG сейчас используется фиксированный программный тракт SkiaSharp. Сравнение альтернатив ещё не реализовано.","Для JPEG/MJPEG наразі використовується фіксований програмний тракт SkiaSharp. Порівняння альтернатив ще не реалізовано.","JPEG/MJPEG currently uses a fixed SkiaSharp software path. Alternative optimization is not implemented yet."):
+                T("Рабочих конфигураций: GPU ","Робочих конфігурацій: GPU ","Working configurations: GPU ")+gpuCount+" · CPU "+cpuCount+
+                (working.Any(r=>!r.Passed&&(r.Config==chosenPrimary||r.Config==chosenReserve))?"\n"+T("Выбрана ограниченно работоспособная конфигурация.","Обрано обмежено працездатну конфігурацію.","A degraded configuration is selected."):"");
         }
         void Refresh()
         {
@@ -293,22 +341,26 @@ internal static class LiveVideoSetupDialog
             bool online=live is not null&&Ready();bool running=actual?.Running==true;
             bool currentKnown=actual?.Source is {Valid:true};
             snapshot=currentKnown||running?actual:retained;
-            selectedSource=snapshot?.Source??offline?.Source??actual?.Source;rows=snapshot is not null?snapshot.Results:offline?.Results??[];
-            var proposedPrimary=snapshot is not null?snapshot.Primary:offline?.Primary;var proposedReserve=snapshot is not null?snapshot.Reserve:offline?.Reserve;
+            var frame=sample();if(frame is not null)jpegMode=!nativeVideo||frame.Format.Contains("JPEG",StringComparison.OrdinalIgnoreCase);else if(currentKnown)jpegMode=false;
+            selectedSource=jpegMode?null:snapshot?.Source??offline?.Source??actual?.Source;
+            rows=jpegMode?[]:snapshot is not null?snapshot.Results:offline?.Results??[];
+            var proposedPrimary=jpegMode?null:snapshot is not null?snapshot.Primary:offline?.Primary;var proposedReserve=jpegMode?null:snapshot is not null?snapshot.Reserve:offline?.Reserve;
             RefreshCapture();
-            source.Text=Source(selectedSource)+(!currentKnown&&selectedSource is {Valid:true}?" · "+T("предыдущий формат","попередній формат","previous format"):"");
-            active.Text=online&&actual?.Active is { } activeConfig?T("Сейчас используется: ","Зараз використовується: ","Currently active: ")+LabelOf(activeConfig)+(actual?.OnReserve==true?" · "+T("Резерв","Резерв","Reserve"):""):
+            source.Text=protocol+" · "+(jpegMode?(frame is null?"JPEG / MJPEG":$"{frame.Format} · {frame.Width} × {frame.Height}"+(frame.Fps is double fps?$" · {fps:F1} FPS":"")+(cap>0?$" · cap {cap} FPS":"")):
+                Source(selectedSource)+(!currentKnown&&selectedSource is {Valid:true}?" · "+T("предыдущий формат","попередній формат","previous format"):""));
+            active.Text=jpegMode&&frame is not null?T("Сейчас используется: ","Зараз використовується: ","Currently active: ")+"SkiaSharp":
+                online&&actual?.Active is { } activeConfig?T("Сейчас используется: ","Зараз використовується: ","Currently active: ")+LabelOf(activeConfig)+(actual?.OnReserve==true?" · "+T("Резерв","Резерв","Reserve"):""):
                 IsCapturing(captureState())?T("Ожидание видеопотока…","Очікування відеопотоку…","Waiting for stream…"):T("Для нового анализа запустите поток.","Для нового аналізу запустіть потік.","Start the stream to optimize.");
-            streamPicker.IsVisible=live is null&&saved.Length>1&&!changingCapture;
-            optimize.IsEnabled=CanRunTest();
-            bool unfinished=rows.Length>0&&Setup.Configurations(inventory).Any(c=>Setup.CanTest(c)&&Setup.NeedsMeasurement(ResultFor(c)));
+            streamPicker.IsVisible=!jpegMode&&live is null&&saved.Length>1&&!changingCapture;
+            optimize.IsEnabled=CanRunTest();optimize.IsVisible=!jpegMode;
+            bool unfinished=!jpegMode&&Setup.Configurations(inventory).Any(c=>Setup.CanTest(c)&&Setup.NeedsMeasurement(ResultFor(c)));
             remaining.IsVisible=unfinished;remaining.IsEnabled=unfinished&&CanRunTest();
             cancel.IsVisible=running;cancel.IsEnabled=running&&!changingCapture;reset.IsEnabled=CanEdit()&&(proposedPrimary is not null||rows.Length>0);close.IsEnabled=!changingCapture;
             bars.IsVisible=running;SetBar(current,snapshot?.Progress??0);SetBar(overall,snapshot is {Total:>0} s?(s.Completed+s.Progress)/s.Total:0);
-            string stage=snapshot?.Stage switch{"key"=>T("Ожидание ключевого кадра","Очікування ключового кадру","Waiting for keyframe"),"warmup"=>T("Прогрев","Прогрів","Warm-up"),"measure"=>T("Измерение","Вимірювання","Measuring"),"confirm"=>T("Контрольная проверка","Контрольна перевірка","Confirming"),"recovery"=>T("Восстановление очереди, измерение продолжается","Відновлення черги, вимірювання триває","Queue recovery, measurement continues"),"reconnect"=>T("Переподключение, повтор текущего теста","Перепідключення, повтор поточного тесту","Reconnecting, retrying current test"),_=>""};
+            string stage=snapshot?.Stage switch{"key"=>T("Ожидание ключевого кадра","Очікування ключового кадру","Waiting for keyframe"),"probe"=>T("Проверка совместимости","Перевірка сумісності","Compatibility check"),"warmup"=>T("Прогрев","Прогрів","Warm-up"),"measure"=>T("Измерение","Вимірювання","Measuring"),"confirm"=>T("Контрольная проверка","Контрольна перевірка","Confirming"),"recovery"=>T("Восстановление очереди, измерение продолжается","Відновлення черги, вимірювання триває","Queue recovery, measurement continues"),"reconnect"=>T("Переподключение, повтор текущего теста","Перепідключення, повтор поточного тесту","Reconnecting, retrying current test"),_=>""};
             status.Text=running?$"{Math.Min(snapshot!.Completed+1,snapshot.Total)}/{snapshot.Total} · {LabelOf(snapshot.Testing)} · {stage}":snapshot?.Error switch
             {
-                "no-pass"=>T("Ни одна конфигурация не прошла проверку. Настройки не изменены.","Жодна конфігурація не пройшла перевірку. Налаштування не змінено.","No configuration passed. Settings unchanged."),
+                "no-pass"=>T("Нет стабильных конфигураций. Рабочие с ограничениями можно назначить вручную.","Немає стабільних конфігурацій. Робочі з обмеженнями можна призначити вручну.","No stable configurations. Degraded working paths can be selected manually."),
                 "canceled"=>T("Проверка остановлена. Рекомендации по завершённым тестам доступны для применения.","Перевірку зупинено. Рекомендації за завершеними тестами доступні для застосування.","Test stopped. Recommendations based on completed tests can be applied."),
                 "reserve"=>T("Активирован резерв","Активовано резерв","Reserve activated"),
                 "no-stream" or "interrupted"=>T("Поток прерван. Рекомендации рассчитаны по завершённым тестам; можно применить их или продолжить проверку после восстановления.","Потік перервано. Рекомендації розраховано за завершеними тестами; їх можна застосувати або продовжити перевірку після відновлення.","Stream interrupted. Recommendations use completed tests; apply them or continue testing after recovery."),
@@ -316,26 +368,33 @@ internal static class LiveVideoSetupDialog
                 _=>unfinished&&proposedPrimary is not null?T("Рекомендации по завершённым испытаниям. Можно применить пару или проверить оставшиеся конфигурации.","Рекомендації за завершеними випробуваннями. Можна застосувати пару або перевірити решту конфігурацій.","Recommendations from completed trials. Apply the pair or test remaining configurations."):
                     snapshot?.Stage=="done"?T("Проверка завершена. Проверьте предложенную пару и примените.","Перевірку завершено. Перевірте запропоновану пару та застосуйте.","Test complete. Review the proposed pair and apply."):""
             };
-            string proposal=string.Join("|",rows.Select(r=>r.ToString()))+"/"+proposedPrimary+"/"+proposedReserve+"/"+selectedSource+"/"+running;
-            if(proposal!=lastProposal){lastProposal=proposal;chosenPrimary=proposedPrimary;chosenReserve=proposedReserve;}
+            string proposal=string.Join("|",rows.Select(r=>r.ToString()))+"/"+proposedPrimary+"/"+proposedReserve+"/"+selectedSource+"/"+running+"/"+jpegMode;
+            if(proposal!=lastProposal)
+            {
+                lastProposal=proposal;
+                var pair=new[]{proposedPrimary,proposedReserve};
+                chosenPrimary=pair.FirstOrDefault(c=>c is {Cpu:null});chosenReserve=pair.FirstOrDefault(c=>c is {Cpu:not null});
+                if(proposedPrimary is not null)prefer.IsChecked=proposedPrimary.Cpu is null;
+            }
             string stamp=proposal+"/"+snapshot?.Active+"/"+snapshot?.Testing+"/"+snapshot?.Stage+"/"+CanRunTest()+"/"+CanEdit();
             if(stamp!=last)
             {
-                last=stamp;configs=AllConfigurations(inventory,rows,snapshot?.Active,snapshot?.Testing);RebuildTables();UpdateApply();
+                last=stamp;configs=jpegMode?[]:AllConfigurations(inventory,rows,snapshot?.Active,snapshot?.Testing);UpdateApply();
             }
-            // Avoid replacing focused buttons and rebuilding selection on timer ticks.
             else if(choosing)apply.IsEnabled=false;
         }
-        async Task ChooseRole(bool backup)
+        async Task ChooseRole(bool hardware)
         {
-            if(!CanEdit())return;choosing=true;UpdateApply();RefreshCapture();
+            if(!CanEdit()||jpegMode)return;bool canTest=CanRunTest();choosing=true;UpdateApply();RefreshCapture();Setup.Configuration? retry=null;
             try
             {
                 var proposal=lastProposal;
-                var picked=await Choose(win,inventory,rows,configs,backup?chosenReserve:chosenPrimary,backup?chosenPrimary:chosenReserve,backup);
-                if(picked.Accepted&&lastProposal==proposal){if(backup)chosenReserve=picked.Config;else chosenPrimary=picked.Config;RebuildTables();}
+                var picked=await Choose(win,inventory,rows,hardware?chosenPrimary:chosenReserve,hardware,canTest);
+                if(picked.Retry)retry=picked.Config;
+                if(picked.Accepted&&lastProposal==proposal){if(hardware)chosenPrimary=picked.Config;else chosenReserve=picked.Config;}
             }
             finally{choosing=false;UpdateApply();RefreshCapture();}
+            if(retry is not null)BeginTests(retry);
         }
         void RefillSaved()
         {saved=Setup.Saved(key);offline=saved.FirstOrDefault();rebuilding=true;streamPicker.ItemsSource=saved.Select(r=>Source(r.Source)).ToArray();streamPicker.SelectedIndex=saved.Length==0?-1:0;rebuilding=false;last=lastProposal="";}
@@ -366,20 +425,29 @@ internal static class LiveVideoSetupDialog
         }
         capture.Click+=async (_,_)=>await ChangeCapture(false);restart.Click+=async (_,_)=>await ChangeCapture(true);
         win.Closing+=(_,e)=>{if(changingCapture)e.Cancel=true;};
-        primary.Click+=async (_,_)=>await ChooseRole(false);reserve.Click+=async (_,_)=>await ChooseRole(true);
+        primary.Click+=async (_,_)=>await ChooseRole(true);reserve.Click+=async (_,_)=>await ChooseRole(false);
+        recommend.Click+=(_,_)=>{var available=rows.Where(r=>CanAssign(r.Config)).ToArray();chosenPrimary=Setup.Best(available,true);chosenReserve=Setup.Best(available,false);UpdateApply();};
+        technical.Click+=async (_,_)=>
+        {
+            if(choosing||jpegMode)return;bool canTest=CanRunTest();choosing=true;UpdateApply();RefreshCapture();Setup.Configuration? retry=null;
+            try{retry=await Diagnose(win,inventory,configs,rows,canTest);}
+            finally{choosing=false;UpdateApply();RefreshCapture();}
+            if(retry is not null)BeginTests(retry);
+        };
         optimize.Click+=(_,_)=>BeginTests();remaining.Click+=(_,_)=>BeginTests(rest:true);
         cancel.Click+=(_,_)=>{live?.Cancel();last="";Refresh();};
         reset.Click+=(_,_)=>{if(!CanEdit()||!ReferenceEquals(live,currentSession()))return;try{if(live is not null&&actual?.Source is {Valid:true})live.ResetSelection();else if(selectedSource is {Valid:true} sourceToReset)Setup.Reset(key,sourceToReset);retained=null;RefillSaved();Refresh();}catch{status.Text=T("Не удалось сбросить настройки","Не вдалося скинути налаштування","Could not reset settings");}};
         apply.Click+=(_,_)=>
         {
-            if(!CanEdit()||!ReferenceEquals(live,currentSession())||chosenPrimary is not { } main||main==chosenReserve||selectedSource is not {Valid:true} chosen)return;
+            var pair=Setup.Order(chosenPrimary,chosenReserve,prefer.IsChecked==true);
+            if(jpegMode||!CanEdit()||!ReferenceEquals(live,currentSession())||pair.Primary is not { } main||selectedSource is not {Valid:true} chosen)return;
             try
             {
                 if(live is not null&&actual?.Source is {Valid:true})
                 {
-                    if(!live.Apply(main,chosenReserve)){status.Text=T("Результаты изменились. Проверьте выбранную пару.","Результати змінилися. Перевірте обрану пару.","Results changed. Check the selected pair.");return;}
+                    if(!live.Apply(main,pair.Reserve)){status.Text=T("Результаты изменились. Проверьте выбранную пару.","Результати змінилися. Перевірте обрану пару.","Results changed. Check the selected pair.");return;}
                 }
-                else Setup.Save(key,chosen,rows,main,chosenReserve);
+                else Setup.Save(key,chosen,rows,main,pair.Reserve);
                 win.Close();
             }
             catch{status.Text=T("Не удалось сохранить настройки","Не вдалося зберегти налаштування","Could not save settings");}

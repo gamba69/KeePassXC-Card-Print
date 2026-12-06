@@ -1,5 +1,68 @@
 # Changelog
 
+## [12.2.33] - 2026-12-06
+
+- Reduce the diagnostic card layout threshold to 803 logical pixels for eight cards; keep all eight visible in balanced rows at narrower widths. Update responsive layout regression checks for the new thresholds.
+
+## [12.2.32] - 2026-12-06
+
+- Measure actual P95 queue age observations, delivered-frame intervals, native decoder call duration and GPU readback duration; include sampled peak process working set. Legacy measurements show missing values rather than synthetic percentiles.
+- Present decoder, codec and CPU worker/GPU readback settings in the compact source summary, with transport and reconnect information wrapping horizontally.
+- Fit eight scanner diagnostic cards into a single row when space permits, preserving all cards at smaller widths.
+
+## [12.2.31] - 2026-12-06
+
+- Fix the live compatibility probe local-variable collision (CS0136) and remove self-referencing hardware registry initializers (CS8604) without suppressing nullable diagnostics.
+
+## [12.2.30] - 2026-12-06
+
+- Register AMD AMF (H.264/HEVC, D3D11-derived context) and Vulkan Video (H.264/HEVC) with strict physical adapter mapping, standard FFmpeg readback and live compatibility trials.
+- Map Vulkan physical devices by Windows LUID, independently verify the FFmpeg-created device, and reject missing or ambiguous mappings instead of using the default GPU.
+- Benchmark QR search in Fast mode independently of saved scanner preferences. Count completed searches started within the measured decoder revision, not detected payloads. Mark legacy QR rates as incomparable and offer remeasurement.
+
+## [12.2.29] - 2026-12-06
+
+- Check the pinned FFmpeg codec/device registration and shared CUDA driver exports before scheduling live benchmarks. Keep excluded configurations in diagnostics without fabricated performance numbers.
+- Gate full measurements on decoded and delivered live pictures and the requested readback; keep temporary failures retryable. Cache compatibility evidence separately from measured results and manual assignments.
+- Invalidate compatibility evidence by hardware/driver/runtime and implementation identity; allow individual forced preflight and clear profile evidence on reset.
+
+## [12.2.28] - 2026-12-06
+
+- Display the active hardware/software decoder category instead of primary/reserve roles, including the fixed SkiaSharp JPEG/MJPEG path.
+- Use themed striped decoder selection rows with QR throughput, peak queue age and peak output gap. Keep selection and keyboard radio navigation; preserve technical details in tooltips.
+- Place video diagnostics and decoder setup immediately after camera management, eliminating the extra action row.
+
+## [12.2.26] - 2026-12-06
+
+- Recommend one stable hardware and one stable software decoder independently; permit manual assignment of completed degraded configurations with verified picture delivery. Persist the preferred category and retain CPU-only fallback for hardware failures.
+- Replace the all-path live table with compact hardware/software selection, readable CPU thread settings, stream format and separate diagnostics with individual retry and copy. Preserve live capture and remaining-tests controls.
+- Expose the common decoder setup for HTTP/HTTPS and JPEG/MJPEG sources; display the existing SkiaSharp path without claiming alternative optimization. No new codecs or hardware readback modes are introduced in this release.
+
+## [12.2.25] - 2026-12-06
+
+- Add per-adapter D3D12VA and DXVA2 H.264/HEVC decoding, FFmpeg CPU readback and live setup participation. Keep the established D3D11VA path and physical adapter identity.
+- Inspect NVIDIA driver DLL availability, CUDA Driver API version and the required asynchronous allocation exports before device creation. Distinguish missing exports from permission errors; report NVDEC library availability independently of camera capture.
+- Retry CUDA with its primary context only after a reported context-creation failure, never after a loader or missing-symbol failure. Retain both failure details if the retry fails.
+- Extend deterministic inventory, surface, configuration and diagnostic checks. Real driver and Native AOT validation remain required.
+
+## [12.2.24] - 2026-12-06
+
+- Add NVIDIA CUDA/NVDEC and named CUVID H.264/HEVC decoder paths, plus a separate Intel QSV/DXVA2 path. Resolve physical DXGI adapters to native device ordinals; retain the existing QSV/D3D11 IDs and saved selections.
+- Report hardware device creation failures with FFmpeg error descriptions and bounded device-initialization logs. Show the actual error stage in live setup and preserve readback failures.
+- Substitute the Linux-only mDNS socket helper with its Windows no-op behavior during Windows Native AOT compilation; retain compiler warnings.
+- Extend deterministic configuration, vendor and reserve-selection checks. Real driver/codec validation remains required.
+
+## [12.2.23] - 2026-12-06
+
+- Add Intel Quick Sync Video (QSV) live H.264 and HEVC decoding on explicitly selected Intel DXGI adapters, using a QSV device derived from D3D11VA and strict QSV hardware surface negotiation.
+- Include QSV in the existing live decoder measurement, primary/reserve assignment and device inventory. Keep its FFmpeg transfer path separate from D3D11 staging, serialize native QSV calls, and reopen QSV after verified stream discontinuities.
+- Add regression checks for Intel-only mapping, named decoders, hardware surface layout, configuration and reserve selection; document the required Windows hardware validation. Retain CPU and D3D11VA IDs and stored assignments.
+
+## [12.2.22] - 2026-12-06
+
+- Keep read-only text surfaces on the application input palette when hovered or focused, including FFmpeg inventory, live diagnostics and other read-only value dialogs. Preserve text selection and focus cues.
+- Reserve both scrollbars in the FFmpeg interface inventory to avoid viewport jumps.
+
 ## [12.2.21] - 2026-12-06
 
 - Introduce the hardware-interface registry and a shared hardware context contract. Retain the existing CPU and per-adapter D3D11VA IDs, readback modes and live setup storage.

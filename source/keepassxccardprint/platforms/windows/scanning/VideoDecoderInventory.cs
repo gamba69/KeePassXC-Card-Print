@@ -74,7 +74,9 @@ internal sealed class DecoderBackend : IDisposable
     internal string ColorReport=>_avcodec.ColorReport;
     internal string LiveReadback=>_candidate.Hardware?_avcodec.GpuReadbackMode:"native";
     internal void PreferReadback(string? mode)=>_avcodec.PreferReadback(mode);
-    internal bool TryRecoverHardwareAtRandomAccess()=>_candidate.Hardware&&_avcodec.TryRecoverGpuAtRandomAccess();
+    // Retain the established D3D11 context recovery. QSV is reopened after a
+    // discontinuity until session/pool retention across a flush is validated.
+    internal bool TryRecoverHardwareAtRandomAccess()=>_candidate.IsD3D11AvCodec&&_avcodec.TryRecoverGpuAtRandomAccess();
     internal SKBitmap? Decode(string codec,byte[] unit,long time,bool emit,int profile,bool pressure=false,bool deferredColor=false,Action? colorReady=null)
         =>_avcodec.Decode(codec,unit,time,emit,deferredColor,colorReady,pressure);
     public void Dispose()=>_avcodec.Dispose();

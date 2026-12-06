@@ -69,15 +69,19 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     // One caller at a time: either the synchronous probe or the live worker.
     // Pool slots hold pixels only, never metadata or GPU references. A slot
     // cannot be overwritten while an original-image lease still references it.
+    private readonly LiveVideoSetup.Session? _metricSession=LiveVideoSetup.Current.Value;
     private void DownloadGpuPicture(nint destination,nint source,MappedTexture* mapped=null,int codedHeight=0)
     {
         var hw=_hardware!;var src=(FramePrefix*)source;
         long start=Stopwatch.GetTimestamp();
+        var metricToken=_metricSession?.MetricToken();
         var key=ReadbackKey(src);
         var pool=_gpuReadbackPool!;
         if(key!=_gpuBufferKey){FreeGpuReadbackPool();_gpuBufferKey=key;}
         nint slot=0;int slotIndex=-1;
-        if((key.Format==_gpuNv12||key.Format==_gpuP010)&&(long)key.Width*key.Height<=GpuReadbackMaxPixels)
+        // Non-D3D11 APIs own their transfer layout and alignment; use fresh CPU
+        // allocations until reusable allocations have been validated per API.
+        if(!SerializeNative&&(key.Format==_gpuNv12||key.Format==_gpuP010)&&(long)key.Width*key.Height<=GpuReadbackMaxPixels)
         {
             for(int i=0;i<pool.Length;i++)
                 if(pool[i]!=0&&_gpuWritable(pool[i])>0){slot=pool[i];slotIndex=i;break;}
@@ -110,14 +114,23 @@ internal sealed unsafe partial class AvCodecVideoDecoder
             // Bounded pool, not an unbounded wait on UI/QR leases. The existing
             // original-frame byte limit bounds any retained transient allocation.
             Interlocked.Increment(ref _gpuPoolMisses);
-            if(mapped==null)hw.TransferPixels(destination,source);
+            if(SerializeNative)
+            {
+                if(mapped!=null)throw Fail("non-D3D11 staging is not supported");
+                // Serialize native decode and transfer calls for this device
+                // context, not the CPU preview/QR work or other devices.
+                lock(_qsvNativeGate)hw.TransferPixels(destination,source);
+            }
+            else if(mapped==null)hw.TransferPixels(destination,source);
             else TransferStagedPixels(destination,key,mapped,codedHeight);
         }
         hw.CopyProperties(destination,source);
         var cpu=(FramePrefix*)destination;
         if(cpu->Width!=src->Width||cpu->Height!=src->Height||cpu->Data0==0||cpu->Format!=key.Format||cpu->HardwareFrames!=0)
             throw Fail("GPU readback layout");
-        Interlocked.Add(ref _gpuReadbackTicks,Stopwatch.GetTimestamp()-start);
+        long elapsedTicks=Stopwatch.GetTimestamp()-start;
+        Interlocked.Add(ref _gpuReadbackTicks,elapsedTicks);
+        _metricSession?.RecordReadback(metricToken,elapsedTicks*1000d/Stopwatch.Frequency);
         Interlocked.Increment(ref _gpuReadbacks);
     }
     // Only called by the decode owner on a verified random-access epoch change.

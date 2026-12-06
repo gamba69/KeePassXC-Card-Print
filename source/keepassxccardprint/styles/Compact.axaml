@@ -262,6 +262,21 @@
   <Style Selector="TextBox:focus">
     <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}" />
   </Style>
+  <!-- Read-only reports and value displays are not editable input surfaces.
+       Override the Fluent template's hover/focus background, not just the
+       TextBox Background property. Preserve selection and focus indication. -->
+  <Style Selector="TextBox[IsReadOnly=True] /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource KpInputBrush}" />
+  </Style>
+  <Style Selector="TextBox[IsReadOnly=True]:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource KpInputBrush}" />
+  </Style>
+  <Style Selector="TextBox[IsReadOnly=True]:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource KpInputBrush}" />
+  </Style>
+  <Style Selector="TextBox[IsReadOnly=True]:focus:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource KpInputBrush}" />
+  </Style>
   <Style Selector="ComboBox">
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="6,3" />

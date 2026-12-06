@@ -234,7 +234,9 @@ internal static class ScannerSelfTests
             Require(VideoDecoderManager.Candidates().All(c=>c.IsAvCodec),"FFmpeg-only inventory");
             Require(VideoDecoderManager.ValidId("libavcodec")&&!VideoDecoderManager.ValidId("auto")&&!VideoDecoderManager.ValidId("mf-gpu-0-1234"),"only current decoder IDs accepted");
             Require(ScannerDashboard.TableColumns(479)==1&&ScannerDashboard.TableColumns(480)==2&&ScannerDashboard.TableColumns(720)==3,"responsive measurement columns");
-            Require(ScannerDashboard.CardLayout(239)==(1,4)&&ScannerDashboard.CardLayout(240)==(2,6)&&ScannerDashboard.CardLayout(475)==(3,6)&&ScannerDashboard.CardLayout(720)==(4,8),"complete responsive card rows");
+            Require(ScannerDashboard.CardLayout(0)==(1,8)&&ScannerDashboard.CardLayout(196)==(1,8)&&ScannerDashboard.CardLayout(197)==(2,8)&&
+                ScannerDashboard.CardLayout(398)==(2,8)&&ScannerDashboard.CardLayout(399)==(4,8)&&ScannerDashboard.CardLayout(802)==(4,8)&&
+                ScannerDashboard.CardLayout(803)==(8,8)&&ScannerDashboard.CardLayout(840)==(8,8)&&ScannerDashboard.CardLayout(1000)==(8,8),"compact responsive card rows in DIPs");
             foreach(int width in new[]{220,400,480,720,1000})foreach(int count in Enumerable.Range(0,39))
             {
                 var compact=ScannerDashboard.MeasurementLayout(width,count,false);

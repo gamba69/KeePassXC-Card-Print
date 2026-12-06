@@ -21,6 +21,7 @@
   <ItemGroup Condition="'$(PublishAot)' == 'true'">
     <IlcArg Include='--substitution:"$(KpcProductDirectory)Common.Logging.NativeAot.xml"' />
     <IlcArg Include="--nosinglewarnassembly:Common.Logging" />
+    <IlcArg Condition="'$(RuntimeIdentifier)' == 'win-x64'" Include='--substitution:"$(KpcProductDirectory)Makaretu.Dns.Multicast.Windows.NativeAot.xml"' />
   </ItemGroup>
   <Target Name="RequireIsolatedTestBuild" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(KpcTestBuild)' != 'true' Or '$(UseArtifactsOutput)' != 'true' Or '$(ArtifactsPath)' == '' Or '$(_KpcTestAccessLoaded)' != 'true'"

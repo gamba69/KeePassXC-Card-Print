@@ -129,7 +129,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                 _hardware=create(_runtime,_adapter);
                 InitializeGpuPipeline();
             }
-            ((delegate* unmanaged[Cdecl]<int,void>)Export(_util,"av_log_set_level"))(-8); // no unsolicited native stream logs
+            FfmpegDeviceTrace.Silence(_util); // no unsolicited native stream logs
             _allocContext=(delegate* unmanaged[Cdecl]<nint,nint>)Export(_codec,"avcodec_alloc_context3");
             _open=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(_codec,"avcodec_open2");
             _freeContext=(delegate* unmanaged[Cdecl]<nint*,void>)Export(_codec,"avcodec_free_context");
@@ -184,17 +184,49 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         var bytes=System.Text.Encoding.ASCII.GetBytes(name+"\0");
         fixed(byte* p=bytes)return _pixelFormat(p);
     }
-    private void Option(ReadOnlySpan<byte> name,long value)
+    private void Option(ReadOnlySpan<byte> name,long value,int searchFlags=0)
     {
-        fixed(byte* p=name){int rc=_setOption(_context,p,value,0);if(rc<0)throw Init("decoder option",rc);}
+        fixed(byte* p=name){int rc=_setOption(_context,p,value,searchFlags);if(rc<0)throw NativeError(NetworkCameraState.VideoInitializationFailed,"decoder option",rc);}
+    }
+    private bool IsQsv=>_hardwareInterface?.DeviceType=="qsv";
+    private bool SurfaceInData3=>IsQsv||_hardwareInterface?.DeviceType=="dxva2";
+    // Until verified on real hardware, new APIs use serialized decode/transfer
+    // and fresh CPU readback allocations. Keep the established D3D11 path intact.
+    private bool SerializeNative=>_hardwareInterface is not null&&_hardwareInterface!=VideoHardwareRegistry.D3D11;
+    private readonly object _qsvNativeGate=new();
+    private NetworkCameraException NativeError(NetworkCameraState state,string stage,int rc)=>
+        new(state,$"libavcodec {_hardwareInterface?.Label??"CPU"} / {stage} / {_runtime?.Error(rc)??rc.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+    private int SendPacket()
+    {
+        if(!SerializeNative)return _send(_context,_packet);
+        lock(_qsvNativeGate)return _send(_context,_packet);
+    }
+    private int ReceivePicture()
+    {
+        if(!SerializeNative)return _receive(_context,_frame);
+        lock(_qsvNativeGate)return _receive(_context,_frame);
+    }
+    private static bool HasDecodedSurface(FramePrefix* frame,bool data3)=>data3?frame->Data3!=0&&frame->Buffer0!=0&&frame->HardwareFrames!=0:frame->Data0!=0;
+    internal static void VerifyQsvSurface()
+    {
+        FramePrefix frame=default;frame.Data0=1;
+        if(!HasDecodedSurface(&frame,false)||HasDecodedSurface(&frame,true))throw new InvalidDataException("QSV CPU surface accepted");
+        frame.Data0=0;frame.Data3=1;frame.Buffer0=1;frame.HardwareFrames=1;
+        if(!HasDecodedSurface(&frame,true)||HasDecodedSurface(&frame,false))throw new InvalidDataException("QSV surface layout");
+        frame.HardwareFrames=0;
+        if(HasDecodedSurface(&frame,true))throw new InvalidDataException("QSV/DXVA2 missing frames context");
+        frame.HardwareFrames=1;frame.Buffer0=0;
+        if(HasDecodedSurface(&frame,true))throw new InvalidDataException("QSV/DXVA2 missing surface ownership");
     }
     private void Open(string codec,bool deferredColor)
     {
         if(_openedCodec==codec)return;
         if(_openedCodec is not null)throw Fail("codec changed");
-        ReadOnlySpan<byte> name=codec=="H264"?"h264\0"u8:codec=="H265"?"hevc\0"u8:throw Init("unsupported codec");
+        string baseName=codec=="H264"?"h264":codec=="H265"?"hevc":throw Init("unsupported codec");
+        string decoderName=_hardwareInterface?.DecoderName(baseName)??baseName;
+        var name=System.Text.Encoding.ASCII.GetBytes(decoderName+"\0");
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
-        if(decoder==0)throw Init("codec unavailable");
+        if(decoder==0)throw Init("codec unavailable: "+decoderName);
         _threadPlan=_hardware is null&&_fixedCpuPlan is { } plan?plan:AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
         OpenContext(decoder);
         _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {codec}";
@@ -203,6 +235,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     {
         _context=_allocContext(decoder);if(_context==0)throw Init("allocation");
         Option("threads\0"u8,_hardware is null?Workers:1);Option("thread_type\0"u8,_hardware is null?_threadPlan.Mode:0);
+        // Named QSV decoder private option, AV_OPT_SEARCH_CHILDREN. A depth
+        // of one avoids deliberate additional latency in the live scanner.
+        if(IsQsv)Option("async_depth\0"u8,1,1);
         if(_hardware is not null)
         {
             long deviceStart=Stopwatch.GetTimestamp();
@@ -217,21 +252,22 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         fixed(byte* name="threads\0"u8)
         {int r=_setOption(_sws,name,ColorWorkers,0);if(r<0)throw Init("color threads",r);}
         long openStart=_hardware is null?0:Stopwatch.GetTimestamp();
-        int rc=_open(_context,decoder,0);if(rc<0)throw Init("open",rc);
+        int rc=_open(_context,decoder,0);if(rc<0)throw NativeError(NetworkCameraState.VideoInitializationFailed,"open",rc);
         if(_hardware is not null)_gpuOpenTicks+=Stopwatch.GetTimestamp()-openStart;
     }
     private void Drain(bool emit)
     {
         for(int i=0;i<64;i++)
         {
-            int rc=_receive(_context,_frame);
+            int rc=ReceivePicture();
             if(rc==-11)return; // AVERROR(EAGAIN), Windows errno
-            if(rc<0)throw Fail("receive",rc);
+            if(rc<0)throw NativeError(NetworkCameraState.VideoDecodeFailed,"receive",rc);
             try
             {
                 var f=(FramePrefix*)_frame;
-                if(f->Width<=0||f->Height<=0||(long)f->Width*f->Height>32_000_000||f->Data0==0||f->Format<0)throw Fail("dimensions");
+                if(f->Width<=0||f->Height<=0||(long)f->Width*f->Height>32_000_000||f->Format<0)throw Fail("dimensions");
                 _hardware?.RequireSurface(f->Format);
+                if(!HasDecodedSurface(f,SurfaceInData3))throw Fail("decoded surface layout");
                 if(_hardware is not null)
                 {
                     var key=ReadbackKey(f);_gpuWidth=f->Width;_gpuHeight=f->Height;
@@ -242,7 +278,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                 {
                     // Retain only the latest decoded surface. The live worker owns
                     // its independent AVFrame reference, not a borrowed decoder pointer.
-                    if(_hardware is not null&&((FramePrefix*)_selected)->Data0!=0)_gpuDrainDropped++;
+                    if(_hardware is not null&&HasDecodedSurface((FramePrefix*)_selected,SurfaceInData3))_gpuDrainDropped++;
                     _unrefFrame(_selected);_moveFrame(_selected,_frame);
                 }
             }
@@ -254,8 +290,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     {
         if(bytes.Length is <=0 or >NetworkCameraSource.MaxFrameBytes)throw Fail("input size");
         LastPictures=0;LastNativeMs=0;OutputTime=null;OutputBytes=0;
-        if(deferredColor){lock(_colorGate){if(_colorFailure is not null)throw Fail("color worker",_colorFailure.HResult);_colorReady??=colorReady;}}
+        if(deferredColor){lock(_colorGate){if(_colorFailure is not null)throw _colorFailure is NetworkCameraException known?known:Fail("color worker",_colorFailure.HResult);_colorReady??=colorReady;}}
         if(!deferredColor)Volatile.Write(ref _lastColorMs,0);
+        var metricToken=_metricSession?.MetricToken();
         long start=Stopwatch.GetTimestamp();
         Open(codec,deferredColor);
         long gpuDecodeStart=_hardware is null?0:Stopwatch.GetTimestamp();
@@ -268,11 +305,12 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             packet->Pts=time;packet->Dts=long.MinValue;
             long submitted=Stopwatch.GetTimestamp();
             _packetSizes[_packetSizeIndex]=(time,bytes.Length,submitted);_packetSizeIndex=(_packetSizeIndex+1)%_packetSizes.Length;
-            rc=_send(_context,_packet);
-            if(rc==-11){Drain(emit);rc=_send(_context,_packet);}
-            if(rc<0)throw Fail("send",rc);
+            rc=SendPacket();
+            if(rc==-11){Drain(emit);rc=SendPacket();}
+            if(rc<0)throw NativeError(NetworkCameraState.VideoDecodeFailed,"send",rc);
             Drain(emit);
             LastNativeMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            _metricSession?.RecordDecode(metricToken,LastNativeMs);
             if(_hardware is not null)
             {
                 _gpuDecodeTicks+=Stopwatch.GetTimestamp()-gpuDecodeStart;
@@ -326,7 +364,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     {
         lock(_colorGate)
         {
-            if(_colorFailure is not null)throw Fail("color worker",_colorFailure.HResult);
+            if(_colorFailure is not null)throw _colorFailure is NetworkCameraException known?known:Fail("color worker",_colorFailure.HResult);
             if(_colorStopping)throw Fail("color stopped");
             _colorWorker??=Task.Factory.StartNew(ColorLoop,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
             // Reuse an unconsumed AVFrame header and release its previous reference.
