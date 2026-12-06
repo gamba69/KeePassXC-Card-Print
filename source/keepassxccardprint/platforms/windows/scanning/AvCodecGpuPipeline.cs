@@ -46,7 +46,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         fixed(byte* name="nv12\0"u8)_gpuNv12=pixelFormat(name);
         fixed(byte* name="p010le\0"u8)_gpuP010=pixelFormat(name);
         _gpuReadbackPool=new nint[GpuReadbackSlots];
-        InitializeStaging();
+        if(_hardwareInterface is {SupportsStaging:true})InitializeStaging();
+        else _readbackMode="ffmpeg";
     }
     private static GpuBufferKey ReadbackKey(FramePrefix* src)
     {
@@ -146,7 +147,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     {
         if(_hardware is null)return "";
         long reads=Interlocked.Read(ref _gpuReadbacks),prepared=Interlocked.Read(ref _gpuPrepared);
-        return FormattableString.Invariant($" · GPU D3D11VA adapter {_adapter} / device creates {_gpuDeviceCreates} / device {GpuMilliseconds(_gpuDeviceTicks):F1} ms / open {GpuMilliseconds(_gpuOpenTicks):F1} ms / inputs {_gpuInputs} / surfaces {_gpuSurfaces} / decode calls {GpuMilliseconds(_gpuDecodeTicks):F1} ms / decode per AU {GpuMilliseconds(_gpuDecodeTicks)/Math.Max(1,_gpuInputs):F2} ms / readbacks {reads} / readback {GpuMilliseconds(Interlocked.Read(ref _gpuReadbackTicks)):F1} ms / readback per frame {GpuMilliseconds(Interlocked.Read(ref _gpuReadbackTicks))/Math.Max(1,reads):F2} ms / prepare {prepared} / prepare per frame {GpuMilliseconds(Interlocked.Read(ref _gpuPrepareTicks))/Math.Max(1,prepared):F2} ms / render {Interlocked.Read(ref _gpuRendered)} / render per frame {GpuMilliseconds(Interlocked.Read(ref _gpuRenderTicks))/Math.Max(1,Interlocked.Read(ref _gpuRendered)):F2} ms / readback queue wait {Interlocked.Read(ref _gpuQueueMs)/(double)Math.Max(1,reads):F1} ms / pending {(_pendingColor!=0?1:0)} / in flight {Volatile.Read(ref _gpuInFlight)} / drain dropped {_gpuDrainDropped} / pool reused {Interlocked.Read(ref _gpuPoolHits)} / pool allocated {Interlocked.Read(ref _gpuPoolAllocations)} / pool transient {Interlocked.Read(ref _gpuPoolMisses)} / flushes {_gpuFlushes} / flush {GpuMilliseconds(_gpuFlushTicks):F1} ms")+StagingReport();
+        return FormattableString.Invariant($" · GPU {_hardwareInterface!.Label} adapter {_adapter} / device creates {_gpuDeviceCreates} / device {GpuMilliseconds(_gpuDeviceTicks):F1} ms / open {GpuMilliseconds(_gpuOpenTicks):F1} ms / inputs {_gpuInputs} / surfaces {_gpuSurfaces} / decode calls {GpuMilliseconds(_gpuDecodeTicks):F1} ms / decode per AU {GpuMilliseconds(_gpuDecodeTicks)/Math.Max(1,_gpuInputs):F2} ms / readbacks {reads} / readback {GpuMilliseconds(Interlocked.Read(ref _gpuReadbackTicks)):F1} ms / readback per frame {GpuMilliseconds(Interlocked.Read(ref _gpuReadbackTicks))/Math.Max(1,reads):F2} ms / prepare {prepared} / prepare per frame {GpuMilliseconds(Interlocked.Read(ref _gpuPrepareTicks))/Math.Max(1,prepared):F2} ms / render {Interlocked.Read(ref _gpuRendered)} / render per frame {GpuMilliseconds(Interlocked.Read(ref _gpuRenderTicks))/Math.Max(1,Interlocked.Read(ref _gpuRendered)):F2} ms / readback queue wait {Interlocked.Read(ref _gpuQueueMs)/(double)Math.Max(1,reads):F1} ms / pending {(_pendingColor!=0?1:0)} / in flight {Volatile.Read(ref _gpuInFlight)} / drain dropped {_gpuDrainDropped} / pool reused {Interlocked.Read(ref _gpuPoolHits)} / pool allocated {Interlocked.Read(ref _gpuPoolAllocations)} / pool transient {Interlocked.Read(ref _gpuPoolMisses)} / flushes {_gpuFlushes} / flush {GpuMilliseconds(_gpuFlushTicks):F1} ms")+StagingReport();
     }
     internal static void VerifyGpuPipeline()
     {

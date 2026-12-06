@@ -1,5 +1,11 @@
 # Changelog
 
+## [12.2.21] - 2026-12-06
+
+- Introduce the hardware-interface registry and a shared hardware context contract. Retain the existing CPU and per-adapter D3D11VA IDs, readback modes and live setup storage.
+- Inspect all advertised FFmpeg hardware device types and codec configurations, including named decoder registrations. Separate advertisement, implemented Card Print interfaces, device creation and live picture verification; keep unimplemented paths out of live selection.
+- Add an explicit FFmpeg interface inventory dialog and deterministic regression checks for candidate identity, registered readback modes and rejection of unimplemented interfaces.
+
 ## [12.2.20] - 2026-12-06
 
 - Align decoder comparison and technical tables even with long device names; keep numerical columns fixed under horizontal scrolling.

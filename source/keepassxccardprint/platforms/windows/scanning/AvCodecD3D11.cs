@@ -9,7 +9,7 @@ namespace KeePassXCCardPrint.Services;
 // fields only. The pinned ABI is checked by FfmpegRuntime before any access.
 // Offsets follow avcodec.h with FF_API_INTRA_DC_PRECISION=1 and AVChannelLayout=24 bytes.
 // Revalidate against the C headers whenever the pinned FFmpeg build changes.
-internal sealed unsafe class AvCodecD3D11
+internal sealed unsafe class AvCodecD3D11 : IAvCodecHardwareContext
 {
     [StructLayout(LayoutKind.Explicit)]
     private struct ContextFields
@@ -29,7 +29,7 @@ internal sealed unsafe class AvCodecD3D11
     private readonly delegate* unmanaged[Cdecl]<nint,nint,int,int> _transfer;
     private readonly delegate* unmanaged[Cdecl]<nint,nint,int> _copyProps;
     private readonly delegate* unmanaged[Cdecl]<int,nint> _pixelName;
-    internal int? Stage {get;private set;}
+    public int? Stage {get;private set;}
     private static nint Export(nint library,string name)=>NativeLibrary.GetExport(library,name);
     internal AvCodecD3D11(FfmpegRuntime runtime,int adapter)
     {
@@ -50,7 +50,7 @@ internal sealed unsafe class AvCodecD3D11
     }
     private static NetworkCameraException Init(string stage,int rc=0)=>new(NetworkCameraState.VideoInitializationFailed,$"libavcodec D3D11VA / {stage} / {rc}");
     private static NetworkCameraException Fail(string stage,int rc=0)=>new(NetworkCameraState.VideoDecodeFailed,$"libavcodec D3D11VA / {stage} / {rc}");
-    internal void Bind(nint context,nint decoder)
+    public void Bind(nint context,nint decoder)
     {
         Stage=2;
         bool supported=false;
@@ -93,20 +93,20 @@ internal sealed unsafe class AvCodecD3D11
         for(int i=0;i<64&&formats[i]!=-1;i++)if(formats[i]==wanted)return wanted;
         return -1;
     }
-    internal void RequireSurface(int format)
+    public void RequireSurface(int format)
     {
         if(format==_format)return;
         Stage=11;throw Fail("hardware surface not confirmed",format);
     }
-    internal void TransferPixels(nint destination,nint source)
+    public void TransferPixels(nint destination,nint source)
     {
         int rc=_transfer(destination,source,0);if(rc<0)throw Fail("GPU readback",rc);
     }
-    internal void CopyProperties(nint destination,nint source)
+    public void CopyProperties(nint destination,nint source)
     {
         int rc=_copyProps(destination,source);if(rc<0)throw Fail("frame properties",rc);
     }
-    internal string PixelName(int format)=>Marshal.PtrToStringUTF8(_pixelName(format))??"unknown";
+    public string PixelName(int format)=>Marshal.PtrToStringUTF8(_pixelName(format))??"unknown";
     internal static void Verify()
     {
         if(IntPtr.Size!=8)return;

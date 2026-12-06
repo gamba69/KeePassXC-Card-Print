@@ -13,7 +13,7 @@ internal static class LiveVideoSetup
     internal sealed record Configuration(string Id,AvCodecThreadTuning.Plan? Cpu,string Readback)
     {
         internal bool Valid=>Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
-            VideoDecoderManager.ValidId(Id)&&Id.StartsWith("ffmpeg-d3d11va-",StringComparison.Ordinal)&&Cpu is null&&Readback is "staging" or "ffmpeg";
+            Cpu is null&&VideoHardwareRegistry.Find(Id) is {Implemented:true} entry&&entry.SupportsReadback(Readback);
     }
     internal sealed record Source(string Codec,int Width,int Height,int Bits,double Fps,int Cap)
     {
@@ -36,16 +36,12 @@ internal static class LiveVideoSetup
         bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve);
     internal static readonly AsyncLocal<Session?> Current=new();
     internal static Configuration Default=>new("libavcodec",AvCodecThreadTuning.Baseline(Environment.ProcessorCount),"native");
-    // Enumerate every implemented live path.
+    // Enumerate every implemented live path, with only its own registered readbacks.
     internal static Configuration[] Configurations(VideoDecoderCandidate[] inventory)=>new[]{Default}
         .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
-        .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>new[]{new Configuration(c.Id,null,"staging"),new Configuration(c.Id,null,"ffmpeg")}))
+        .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
         .Distinct().ToArray();
-    internal static bool CanTest(Configuration c)
-    {
-        string? forced=Environment.GetEnvironmentVariable("KPC_D3D11_READBACK");
-        return c.Cpu is not null||forced!="off"&&(forced!="ffmpeg"||c.Readback=="ffmpeg");
-    }
+    internal static bool CanTest(Configuration c)=>c.Valid&&(c.Cpu is not null||VideoHardwareRegistry.Find(c.Id)?.CanTest(c.Readback)==true);
     private static readonly object FileGate=new();
     // Unapplied results survive camera stop/start, but never silently become a
     // saved pair. Bound the process-local cache and match the full source key.
@@ -594,9 +590,13 @@ internal static class LiveVideoSetup
     }
     internal static void Verify()
     {
-        AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();
+        AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();VideoHardwareRegistry.Verify();
         if(VideoDecoderManager.ValidId("auto")||VideoDecoderManager.ValidId("hardware")||VideoDecoderManager.ValidId("libde265"))throw new InvalidDataException("Retired decoder ID accepted");
         var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"staging");
+        if(!gpu.Valid||!(gpu with {Readback="ffmpeg"}).Valid||(gpu with {Readback="native"}).Valid||
+            (gpu with {Id="ffmpeg-qsv-0-test"}).Valid||(gpu with {Cpu=cpu.Cpu}).Valid||
+            Configurations([new VideoDecoderCandidate("ffmpeg-qsv-0-test","Unimplemented",0,0,true)]).Any(c=>c.Id!="libavcodec"))
+            throw new InvalidDataException("Registered configuration validation");
         Result R(Configuration c,bool pass,double cpuLoad,double qr=10)=>new(c,pass,24,24,24,24,qr,cpuLoad,0,0,45,pass?"":"slow");
         var inventory=new[]{new VideoDecoderCandidate(cpu.Id,"CPU",0,-1,false),new VideoDecoderCandidate(gpu.Id,"GPU",0,0,true)};
         var best=Recommend(new[]{R(cpu,true,20),R(gpu,true,10),R(other,false,1)},inventory);

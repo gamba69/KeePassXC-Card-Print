@@ -37,7 +37,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     private FfmpegRuntime? _runtime;
     private readonly int _adapter;
-    private AvCodecD3D11? _hardware;
+    private readonly VideoHardwareInterface? _hardwareInterface;
+    private IAvCodecHardwareContext? _hardware;
     internal int? HardwareStage=>_hardware?.Stage;
     private nint _util,_codec,_scale,_context,_packet,_frame,_selected,_rgb,_sws;
     private delegate* unmanaged[Cdecl]<nint,nint> _allocContext;
@@ -110,18 +111,22 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private static NetworkCameraException Fail(string stage,int code=0)=>new(NetworkCameraState.VideoDecodeFailed,$"libavcodec / {stage} / {code}");
     private static NetworkCameraException Init(string stage,int code=0)=>new(NetworkCameraState.VideoInitializationFailed,$"libavcodec / {stage} / {code}");
     private static nint Export(nint module,string name)=>NativeLibrary.GetExport(module,name);
+    // Preserve the original constructor for CPU and existing diagnostic callers.
     internal AvCodecVideoDecoder(int adapter=-1,AvCodecThreadTuning.Plan? fixedCpuPlan=null)
+        :this(adapter,fixedCpuPlan,adapter>=0?VideoHardwareRegistry.D3D11:null) { }
+    internal AvCodecVideoDecoder(int adapter,AvCodecThreadTuning.Plan? fixedCpuPlan,VideoHardwareInterface? hardwareInterface)
     {
-        _adapter=adapter;_fixedCpuPlan=fixedCpuPlan;
+        _adapter=adapter;_fixedCpuPlan=fixedCpuPlan;_hardwareInterface=hardwareInterface;
         try
         {
             if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
+            if((adapter>=0)!=(hardwareInterface is not null)||hardwareInterface is {Implemented:false})throw Init("unregistered hardware interface");
             if(!NetworkFfmpegManager.IsReady)throw Init("install FFmpeg runtime");
             _runtime=FfmpegRuntime.OpenInstalled();
             _util=_runtime.Util;_codec=_runtime.Codec;_scale=_runtime.Scale;
-            if(_adapter>=0)
+            if(hardwareInterface?.CreateContext is { } create)
             {
-                _hardware=new AvCodecD3D11(_runtime,_adapter);
+                _hardware=create(_runtime,_adapter);
                 InitializeGpuPipeline();
             }
             ((delegate* unmanaged[Cdecl]<int,void>)Export(_util,"av_log_set_level"))(-8); // no unsolicited native stream logs
@@ -192,7 +197,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         if(decoder==0)throw Init("codec unavailable");
         _threadPlan=_hardware is null&&_fixedCpuPlan is { } plan?plan:AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
         OpenContext(decoder);
-        _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec D3D11VA adapter {_adapter} {codec}";
+        _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {codec}";
     }
     private void OpenContext(nint decoder)
     {
@@ -294,7 +299,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             {
                 DownloadGpuPicture(downloaded,_selected);
                 color=Stopwatch.GetTimestamp();
-                Format=$"libavcodec D3D11VA adapter {_adapter} {_openedCodec} / {_hardware.PixelName(((FramePrefix*)downloaded)->Format)}";
+                Format=$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {_openedCodec} / {_hardware.PixelName(((FramePrefix*)downloaded)->Format)}";
                 return ConvertPicture(downloaded);
             }
             finally{FreePicture(downloaded);Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}

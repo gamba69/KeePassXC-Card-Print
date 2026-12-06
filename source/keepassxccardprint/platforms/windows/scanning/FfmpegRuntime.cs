@@ -154,11 +154,18 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             ct.ThrowIfCancellationRequested();
             type = iterate(type);
             if (type == 0) break;
-            if (DeviceName(type) == "d3d11va") devices["d3d11va"] = type;
+            devices[DeviceName(type)] = type;
         }
-        report.AppendLine("AVHWDeviceType: " + string.Join(", ", devices.Keys));
+        report.AppendLine("AVHWDeviceType (runtime advertisement): " + string.Join(", ", devices.Keys));
+        report.AppendLine("Card Print interface registry (not a decode test):");
+        foreach(var entry in VideoHardwareRegistry.Interfaces)
+        {
+            ct.ThrowIfCancellationRequested();
+            report.AppendLine($"  {entry.Label}: {(entry.Implemented?"implemented":"not implemented")} / AVHWDeviceType {entry.DeviceType}: {(devices.ContainsKey(entry.DeviceType)?"advertised":"not advertised")}");
+        }
         var getConfig = (delegate* unmanaged[Cdecl]<nint, int, HardwareConfig*>)NativeLibrary.GetExport(_codec, "avcodec_get_hw_config");
-        foreach (var name in new[]{"h264", "hevc"})
+        // Named decoder registration is separate from AVHWDeviceType (e.g. CUVID).
+        foreach (var name in new[]{"h264", "hevc", "h264_qsv", "hevc_qsv", "h264_cuvid", "hevc_cuvid", "h264_amf", "hevc_amf"})
         {
             ct.ThrowIfCancellationRequested();
             var decoder = FindDecoder(name);
@@ -168,19 +175,18 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             {
                 var config = getConfig(decoder, i);
                 if (config == null) break;
-                if (DeviceName(config->DeviceType) == "d3d11va") configurations.Add($"{DeviceName(config->DeviceType)}/{PixelName(config->PixelFormat)} (0x{config->Methods:X})");
+                configurations.Add($"{DeviceName(config->DeviceType)}/{PixelName(config->PixelFormat)} (0x{config->Methods:X})");
             }
-            report.AppendLine($"{name}: OK (AVCodec) · " + (configurations.Count == 0 ? "AVCodecHWConfig: —" : string.Join(", ", configurations)));
+            report.AppendLine($"{name}: registered (AVCodec) · " + (configurations.Count == 0 ? "AVCodecHWConfig: —" : string.Join(", ", configurations)));
         }
-        report.AppendLine("DXGI / D3D11VA:");
+        report.AppendLine("DXGI / D3D11VA (device creation and driver advertisement only):");
         if (string.IsNullOrWhiteSpace(adapters)) report.AppendLine("DXGI: N/A");
         foreach (var line in adapters.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             ct.ThrowIfCancellationRequested();
-            var fields = line.Split('|', 4);
-            if (fields.Length != 4 || !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int ordinal) || ordinal is < 0 or >= 32) continue;
-            report.AppendLine($"[{ordinal}] {fields[3]} · {fields[1]} · {fields[2]}");
-            if (devices.TryGetValue("d3d11va", out int d3d11))
+            if (!VideoHardwareRegistry.TryAdapter(line,out int ordinal,out string identity,out string driver,out string adapterLabel)) continue;
+            report.AppendLine($"[{ordinal}] {adapterLabel} · {identity} · {driver}");
+            if (devices.TryGetValue(VideoHardwareRegistry.D3D11.DeviceType, out int d3d11))
                 report.AppendLine("  D3D11VA: " + TestDevice(d3d11, ordinal));
             else report.AppendLine("  D3D11VA: N/A");
             foreach (var (codec, profile, label) in new[]{(264, 0, "H.264"), (265, 1, "HEVC Main"), (265, 2, "HEVC Main10")})
