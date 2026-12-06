@@ -221,7 +221,7 @@ internal static class ScannerSelfTests
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
             SrtDemuxSelfTests.Run();
             IndependentVideoFrameSelfTests.Run();
-            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveDecoderPerformance.Verify();DecoderBenchmark.Verify();BenchmarkStreamFormat.Verify();VideoBitmapBuffer.Verify();
+            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveDecoderPerformance.Verify();LiveVideoSetup.Verify();DecoderBenchmark.Verify();BenchmarkStreamFormat.Verify();VideoBitmapBuffer.Verify();
             using(var wakeQueue=new SrtAccessUnitQueue())
             {
                 wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);

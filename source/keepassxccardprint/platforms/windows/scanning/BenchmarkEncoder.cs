@@ -87,7 +87,7 @@ internal static unsafe class BenchmarkEncoder
                 throw new InvalidDataException("Encoder validation SPS: "+codec);
         }
     }
-    internal static void Encode(FfmpegRuntime rt,BenchmarkSize size,string codec,int frames,Stream output,long limit,CancellationToken ct)
+    internal static void Encode(FfmpegRuntime rt,BenchmarkSize size,string codec,int frames,Stream output,long limit,CancellationToken ct,Action<double>? progress=null)
     {
         if(!DecoderBenchmark.Codecs.Contains(codec)||size.Width<320||size.Height<240||size.Width%2!=0||size.Height%2!=0||
             (long)size.Width*size.Height>8_294_400||frames is <1 or >300||limit<=0)throw new ArgumentException("Benchmark encoder geometry");
@@ -117,7 +117,7 @@ internal static unsafe class BenchmarkEncoder
             Option(rt,context,"g","30");Option(rt,context,"bf","0");Option(rt,context,"threads","4");
             Option(rt,context,"color_range","1");Option(rt,context,"colorspace","1");
             Option(rt,c->Private,"preset","fast");Option(rt,c->Private,"profile",avc?"high":ten?"main10":"main");
-            const string common="aud=1:repeat-headers=1:keyint=30:min-keyint=30:scenecut=0";
+            const string common="aud=1:repeat-headers=1:keyint=30:min-keyint=30:scenecut=0:ref=4";
             Option(rt,c->Private,avc?"x264-params":"x265-params",avc?common:common+":open-gop=0:pools=4:frame-threads=2:log-level=error");
             Check(rt,((delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(rt.Codec,"avcodec_open2"))(context,encoder,0),"Open "+codec);
             if(c->Width!=size.Width||c->Height!=size.Height||c->Format!=fmt)throw new InvalidDataException("Encoder negotiated unexpected format: "+codec);
@@ -143,6 +143,7 @@ internal static unsafe class BenchmarkEncoder
                         if(p->Data==0||p->Size<=0||p->Size>NetworkCameraSource.MaxFrameBytes||p->Size>limit-bytes||++packets>frames)
                             throw new InvalidDataException("Encoded packet count or size limit: "+codec);
                         output.Write(new ReadOnlySpan<byte>((void*)p->Data,p->Size));bytes+=p->Size;
+                        progress?.Invoke((double)packets/frames);
                     }
                     finally{unref(pkt);}
                 }
@@ -197,7 +198,8 @@ internal static unsafe class BenchmarkEncoder
             _qr=new byte[198*198*_b];
             for(int y=0;y<height;y++)for(int x=0;x<width;x++)
             {
-                int v=24+((x*3/16+y*5/16+(x/48^y/48)*13+(x^y)%17)%204);
+                uint hash=unchecked((uint)(x*73856093)^(uint)(y*19349663));hash^=hash>>13;hash=unchecked(hash*1274126177u);
+                int v=24+((x*3/16+y*5/16+(x/48^y/48)*13+(x^y)%17+(int)(hash%37))%204);
                 Put(_y,(y*width+x)*_b,v);
             }
             for(int y=0;y<height/2;y++)for(int x=0;x<width/2;x++)
@@ -225,6 +227,15 @@ internal static unsafe class BenchmarkEncoder
         internal void Write(FramePrefix* f,int index)
         {
             Plane(_y,f->Y,f->YStride,_w,_h,index*4,index*2);
+            // Independently moving fine texture over a substantial area, like a handheld camera
+            // viewing printed material; not just a globally translated static background.
+            int blockW=(_w/3)&~1,blockH=(_h/3)&~1;
+            int bx=(index*19)%(_w-blockW),by=(index*11)%(_h-blockH);
+            for(int y=0;y<blockH;y++)
+            {
+                int row=blockW*_b;int srcY=(y*2+index*3)%_h;int srcX=(index*7+y/16)%(_w-blockW);
+                _y.AsSpan((srcY*_w+srcX)*_b,row).CopyTo(new Span<byte>((void*)(f->Y+(nint)(by+y)*f->YStride+bx*_b),row));
+            }
             Plane(_u,f->U,f->UStride,_w/2,_h/2,index*2,index);
             Plane(_v,f->V,f->VStride,_w/2,_h/2,index*2,index);
             int x0=(index*12)%(_w-96),y0=(index*6)%(_h-96);

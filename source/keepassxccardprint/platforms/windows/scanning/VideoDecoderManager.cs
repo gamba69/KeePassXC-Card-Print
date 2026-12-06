@@ -65,7 +65,8 @@ internal static class VideoDecoderManager
     }
     private static string Fingerprint()=>string.Join("\n","ffmpeg-only-v2",typeof(VideoDecoderManager).Assembly.GetName().Version?.ToString(),Environment.OSVersion.VersionString,NetworkFfmpegManager.InstalledVersion??"ffmpeg-missing",
         MediaFoundationVideoDecoder.AdapterInventory());
-    internal static string BenchmarkFingerprint()
+    internal static string BenchmarkFingerprint()=>BenchmarkFingerprint(false);
+    internal static string BenchmarkFingerprint(bool live)
     {
         var drivers=new List<string>();
         if(OperatingSystem.IsWindows())try
@@ -78,7 +79,8 @@ internal static class VideoDecoderManager
             }
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Security.SecurityException){}
-        string data=Fingerprint()+"\n"+Environment.ProcessorCount+"\n"+Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")+"\n"+string.Join("\n",drivers);
+        string runtime=live?string.Join("\n","live-v1",Environment.OSVersion.VersionString,NetworkFfmpegManager.InstalledVersion??"ffmpeg-missing",MediaFoundationVideoDecoder.AdapterInventory()):Fingerprint();
+        string data=runtime+"\n"+Environment.ProcessorCount+"\n"+Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")+"\n"+string.Join("\n",drivers);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(data)));
     }
     private static void Save(VideoDecoderCache cache)
@@ -91,6 +93,23 @@ internal static class VideoDecoderManager
     }
     internal static void DeleteCache()
     {lock(Gate){_cache=null;if(File.Exists(CacheFile))File.Delete(CacheFile);}}
+    internal static VideoDecoderProbe[] CachedProbes()
+    {
+        lock(Gate)
+        {
+            try
+            {
+                string fingerprint=Fingerprint();if(_cache?.Fingerprint==fingerprint)return _cache.Results;
+                if(File.Exists(CacheFile)&&new FileInfo(CacheFile).Length<=256*1024)
+                {
+                    var saved=JsonSerializer.Deserialize(File.ReadAllBytes(CacheFile),VideoDecoderCacheJson.Default.VideoDecoderCache);
+                    if(saved?.Fingerprint==fingerprint&&saved.Results is not null){_cache=saved;return saved.Results;}
+                }
+            }
+            catch(IOException){}catch(UnauthorizedAccessException){}catch(JsonException){}
+            return [];
+        }
+    }
     // Must be called on a worker thread, before the camera starts delivering RTP.
     internal static VideoDecoderProbe[] ProbeAll(bool force,CancellationToken ct,VideoDecoderCandidate[]? candidates=null,IProgress<VideoDecoderProgress>? progress=null)
     {
@@ -168,8 +187,9 @@ internal static class VideoDecoderManager
         var all=Candidates().Where(c=>Supports(c,codec)).ToArray();
         string probeCodec=codec=="H264"?"H264":profile==2?"Main10":"H265";
         VideoDecoderProbe[] known;lock(Gate)known=_cache?.Results??[];
-        var plan=Rank(all,known,selection,fallback,probeCodec);
-        return selection is "auto" or "hardware" or "software"?DecoderBenchmark.Rank(plan,probeCodec,width,height,DecoderBenchmark.SourceFps):plan;
+        // Compatibility probes are not performance measurements. Scanner sessions
+        // use only the independently approved live pair in AdaptiveVideoDecoder.
+        return Rank(all,known,selection,fallback,probeCodec);
     }
     internal static VideoDecoderCandidate[] Rank(VideoDecoderCandidate[] all,VideoDecoderProbe[] known,string selection,bool fallback,string probeCodec)
     {
@@ -198,10 +218,10 @@ internal sealed class DecoderBackend : IDisposable
 {
     private readonly AvCodecVideoDecoder _avcodec;
     private readonly VideoDecoderCandidate _candidate;
-    internal DecoderBackend(VideoDecoderCandidate candidate,HevcWorkerTuning? tuning=null)
+    internal DecoderBackend(VideoDecoderCandidate candidate,HevcWorkerTuning? tuning=null,AvCodecThreadTuning.Plan? fixedCpuPlan=null)
     {
         if(!candidate.IsAvCodec)throw new NetworkCameraException(NetworkCameraState.Unsupported,"Removed decoder backend");
-        _candidate=candidate;_avcodec=new(candidate.IsD3D11AvCodec?candidate.Adapter:-1);
+        _candidate=candidate;_avcodec=new(candidate.IsD3D11AvCodec?candidate.Adapter:-1,fixedCpuPlan);
     }
     internal string Format=>_avcodec.Format;
     internal int? HResult=>null;

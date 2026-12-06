@@ -1,5 +1,49 @@
 # Changelog
 
+## [12.2.17] - 2026-12-05
+
+- Add start, stop and restart controls to the live decoder setup using the existing scanner capture. Keep the capture status visible above the scrolling results.
+- Cancel active trials before stopping, retain completed measurements and reconnect the dialog to the replacement live setup session without restarting optimization automatically.
+
+## [12.2.16] - 2026-12-05
+
+- Recommend and allow applying successfully completed live measurements even if another decoder trial is interrupted. Keep unapplied measurements in a bounded session-independent in-memory cache for the same source.
+- Add per-configuration retest actions and a remaining-tests action without discarding unrelated measurements. Summarize the preferred configuration for each device.
+- Observe fresh AU queue counters at picture deadlines and bound pending decoder switches; do not confuse delayed decoder telemetry with a disconnected camera.
+
+## [12.2.15] - 2026-12-05
+
+- Restore HEVC/AVC startup and recovery on transport-provided random-access pictures; require a complete parameter-set AU only when replacing an active decoder. Retain a recoverable GPU context across queue epochs.
+- Do not dispose a decoder just because a live test is still waiting for a keyframe or warming up. Reset only when the trial advances.
+
+## [12.2.14] - 2026-12-05
+
+- Keep live decoder measurements across queue recovery; record measured slow or overloaded paths instead of discarding their statistics. Bound keyframe waits and retry a transport reconnect once per trial while retaining completed results.
+- Show every implemented CPU/GPU configuration and its outcome in expandable device groups and a resizable metrics table. Replace opaque primary/reserve dropdowns with comparison dialogs.
+- Allow native maximization of the decoder setup and selection windows without changing ordinary dialog size constraints.
+
+## [12.2.13] - 2026-12-05
+
+- Replace the scanner's decoder modes, fallback checkbox and separate calibration/benchmark entry points with a single live decoder setup for each camera profile and measured source format.
+- Evaluate FFmpeg CPU configurations and implemented hardware readback paths on the live preview/QR pipeline; confirm the recommended primary and optional reserve independently, then let the user assign either verified configuration.
+- Switch at complete random-access pictures only. Use the assigned reserve once on decoder failure or sustained measured overload; do not change paths for ordinary transport reconnects. Saved assignments can be reviewed, changed or reset offline.
+- Retire synthetic benchmark ranking from production decoder selection; retain the small FFmpeg installer/decoder regression checks.
+
+## [12.2.12] - 2026-12-05
+
+- Reserve a fixed scrollbar gutter inside video decoder diagnostics so the vertical scrollbar never overlaps the table or section controls.
+
+## [12.2.11] - 2026-12-05
+
+- Use the matching saved/live CPU calibration automatically; show it read-only. Open and manage saved calibrations when a camera is stopped.
+- Fix FPS input, theme decoder selectors, highlight selected cells and rows, and show phase plus current/total measured progress during generation and decoder tests.
+
+## [12.2.10] - 2026-12-05
+
+- Unify decoder diagnostics and paced benchmarks; group implemented interfaces by physical adapter, expose target FPS and CPU calibration, and fold technical details.
+- Benchmark with an independent producer and the production AU queue, richer synthetic content and exact rate/configuration cache keys. Prefer matching live observations.
+- Collect stream diagnostic reports only during explicit capture; retain lightweight FPS counters. Mark the default CPU calibration plan.
+
 ## [12.2.9] - 2026-12-05
 
 - Move the Windows-specific FFmpeg CPU calibration implementation into the Windows scanning platform boundary without changing its namespace or behavior.

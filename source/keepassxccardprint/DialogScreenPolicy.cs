@@ -32,6 +32,9 @@ internal static class DialogScreenPolicy
         });
     }
 
+    // Data-heavy dialogs need native maximize; clamp only their normal bounds.
+    internal static void AllowMaximize(Window window)=>window.Classes.Add("screen-maximize");
+
     internal static Size ClientLimit(PixelRect area, double scaling, Size decoration)
     {
         scaling = Math.Max(0.1, scaling);
@@ -92,7 +95,10 @@ internal static class DialogScreenPolicy
             // Lower minimums first so an unusually small or high-DPI monitor
             // cannot force the window outside its working area.
             _window.MinWidth = Math.Min(_minWidth, maxWidth); _window.MinHeight = Math.Min(_minHeight, maxHeight);
-            _window.MaxWidth = maxWidth; _window.MaxHeight = maxHeight;
+            bool nativeMaximize = _window.Classes.Contains("screen-maximize") && _window.CanResize;
+            _window.MaxWidth = nativeMaximize ? _maxWidth : maxWidth;
+            _window.MaxHeight = nativeMaximize ? _maxHeight : maxHeight;
+            if (_window.WindowState != WindowState.Normal) return;
             if (double.IsFinite(_window.Width) && _window.Width > maxWidth) _window.Width = maxWidth;
             if (double.IsFinite(_window.Height) && _window.Height > maxHeight) _window.Height = maxHeight;
             _lastArea = screen.WorkingArea; _lastScale = screen.Scaling;
@@ -117,8 +123,8 @@ internal static class DialogScreenPolicy
                     SetLimits(screen, decoration);
                     if (!clampPosition && !changed) return; // do not fight ordinary dragging
                     var area = screen.WorkingArea;
-                    int width = (int)Math.Ceiling(Math.Min(frame.Width, _window.MaxWidth + decoration.Width) * screen.Scaling);
-                    int height = (int)Math.Ceiling(Math.Min(frame.Height, _window.MaxHeight + decoration.Height) * screen.Scaling);
+                    int width = (int)Math.Ceiling(Math.Min(frame.Width, Math.Min(_window.MaxWidth, ClientLimit(area, screen.Scaling, decoration).Width) + decoration.Width) * screen.Scaling);
+                    int height = (int)Math.Ceiling(Math.Min(frame.Height, Math.Min(_window.MaxHeight, ClientLimit(area, screen.Scaling, decoration).Height) + decoration.Height) * screen.Scaling);
                     var pos = _window.Position;
                     var next = new PixelPoint(Math.Clamp(pos.X, area.X, Math.Max(area.X, area.Right - width)),
                         Math.Clamp(pos.Y, area.Y, Math.Max(area.Y, area.Bottom - height)));

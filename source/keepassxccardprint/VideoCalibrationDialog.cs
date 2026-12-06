@@ -66,7 +66,7 @@ internal static class VideoCalibrationDialog
         "decoder failure"=>T("Ошибка декодера","Помилка декодера","Decoder failure"),
         _=>T("Критерии не выполнены","Критерії не виконано","Criteria not met")
     };
-    internal static async Task Show(Window owner,AvCodecThreadTuning.Session session,Func<bool> attached,Func<bool> live,bool startImmediately)
+    internal static async Task Show(Window owner,AvCodecThreadTuning.Session session,Func<bool> attached,Func<bool> live,bool startImmediately,bool offline=false)
     {
         var body=new StackPanel{Spacing=8,Margin=new Thickness(12)};
         var panel=new StackPanel{Spacing=7};
@@ -132,7 +132,9 @@ internal static class VideoCalibrationDialog
                     if(sample is { } m)detail+=$"\nInput: {m.InputFps:F1} FPS · Decode: {m.DecodedFps:F1} FPS · Delivery: {m.DeliveredFps:F1} FPS\nPTS: {m.MatchRatio:P1} · Pressure: {m.Pressure}";
                     if(plan==s.Saved)detail+="\n"+T("Сохранённая рабочая конфигурация","Збережена робоча конфігурація","Saved working configuration");
                     if(recommended)detail+="\n"+T("Рекомендуется","Рекомендовано","Recommended");
-                    string[] values=[plan.ToString(),sample is { } a?$"{a.PreviewFps:F1}":"—",sample is {MatchRatio:>0} b?$"{b.P95:F1}":"—",sample is {Cpu:>=0} c?$"{c.Cpu:F0}":"—",sample is { } q?$"{q.QrFps:F1}":"—"];
+                    bool isDefault=plan==AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
+                    if(isDefault)detail+="\n"+T("Конфигурация по умолчанию","Типова конфігурація","Default configuration");
+                    string[] values=[(isDefault?T("По умолч.","Типово","Default")+" · ":"")+plan.ToString(),sample is { } a?$"{a.PreviewFps:F1}":"—",sample is {MatchRatio:>0} b?$"{b.P95:F1}":"—",sample is {Cpu:>=0} c?$"{c.Cpu:F0}":"—",sample is { } q?$"{q.QrFps:F1}":"—"];
                     for(int col=0;col<values.Length;col++)
                     {
                         var label=Label(values[col],recommended&&col==0);ToolTip.SetTip(label,detail);
@@ -182,8 +184,9 @@ internal static class VideoCalibrationDialog
             if(s.Plans is {Length:>0} plans&&!plans.Contains(selected))selected=plans[0];
             heading.Text=Geometry(s);
             status.Text=s.Running?(s.Confirming?T("Контрольное испытание","Контрольне випробування","Confirming best result"):T("Анализ","Аналіз","Analysis")+$" {Math.Min(s.Tested+1,s.Total)}/{s.Total}")+" · "+s.Testing:
-                T("Рабочая конфигурация","Робоча конфігурація","Working configuration")+" · "+(s.Saved??s.Active);
-            if(!receiving)status.Text+=" · "+T("Ожидание потока","Очікування потоку","Waiting for stream");
+                T("Рабочая конфигурация","Робоча конфігурація","Working configuration")+" · "+(s.Saved??(offline?AvCodecThreadTuning.Baseline(Environment.ProcessorCount):s.Active));
+            if(offline)status.Text+=" · "+T("Камера остановлена; анализ недоступен","Камеру зупинено; аналіз недоступний","Camera stopped; analysis unavailable");
+            else if(!receiving)status.Text+=" · "+T("Ожидание потока","Очікування потоку","Waiting for stream");
             if(!s.Running&&s.Reserve)status.Text+=" · "+T("Резерв","Резерв","Reserve");
             if(!s.Running&&s.Pending)status.Text+=" · "+T("Ожидание ключевого кадра","Очікування ключового кадру","Waiting for keyframe");
             string rows=string.Join("|",(s.Plans??[]).Select(p=>p.ToString()))+"/"+string.Join("|",s.Trials.Select(t=>t.ToString()))+"/"+s.Running+"/"+s.Testing+"/"+s.Recommended+"/"+s.Saved+"/"+selected+"/"+receiving;
@@ -191,8 +194,8 @@ internal static class VideoCalibrationDialog
             if(percentText is not null)percentText.Text=$"{s.Percent}%";
             if(percentBar is not null)percentBar.Value=s.Percent;
             begin.IsEnabled=receiving&&!s.Running;stop.IsVisible=s.Running;stop.IsEnabled=s.Running;
-            save.IsEnabled=receiving&&!s.Running&&s.Source.HasValue&&(s.Plans?.Contains(selected)==true);
-            reset.IsEnabled=receiving&&!s.Running&&(s.Saved is not null||s.Suppressed||s.Trials.Length>0);
+            save.IsEnabled=(receiving||offline)&&!s.Running&&s.Source.HasValue&&(s.Plans?.Contains(selected)==true);
+            reset.IsEnabled=(receiving||offline)&&!s.Running&&(s.Saved is not null||s.Suppressed||s.Trials.Length>0);
             error.Text=s.Error switch
             {
                 "key"=>T("Не получен ключевой кадр.","Не отримано ключовий кадр.","No keyframe received."),
@@ -213,12 +216,12 @@ internal static class VideoCalibrationDialog
             Refresh();
         }
         begin.Click+=(_,_)=>Begin();stop.Click+=(_,_)=>{session.Cancel();Refresh();};
-        reset.Click+=(_,_)=>{try{session.Reset();selected=session.Snapshot().Active;actionError.Text="";}catch{actionError.Text=T("Не удалось сохранить настройки.","Не вдалося зберегти налаштування.","Could not save settings.");}Refresh();};
+        reset.Click+=(_,_)=>{try{session.Reset();selected=offline?AvCodecThreadTuning.Baseline(Environment.ProcessorCount):session.Snapshot().Active;actionError.Text="";}catch{actionError.Text=T("Не удалось сохранить настройки.","Не вдалося зберегти налаштування.","Could not save settings.");}Refresh();};
         save.Click+=(_,_)=>
         {
             try
             {
-                if(live()&&session.Save(selected,codec,source)){committed=true;dialog.Close();return;}
+                if((live()||offline)&&session.Save(selected,codec,source)){committed=true;dialog.Close();return;}
                 actionError.Text=T("Конфигурация неприменима к текущему потоку.","Конфігурація непридатна для поточного потоку.","Configuration is not applicable to the current stream.");
             }
             catch{actionError.Text=T("Не удалось сохранить настройки.","Не вдалося зберегти налаштування.","Could not save settings.");}

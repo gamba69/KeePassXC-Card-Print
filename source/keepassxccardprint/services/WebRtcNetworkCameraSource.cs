@@ -181,7 +181,7 @@ internal static class WebRtcNetworkCameraSource
                 }
             };
             // The decoder worker stays on this thread, just as for SharpRTSP.
-            if((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback)VideoDecoderManager.ProbeAll(false,ct);
+            if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))VideoDecoderManager.ProbeAll(false,ct);
             using(var setup=CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
             {
                 setup.CancelAfter(TimeSpan.FromSeconds(p.TimeoutSeconds));
@@ -273,12 +273,17 @@ internal static class WebRtcNetworkCameraSource
             {
                 stop.Token.ThrowIfCancellationRequested();
                 int remaining=(int)Math.Clamp(deadline-watch.ElapsedMilliseconds,0,60000);
-                if(remaining==0)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
+                if(remaining==0)
+                {
+                    var timeoutStats=queue.Stats(Environment.TickCount64);
+                    if(decoder.RecoverLiveTestTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age,p.Fps)){deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;remaining=p.TimeoutSeconds*1000;}
+                    else throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
+                }
                 if(watch.ElapsedMilliseconds>=nextStats)
                 {
                     nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
                     decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
-                    diagnostic?.Invoke(FormattableString.Invariant($"WebRTC PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
+                    if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"WebRTC PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
                 }
                 if(decoder.TakeReadyColor() is { } ready)
                 {

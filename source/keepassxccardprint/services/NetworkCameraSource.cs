@@ -19,6 +19,8 @@ internal static class NetworkCameraSource
     private const long MaxPixels = 32_000_000;
     private static string Decoder => NetworkFfmpegManager.Exe;
     internal static bool HasDecoder => NetworkFfmpegManager.IsReady;
+    private static readonly AsyncLocal<VideoStreamJournal.Session?> Capture=new();
+    internal static bool CollectDiagnostics=>Capture.Value?.Collecting==true;
 
     internal static async Task Run(NetworkCameraProfile profile, Action<SKBitmap,NetworkCameraSample> frame, Action<NetworkCameraState,int> status, CancellationToken ct, bool once = false, Action<string>? diagnostic=null,Action<string>? streamCodec=null,VideoStreamJournal.Session? journal=null)
     {
@@ -28,7 +30,8 @@ internal static class NetworkCameraSource
         bool srt=uri.Scheme=="srt";
         int reconnects = 0;
         if (ct.IsCancellationRequested) return;
-        void Diagnostic(string message){journal?.Diagnostic(message);diagnostic?.Invoke(message);}
+        Capture.Value=journal;
+        void Diagnostic(string message){if(journal?.Collecting==true)journal.Diagnostic(message);}
         void State(NetworkCameraState value,int retry){journal?.State(value,retry);status(value,retry);}
         Diagnostic("");State(NetworkCameraState.Connecting,reconnects);
         // Retrying covers both the backoff and subsequent connection attempts.
@@ -80,6 +83,7 @@ internal static class NetworkCameraSource
                     _ => NetworkCameraState.Error
                 };
                 if (ct.IsCancellationRequested) return;
+                LiveVideoSetup.Current.Value?.TransportLost(!once&&ShouldReconnect(profile.Reconnect,state));
                 string detail=ex is NetworkCameraException error?error.Detail:SafeFailure(ex);
                 journal?.Failure(state,detail);diagnostic?.Invoke(detail);
                 // Publish only the final outcome, never an intermediate error followed by Retrying.

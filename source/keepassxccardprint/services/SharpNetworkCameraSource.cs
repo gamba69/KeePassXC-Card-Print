@@ -112,7 +112,7 @@ internal static class SharpNetworkCameraSource
         try
         {
             ct.ThrowIfCancellationRequested();
-            if((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback)VideoDecoderManager.ProbeAll(false,ct);
+            if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))VideoDecoderManager.ProbeAll(false,ct);
             // Uri does not know the RTSPS default port until the RTSP library
             // registers its parser. Normalize it explicitly before connecting.
             var address=uri.Port<0?new UriBuilder(uri){Port=uri.Scheme=="rtsps"?322:554}.Uri:uri;
@@ -125,13 +125,18 @@ internal static class SharpNetworkCameraSource
             while(true)
             {
                 if(stop.IsCancellationRequested)throw new OperationCanceledException(stop.Token);
-                if(watch.ElapsedMilliseconds>=deadline)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
+                if(watch.ElapsedMilliseconds>=deadline)
+                {
+                    var timeoutStats=queue.Stats(Environment.TickCount64);
+                    if(decoder.RecoverLiveTestTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age,p.Fps))deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
+                    else throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
+                }
                 int remaining=(int)Math.Clamp(deadline-watch.ElapsedMilliseconds,1,60_000);
                 if(watch.ElapsedMilliseconds>=nextStats)
                 {
                     nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
                     decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
-                    diagnostic?.Invoke(FormattableString.Invariant($"RTSP PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
+                    if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"RTSP PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
                 }
                 if(decoder.TakeReadyColor() is { } ready)
                 {

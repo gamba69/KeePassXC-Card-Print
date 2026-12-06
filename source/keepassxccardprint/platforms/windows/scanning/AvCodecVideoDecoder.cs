@@ -57,6 +57,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private string? _openedCodec;
     private readonly VideoPreviewTarget? _viewport=VideoPreviewTarget.Current.Value;
     private readonly AvCodecThreadTuning.Session? _threadSession=AvCodecThreadTuning.Current.Value;
+    private readonly AvCodecThreadTuning.Plan? _fixedCpuPlan;
     private readonly AvCodecThreadTuning.Measurement _measurement=new();
     private AvCodecThreadTuning.Plan _threadPlan=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
     private bool _measureThreads;
@@ -116,9 +117,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private static NetworkCameraException Fail(string stage,int code=0)=>new(NetworkCameraState.VideoDecodeFailed,$"libavcodec / {stage} / {code}");
     private static NetworkCameraException Init(string stage,int code=0)=>new(NetworkCameraState.VideoInitializationFailed,$"libavcodec / {stage} / {code}");
     private static nint Export(nint module,string name)=>NativeLibrary.GetExport(module,name);
-    internal AvCodecVideoDecoder(int adapter=-1)
+    internal AvCodecVideoDecoder(int adapter=-1,AvCodecThreadTuning.Plan? fixedCpuPlan=null)
     {
-        _adapter=adapter;
+        _adapter=adapter;_fixedCpuPlan=fixedCpuPlan;
         try
         {
             if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
@@ -196,12 +197,14 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         ReadOnlySpan<byte> name=codec=="H264"?"h264\0"u8:codec=="H265"?"hevc\0"u8:throw Init("unsupported codec");
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
         if(decoder==0)throw Init("codec unavailable");
-        _measureThreads=_hardware is null&&deferredColor&&_viewport is not null;
+        _measureThreads=_hardware is null&&deferredColor&&_viewport is not null&&_fixedCpuPlan is null;
         var baseline=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
-        if(_measureThreads&&_threadSession is not null)
+        var benchmarkPlan=_hardware is null?(_fixedCpuPlan??DecoderBenchmark.CpuOverride.Value):null;
+        if(benchmarkPlan is { } fixedPlan)_threadPlan=fixedPlan;
+        else if(_measureThreads&&_threadSession is not null)
             _threadPlan=_threadSession.Open(codec,Environment.ProcessorCount).Plan;
         try{OpenContext(decoder);}
-        catch(NetworkCameraException) when(_hardware is null&&_threadPlan!=baseline)
+        catch(NetworkCameraException) when(_hardware is null&&_threadPlan!=baseline&&benchmarkPlan is null)
         {
             // An unsupported trial must not remove a previously working decoder.
             _threadSession?.Reject(codec,Environment.ProcessorCount,_threadPlan);

@@ -113,7 +113,9 @@ internal static class VideoDecoderDialog
         if(c.Vendor==3||c.Id.Contains("-1002-",StringComparison.OrdinalIgnoreCase))return (T("Драйверы AMD","Драйвери AMD","AMD drivers"),"https://www.amd.com/en/support/download/drivers.html");
         return null;
     }
-    internal static async Task Show(Window owner)
+    internal static Task Show(Window owner,AvCodecThreadTuning.Status? calibration=null,string? profile=null)
+        =>DecoderBenchmarkDialog.Show(owner,VideoDecoderManager.Candidates(),null,null,3,calibration,profile);
+    private static async Task ShowRetired(Window owner)
     {
         var win=new Window{Title=T("Декодеры","Декодери","Decoders"),Width=840,MinWidth=540,Height=520,MinHeight=270,MaxHeight=580,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.CenterScreen,ShowInTaskbar=false};
         PrintWindowIcons.Attach(win);

@@ -41,6 +41,7 @@ internal static class AvCodecThreadTuning
     private static string PathName=>Path.Combine(SettingsLocation.AppDataRoot,"video-decoder-calibration.json");
     internal static readonly AsyncLocal<Session?> Current=new();
     internal static Plan Baseline(int logical)=>new(Math.Clamp(logical-2,1,8),3,Math.Clamp(logical/4,1,3));
+    internal static Plan[] CalibrationPlans(int logical)=>Candidates(logical);
     private static Plan[] Candidates(int logical)
     {
         var b=Baseline(logical);int fewer=Math.Max(1,b.Workers*2/3);
@@ -69,6 +70,20 @@ internal static class AvCodecThreadTuning
     private static Entry? Lookup(string key,string codec,Sample source)
     {lock(FileGate)return Read().Where(e=>Matches(e,key,codec,source))
         .OrderByDescending(e=>e.Selected.HasValue).ThenByDescending(e=>e.Date).FirstOrDefault();}
+    // Offline management uses the identical profile/CPU/runtime fingerprint.
+    // Neither an address nor a camera frame is exposed in the saved entries.
+    internal static Entry[] SavedFor(string profile)
+    {
+        string key=Fingerprint(profile);
+        lock(FileGate)return Read().Where(e=>e.Key==key).OrderByDescending(e=>e.Date).ToArray();
+    }
+    internal static bool MatchesBenchmark(string codec,Sample source,string requested,int width,int height,int fps)
+    {
+        // Pinned AVPixelFormat values: YUV420P=0, YUV420P10LE=62.
+        int format=requested=="Main10"?62:0;
+        return codec==(requested=="H264"?"H264":"H265")&&source.Format==format&&source.Width==width&&source.Height==height&&
+            Math.Abs(source.MediaFps-fps)<=Math.Max(.35,fps*.03);
+    }
     private static void Persist(string key,string codec,Sample source,Entry? entry)
     {
         lock(FileGate)
@@ -124,6 +139,14 @@ internal static class AvCodecThreadTuning
             _test=test;_key=test?"test":Fingerprint(profile);_active=_desired=_previous=_baseline;
             _now=now??(()=>Environment.TickCount64);
             _lookup=lookup??((codec,source)=>_test?null:Lookup(_key,codec,source));
+        }
+        internal static Session ForSaved(string profile,Entry entry)
+        {
+            var session=new Session(profile);
+            if(entry.Key!=session._key)throw new InvalidOperationException("Calibration profile changed");
+            session._codec=entry.Codec;session._source=entry.Source;session._saved=entry;
+            session._active=session._desired=session._previous=entry.Selected??session._baseline;
+            return session;
         }
         private bool Pending=>_opened&&_openedRevision!=_revision;
         private bool Optimized=>_opened&&!_running&&!_recovered&&!Pending&&_saved?.Selected==_active&&_source is not null;

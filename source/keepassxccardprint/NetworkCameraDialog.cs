@@ -60,9 +60,9 @@ internal static class NetworkCameraDialog
         var decoder=new ComboBox();var decoderBox=new StackPanel{Spacing=4};
         var decoderFallback=new CheckBox{Content=T("Резервный декодер при отказе","Резервний декодер при відмові","Fallback decoder on failure"),IsChecked=false};
         var decoderChoices=new List<(string Id,string Label)>{("auto",T("Автоматически","Автоматично","Automatic")),("hardware",T("Только аппаратные","Лише апаратні","Hardware only")),("software",T("Только программные","Лише програмні","Software only"))};
-        var available=VideoDecoderManager.Available();
+        // The scanner owns live decoder setup; the profile editor does not probe devices.
+        var available=Array.Empty<VideoDecoderCandidate>();
         decoderChoices.RemoveAll(c=>c.Id=="hardware"&&!available.Any(d=>d.Hardware)||c.Id=="software"&&!available.Any(d=>!d.Hardware));
-        decoderChoices.AddRange(available.Select(c=>(c.Id,c.Label)));
         void SelectDecoder(string id)
         {
             decoder.ItemsSource=decoderChoices.Select(c=>c.Label).ToArray();decoder.SelectedIndex=decoderChoices.FindIndex(c=>c.Id==id);
@@ -124,7 +124,7 @@ internal static class NetworkCameraDialog
         securityBox.Children.Add(allow);
         Field(T("Транспорт","Транспорт","Transport"),engine,engineBox);
         Field(T("Транспорт","Транспорт","Transport"),srtEngine,engineBox);
-        Field(T("Декодер","Декодер","Decoder"),decoder,decoderBox);decoderBox.Children.Add(decoderFallback);engineBox.Children.Add(decoderBox);
+        // The transport settings do not contain a second decoder policy editor.
         var decoderHint=new TextBlock{FontSize=11,TextWrapping=TextWrapping.Wrap};decoderBox.Children.Add(decoderHint);
         void DecoderHint()
         {
@@ -421,7 +421,10 @@ internal static class NetworkCameraDialog
                 {
                     try
                     {
-                        await Task.Run(()=>NetworkCameraSource.Run(p,(pixels,s)=>{sample=s;ScannerPixels.ClearAndDispose(pixels);},(_,_)=>{},token,true));
+                        // Connection verification needs only one picture, not a benchmark.
+                        // A live optimization is performed separately in the scanner.
+                        var check=p.UsesNativeVideoDecoder?p.WithDecoder("libavcodec",false):p;
+                        await Task.Run(()=>NetworkCameraSource.Run(check,(pixels,s)=>{sample=s;ScannerPixels.ClearAndDispose(pixels);},(_,_)=>{},token,true));
                         break;
                     }
                     catch(NetworkCameraException ex) when(p.WebRtc&&!retried&&!token.IsCancellationRequested&&
@@ -453,8 +456,6 @@ internal static class NetworkCameraDialog
         close.Click+=(_,_)=>{if(busy){cancel?.Cancel();feedback.Text=T("Остановка проверки…","Зупинка перевірки…","Stopping test…");}else win.Close();};
         win.Closing+=(_,e)=>{if(busy){cancel?.Cancel();e.Cancel=true;feedback.Text=T("Остановка проверки…","Зупинка перевірки…","Stopping test…");}};
         Fill(initial??new());
-        var inventoryPanel=new WrapPanel();var inspect=Button(T("Диагностика декодеров…","Діагностика декодерів…","Decoder diagnostics…"),Icon.Pulse,inventoryPanel);stack.Children.Add(inventoryPanel);
-        inspect.Click+=async (_,_)=>{if(!busy)await VideoDecoderDialog.Show(win);};
         await win.ShowDialog(owner);password.Text="";srtPass.Text="";return result;
     }
 }

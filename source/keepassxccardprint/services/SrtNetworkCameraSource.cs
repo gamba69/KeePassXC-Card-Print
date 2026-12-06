@@ -48,8 +48,8 @@ internal static class SrtNetworkCameraSource
                 }
                 if(now>=nextStats)
                 {
-                    nextStats=now+1000;stats=receiver.Statistics();
-                    diagnostic?.Invoke(stats+FormattableString.Invariant($" · APP Q {queue.Count}/{QueueBatches} · messages {messages} / bytes {bytes}"));
+                    nextStats=now+1000;
+                    if(NetworkCameraSource.CollectDiagnostics){stats=receiver.Statistics();diagnostic?.Invoke(stats+FormattableString.Invariant($" · APP Q {queue.Count}/{QueueBatches} · messages {messages} / bytes {bytes}"));}
                 }
                 if(now-lastRx>=timeout*1000L)throw new NetworkCameraException(NetworkCameraState.Timeout,"SRT: no transport data");
                 if(n==0&&ct.WaitHandle.WaitOne(2))break;
@@ -91,7 +91,7 @@ internal static class SrtNetworkCameraSource
 
     internal static async Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic=null)
     {
-        if((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback)
+        if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))
         {diagnostic?.Invoke("SRT STAGE decoder probe");VideoDecoderManager.ProbeAll(false,ct);}
         diagnostic?.Invoke("SRT STAGE transport connect");
         using var receiver=await SrtNative.Connect(p,uri,ct).ConfigureAwait(false);
@@ -118,17 +118,25 @@ internal static class SrtNetworkCameraSource
                 long now=watch.ElapsedMilliseconds;
                 if(now>=deadline)
                 {
-                    if(recoveriesWithoutPicture++!=0)throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"SRT: transport active but no decoded picture after recovery · "+decoder.LastFailure);
-                    accessUnits.Gap();diagnostic?.Invoke("SRT RECOVERY picture timeout; wait for keyframe");deadline=now+p.TimeoutSeconds*1000L;
+                    var timeoutStats=accessUnits.Stats(Environment.TickCount64);
+                    if(decoder.RecoverLiveTestTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age,p.Fps)){deadline=now+p.TimeoutSeconds*1000L;recoveriesWithoutPicture=0;}
+                    else
+                    {
+                        if(recoveriesWithoutPicture++!=0)throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"SRT: transport active but no decoded picture after recovery · "+decoder.LastFailure);
+                        accessUnits.Gap();diagnostic?.Invoke("SRT RECOVERY picture timeout; wait for keyframe");deadline=now+p.TimeoutSeconds*1000L;
+                    }
                 }
                 if(now>=nextStage)
                 {
                     nextStage=now+1000;var stats=accessUnits.Stats(Environment.TickCount64);
-                    double inputFps=(stats.Ingress-priorIngress)*1000d/Math.Max(1,now-priorAt);priorIngress=stats.Ingress;priorAt=now;
-                    string detail=FormattableString.Invariant($"SRT PIPE queue age {stats.Age} ms / depth {stats.Count} · ingress {inputFps:F1} fps / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable} · units {processed} / decoded {decoded} / output {pictures} · demux {Volatile.Read(ref demuxTotal):F1} ms / decode {decodeTotal:F1} ms · discontinuities {resets}");
-                    if(cpu is { } c)detail+=FormattableString.Invariant($" · CPU workers {c.Workers} / native {c.NativeMs:F1} ms / color {c.ColorMs:F1} ms");
                     decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
-                    diagnostic?.Invoke(detail+accessUnits.Structure()+governor.Report()+decoder.ColorReport);
+                    double inputFps=(stats.Ingress-priorIngress)*1000d/Math.Max(1,now-priorAt);priorIngress=stats.Ingress;priorAt=now;
+                    if(NetworkCameraSource.CollectDiagnostics)
+                    {
+                        string detail=FormattableString.Invariant($"SRT PIPE queue age {stats.Age} ms / depth {stats.Count} · ingress {inputFps:F1} fps / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable} · units {processed} / decoded {decoded} / output {pictures} · demux {Volatile.Read(ref demuxTotal):F1} ms / decode {decodeTotal:F1} ms · discontinuities {resets}");
+                        if(cpu is { } c)detail+=FormattableString.Invariant($" · CPU workers {c.Workers} / native {c.NativeMs:F1} ms / color {c.ColorMs:F1} ms");
+                        diagnostic?.Invoke(detail+accessUnits.Structure()+governor.Report()+decoder.ColorReport);
+                    }
                 }
                 if(decoder.TakeReadyColor() is { } ready)
                 {

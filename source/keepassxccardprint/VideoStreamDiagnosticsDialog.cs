@@ -27,10 +27,10 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
         Width=920;Height=680;MinWidth=480;MinHeight=360;RequestedThemeVariant=owner.ActualThemeVariant;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;PrintWindowIcons.Attach(this);
         var panel=new Grid{Margin=new Thickness(12),RowDefinitions=new RowDefinitions("Auto,Auto,*,Auto"),RowSpacing=8};
-        var explanation=new TextBlock{TextWrapping=Avalonia.Media.TextWrapping.Wrap,Text=T("Журнал сохраняется при переподключении и остановке камеры. Пауза останавливает только отображение; копирование и экспорт берут актуальные данные. Отчёт не содержит адресов, ключей, кадров и QR-данных.","Журнал зберігається під час перепідключення та зупинки камери. Пауза зупиняє лише відображення; копіювання й експорт беруть актуальні дані. Звіт не містить адрес, ключів, кадрів і QR-даних.","History survives reconnects and stopping the camera. Pause freezes the display only; copy/export use current data. No endpoints, keys, frames or QR data are included.")};
+        var explanation=new TextBlock{TextWrapping=Avalonia.Media.TextWrapping.Wrap,Text=T("Сбор выключен. Включите его для записи журнала. Остановка или закрытие окна прекращает сбор; последний отчёт можно скопировать или сохранить.","Збір вимкнено. Увімкніть його для запису журналу. Зупинка або закриття вікна припиняє збір; останній звіт можна скопіювати або зберегти.","Capture is off. Enable it to record the report. Stopping or closing the window stops collection; the last report can be copied or saved.")};
         panel.Children.Add(explanation);
         var actions=new WrapPanel{Orientation=Orientation.Horizontal};Grid.SetRow(actions,1);panel.Children.Add(actions);
-        _pause.Content=T("Пауза отображения","Пауза відображення","Pause display");_pause.Margin=new Thickness(0,0,10,4);actions.Children.Add(_pause);
+        _pause.Content=T("Собирать диагностику","Збирати діагностику","Collect diagnostics");_pause.IsChecked=false;_pause.Margin=new Thickness(0,0,10,4);actions.Children.Add(_pause);
         Button Make(FluentIcon icon,string label)
         {
             var button=new Button{Margin=new Thickness(0,0,6,4)};var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5};
@@ -41,7 +41,7 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
         var clear=Make(FluentIcon.Dismiss,T("Очистить журнал","Очистити журнал","Clear history"));
         Grid.SetRow(_report,2);ScrollViewer.SetHorizontalScrollBarVisibility(_report,ScrollBarVisibility.Auto);ScrollViewer.SetVerticalScrollBarVisibility(_report,ScrollBarVisibility.Auto);panel.Children.Add(_report);
         Grid.SetRow(_status,3);panel.Children.Add(_status);Content=panel;
-        _pause.IsCheckedChanged+=(_,_)=>{if(_pause.IsChecked!=true)Refresh();};
+        _pause.IsCheckedChanged+=(_,_)=>{_journal.SetCollecting(_pause.IsChecked==true);_version=-1;Refresh();};
         copy.Click+=async (_,_)=>
         {
             try{if(Clipboard is null)throw new InvalidOperationException();await Clipboard.SetTextAsync(_journal.Snapshot().Report);_status.Text=T("Отчёт скопирован","Звіт скопійовано","Report copied");}
@@ -59,12 +59,11 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
             }
             catch{_status.Text=T("Не удалось сохранить отчёт","Не вдалося зберегти звіт","Could not save report");}
         };
-        clear.Click+=(_,_)=>{_journal.Clear();_version=-1;if(_pause.IsChecked!=true)Refresh();_status.Text=T("Журнал очищен","Журнал очищено","History cleared");};
-        _timer.Tick+=(_,_)=>Refresh();Closed+=(_,_)=>_timer.Stop();_timer.Start();Refresh();
+        clear.Click+=(_,_)=>{_journal.Clear();_version=-1;Refresh();_status.Text=T("Журнал очищен","Журнал очищено","History cleared");};
+        _timer.Tick+=(_,_)=>Refresh();Closed+=(_,_)=>{_timer.Stop();_journal.SetCollecting(false);};_timer.Start();Refresh();
     }
     private void Refresh()
     {
-        if(_pause.IsChecked==true)return;
         if(_journal.Version==_version)return;var snapshot=_journal.Snapshot();
         _version=snapshot.Version;_report.Text=snapshot.Report;
         // Summary and last failure remain at the top; pause to select older events.

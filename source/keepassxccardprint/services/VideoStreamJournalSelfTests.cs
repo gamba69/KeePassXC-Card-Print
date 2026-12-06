@@ -60,6 +60,8 @@ internal static class VideoStreamJournalSelfTests
         int thirdWorkers=tuner.Next();for(int i=0;i<30;i++)tuner.Observe(thirdWorkers,90);
         Check(tuner.Next()==secondWorkers,"choose fastest measured worker budget");
         var journal=new VideoStreamJournal();var session=journal.Begin("SRT / Haivision SRT",1);
+        Check(!journal.Collecting&&journal.Snapshot().Report.Length==0,"capture disabled by default");
+        journal.SetCollecting(true);
         session.Configuration(0,10,150);session.Attempt(0);
         session.Diagnostic("SRT RTT 12.3 ms · TSBPD 150 ms · RX 8.2 Mb/s · LOSS 5 / RTX 2 / DROP 1");
         session.Failure(NetworkCameraState.Error,"SRT: transport disconnected · SRT error 2001 / state 6 / reject 0");
@@ -81,5 +83,7 @@ internal static class VideoStreamJournalSelfTests
         second.LocalFrame();Check(journal.Snapshot().Report.Contains("USB callback"),"first frame for new session");
         journal.Clear();string cleared=journal.Snapshot().Report;
         Check(cleared.Contains("Last failure: —")&&cleared.Contains("failures=0")&&cleared.Contains("recoveries=0")&&!cleared.Contains("error 2001"),"clear resets history and counters");
+        journal.SetCollecting(false);var frozen=journal.Snapshot().Report;second.Diagnostic("SRT RECOVERY MPEG-TS discontinuity");second.LocalFrame();
+        Check(!journal.Collecting&&journal.Snapshot().Report==frozen,"stopped report remains frozen");
     }
 }
