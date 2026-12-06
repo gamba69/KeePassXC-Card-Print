@@ -17,9 +17,9 @@ internal static class ConfigurationMaintenance
         "storage-mode.txt", "cloud-connection.json", "cloud-verified.json",
         "cloud-sync-journal.json",
         "cloud-sync-errors.log",
-        // Scanner credentials, selection and decoder probes are machine-local.
+        // Scanner credentials, selection and live decoder setup are machine-local.
         // Keep them in AppData regardless of the selected configuration mode.
-        "scanner-network.dpapi", "scanner-network-selection.txt", "scanner-decoders.json"
+        "scanner-network.dpapi", "scanner-network-selection.txt", "video-live-setup.json"
     ];
     internal const int RetainedBackups = 3;
 

@@ -13,7 +13,7 @@ internal static class LiveVideoSetup
     internal sealed record Configuration(string Id,AvCodecThreadTuning.Plan? Cpu,string Readback)
     {
         internal bool Valid=>Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
-            VideoDecoderManager.ValidSelection(Id)&&Id.StartsWith("ffmpeg-d3d11va-",StringComparison.Ordinal)&&Cpu is null&&Readback is "staging" or "ffmpeg";
+            VideoDecoderManager.ValidId(Id)&&Id.StartsWith("ffmpeg-d3d11va-",StringComparison.Ordinal)&&Cpu is null&&Readback is "staging" or "ffmpeg";
     }
     internal sealed record Source(string Codec,int Width,int Height,int Bits,double Fps,int Cap)
     {
@@ -36,7 +36,7 @@ internal static class LiveVideoSetup
         bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve);
     internal static readonly AsyncLocal<Session?> Current=new();
     internal static Configuration Default=>new("libavcodec",AvCodecThreadTuning.Baseline(Environment.ProcessorCount),"native");
-    // Enumerate every implemented path, independent of the outcome of old probes.
+    // Enumerate every implemented live path.
     internal static Configuration[] Configurations(VideoDecoderCandidate[] inventory)=>new[]{Default}
         .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
         .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>new[]{new Configuration(c.Id,null,"staging"),new Configuration(c.Id,null,"ffmpeg")}))
@@ -66,18 +66,45 @@ internal static class LiveVideoSetup
         }
     }
     private static int _retired;
-    internal static void RetireSyntheticCache()
+    internal static void RemoveRetiredArtifacts()
     {
         if(Interlocked.Exchange(ref _retired,1)!=0)return;
-        // Delete only the known generated files and measurement cache. The
-        // small installer smoke check still uses the encoder in memory.
-        try{DecoderBenchmark.Delete(true);DecoderBenchmark.Delete(false);}
+        // Removal only: never deserialize an obsolete decoder cache or calibration.
+        // Restrict cleanup to exact app-owned names, without following reparse points.
+        try
+        {
+            string root=SettingsLocation.AppDataRoot;
+            foreach(string name in new[]{"scanner-decoders.json","video-decoder-calibration.json"})
+            {
+                string path=Path.Combine(root,name);if(File.Exists(path))File.Delete(path);
+            }
+            string directory=Path.Combine(root,"scanner-benchmark");
+            if(Directory.Exists(directory)&&!File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+            {
+                string cache=Path.Combine(directory,"results.json");if(File.Exists(cache))File.Delete(cache);
+                foreach(string revision in new[]{"benchmark-v1","benchmark-v2","benchmark-v3"})
+                {
+                    string child=Path.Combine(directory,revision);
+                    if(!Directory.Exists(child)||File.GetAttributes(child).HasFlag(FileAttributes.ReparsePoint))continue;
+                    foreach(string file in Directory.EnumerateFiles(child))
+                        if(file.EndsWith(".annexb",StringComparison.OrdinalIgnoreCase)||file.EndsWith(".annexb.tmp",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(file)=="marker.tmp.pbm")File.Delete(file);
+                    if(!Directory.EnumerateFileSystemEntries(child).Any())Directory.Delete(child);
+                }
+                if(!Directory.EnumerateFileSystemEntries(directory).Any())Directory.Delete(directory);
+            }
+        }
         catch(IOException){Interlocked.Exchange(ref _retired,0);}
         catch(UnauthorizedAccessException){Interlocked.Exchange(ref _retired,0);}
     }
+    internal static void ResetAll()
+    {
+        lock(FileGate){if(File.Exists(PathName))File.Delete(PathName);}
+        lock(DraftGate)Drafts.Clear();
+        RemoveRetiredArtifacts();
+    }
     private static string PathName=>Path.Combine(SettingsLocation.AppDataRoot,"video-live-setup.json");
     internal static string Key(string profile,int cap)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-        "live-setup-v1\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.BenchmarkFingerprint(true))));
+        "live-setup-v1\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.HardwareFingerprint())));
     private static Report[] Read()
     {
         try
@@ -143,9 +170,7 @@ internal static class LiveVideoSetup
         private readonly int _cap;
         private readonly VideoPreviewTarget _viewport;
         private readonly VideoDecoderCandidate[] _inventory;
-        private readonly Configuration _initial;
         private Report[] _saved;
-        private readonly AvCodecThreadTuning.Entry[] _priorCpu;
         private Source? _source;
         private Configuration _desired;
         private Configuration? _active,_restore;
@@ -168,14 +193,17 @@ internal static class LiveVideoSetup
         private double _progress;
         private string _stage="",_error="";
         private Result? _before;
-        internal Session(string profile,int cap,VideoPreviewTarget viewport,string initial="libavcodec")
+        internal Session(string profile,int cap,VideoPreviewTarget viewport)
         {
-            RetireSyntheticCache();_key=Key(profile,cap);_cap=cap;_viewport=viewport;_inventory=VideoDecoderManager.Candidates().Where(c=>c.IsAvCodec).ToArray();
-            _saved=Saved(_key);_priorCpu=AvCodecThreadTuning.SavedFor(profile);
-            // The old explicit selection is honored for bootstrap only; no legacy
-            // synthetic score or unverified fallback list participates in optimization.
-            _initial=_inventory.Any(c=>c.Hardware&&c.Id==initial)?new(initial,null,"staging"):Default;
-            _desired=_initial;_requested=Environment.TickCount64;
+            RemoveRetiredArtifacts();_key=Key(profile,cap);_cap=cap;_viewport=viewport;_inventory=VideoDecoderManager.Candidates();
+            _saved=Saved(_key);_desired=Default;_requested=Environment.TickCount64;
+        }
+        // The connection-check path uses the same decoder state machine, but
+        // never imports or writes a calibration and never runs an optimization.
+        internal Session()
+        {
+            _key="";_cap=0;_viewport=new VideoPreviewTarget();_inventory=[new("libavcodec","CPU / FFmpeg",0,-1,false)];
+            _saved=[];_desired=Default;_requested=Environment.TickCount64;
         }
         internal string StoreKey=>_key;
         internal VideoDecoderCandidate? Candidate(Configuration c)=>_inventory.FirstOrDefault(x=>x.Id==c.Id);
@@ -201,7 +229,7 @@ internal static class LiveVideoSetup
         private Result[] SelectionRows()=>_draft?_rows.ToArray():_applied?.Results??[];
         private void RestoreDraft()
         {
-            if(_draft||_source is not {Valid:true} source||FindDraft(_key,source) is not { } draft)return;
+            if(_key.Length==0||_draft||_source is not {Valid:true} source||FindDraft(_key,source) is not { } draft)return;
             _rows.Clear();_rows.AddRange(draft.Results);_before=draft.Before;_draft=true;
             _confirmPair=false;_confirmedPrimary=_confirmedBackup=null;
         }
@@ -210,7 +238,7 @@ internal static class LiveVideoSetup
         {
             lock(_gate)
             {
-                if(_running||_source is not {Valid:true}||_active is null||only is not null&&remaining)return false;
+                if(_key.Length==0||_running||_source is not {Valid:true}||_active is null||only is not null&&remaining)return false;
                 var existing=SelectionRows();var plans=Plans();
                 if(only is not null)plans=plans.Where(c=>c==only).ToArray();
                 else if(remaining)plans=plans.Where(c=>NeedsMeasurement(existing.FirstOrDefault(r=>r.Config==c))).ToArray();
@@ -265,7 +293,7 @@ internal static class LiveVideoSetup
         {
             lock(_gate)
             {
-                if(_running||_source is not {Valid:true} source||!Available(primary)||!CanTest(primary)||reserve is not null&&(!Available(reserve)||!CanTest(reserve)))return false;
+                if(_key.Length==0||_running||_source is not {Valid:true} source||!Available(primary)||!CanTest(primary)||reserve is not null&&(!Available(reserve)||!CanTest(reserve)))return false;
                 var rows=SelectionRows();
                 if(!rows.Any(r=>r.Config==primary&&r.Passed)||reserve is not null&&(reserve==primary||!rows.Any(r=>r.Config==reserve&&r.Passed)))return false;
                 _applied=Save(_key,source,rows,primary,reserve);_saved=Saved(_key);_onReserve=false;_error="";_rows.Clear();_draft=false;
@@ -276,7 +304,7 @@ internal static class LiveVideoSetup
         {
             lock(_gate)
             {
-                if(_running)return;Reset(_key,_source);_saved=Saved(_key);_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;_error="";
+                if(_key.Length==0||_running)return;Reset(_key,_source);_saved=Saved(_key);_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;_error="";
                 Request(Default,Environment.TickCount64);
             }
         }
@@ -414,9 +442,6 @@ internal static class LiveVideoSetup
                 if(_running||config!=_desired)return true;
                 if(_applied is { } selected&&config==selected.Primary&&!_onReserve&&selected.Reserve is { } backup&&Available(backup))
                 {_onReserve=true;Request(backup,now);_error="reserve";return true;}
-                // Prior to optimization only: a failed legacy hardware bootstrap
-                // may use the default CPU path. An assigned pair never grows.
-                if(_applied is null&&config!=Default){Request(Default,now);return true;}
                 _error=reason;return false;
             }
         }
@@ -440,11 +465,7 @@ internal static class LiveVideoSetup
                     if(previous!=_applied){_onReserve=false;Request(_applied.Primary,now);}
                 }
                 else if(previous is not null){_onReserve=false;Request(Default,now);}
-                else if(_initial.Id=="libavcodec"&&_cap==0)
-                {
-                    var prior=_priorCpu.FirstOrDefault(r=>r.Selected is {Valid:true}&&AvCodecThreadTuning.MatchesBenchmark(r.Codec,r.Source,_source.Codec,_source.Width,_source.Height,(int)Math.Round(_source.Fps)));
-                    if(prior?.Selected is { } cpu)Request(new("libavcodec",cpu,"native"),now);
-                }
+
             }
             else if(Math.Abs(fps-_source.Fps)>Math.Max(.6,_source.Fps*.05))
             {
@@ -573,7 +594,8 @@ internal static class LiveVideoSetup
     }
     internal static void Verify()
     {
-        AdaptiveVideoDecoder.VerifyConfiguredKeys();
+        AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();
+        if(VideoDecoderManager.ValidId("auto")||VideoDecoderManager.ValidId("hardware")||VideoDecoderManager.ValidId("libde265"))throw new InvalidDataException("Retired decoder ID accepted");
         var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"staging");
         Result R(Configuration c,bool pass,double cpuLoad,double qr=10)=>new(c,pass,24,24,24,24,qr,cpuLoad,0,0,45,pass?"":"slow");
         var inventory=new[]{new VideoDecoderCandidate(cpu.Id,"CPU",0,-1,false),new VideoDecoderCandidate(gpu.Id,"GPU",0,0,true)};

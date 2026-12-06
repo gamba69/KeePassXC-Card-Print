@@ -1,8 +1,8 @@
 namespace KeePassXCCardPrint.Services;
 
-// Read only the geometry/bit depth needed to select exact-size measurements.
-// Unknown or malformed parameter sets leave the ordinary compatibility plan intact.
-internal static class BenchmarkStreamFormat
+// Read geometry and bit depth from the current stream SPS.
+// Missing or malformed SPS must not block random-access decoder startup.
+internal static class VideoStreamFormat
 {
     internal static (int Width,int Height,int Bits) Inspect(byte[] unit,bool hevc)
     {
@@ -73,7 +73,7 @@ internal static class BenchmarkStreamFormat
             if(b.Read(1)==0){b.Skip(1);interlace=2;h=checked(h*2);}b.Skip(1);
             if(b.Read(1)!=0){left=b.Ue();right=b.Ue();top=b.Ue();bottom=b.Ue();}
         }
-        // Only ordinary progressive 4:2:0 profiles are equivalent to our fixtures.
+        // Only the supported progressive 4:2:0 profiles have a measured identity.
         if(chroma!=1||interlace!=1||depth is not (8 or 10)||!hevc&&depth!=8)return default;
         w=checked(w-2*(left+right));h=checked(h-2*(top+bottom));
         return w>0&&h>0&&(long)w*h<=32_000_000?(w,h,depth):default;
@@ -81,6 +81,6 @@ internal static class BenchmarkStreamFormat
     internal static void Verify()
     {
         if(Parse(Convert.FromHexString("6764001FACB602802DD80880000003008000001E078C1970"),false)!=(1280,720,8)||
-           Parse(Convert.FromHexString("42010102200000030090000003000003005DA00280802D136592A4932BC05A020000030002000003003C10"),true)!=(1280,720,10))throw new InvalidDataException("Benchmark SPS geometry");
+           Parse(Convert.FromHexString("42010102200000030090000003000003005DA00280802D136592A4932BC05A020000030002000003003C10"),true)!=(1280,720,10))throw new InvalidDataException("Video SPS geometry");
     }
 }

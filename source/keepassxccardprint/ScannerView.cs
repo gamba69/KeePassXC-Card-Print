@@ -35,7 +35,6 @@ public sealed class ScannerView : UserControl
     private readonly TextBlock _networkStatus=new(){TextWrapping=TextWrapping.Wrap};
     private readonly TextBlock _engineInfo=new(){TextWrapping=TextWrapping.Wrap,IsVisible=false};
     private readonly ContentControl _networkProtection=new(){IsVisible=false,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,1,5,0)};
-    private readonly TextBlock _decoderNotice=new(){TextWrapping=TextWrapping.Wrap,FontSize=11,IsVisible=false};
     private readonly StackPanel _sourceOverview=new(){Spacing=3};
     private readonly StackPanel _sourceLayout=new(){Spacing=8};
     private readonly TextBlock _transportText=new(){TextWrapping=TextWrapping.Wrap,FontSize=11,VerticalAlignment=VerticalAlignment.Center};
@@ -46,16 +45,9 @@ public sealed class ScannerView : UserControl
     private readonly TextBlock _sourceTitle=new(){FontWeight=FontWeight.SemiBold,TextWrapping=TextWrapping.Wrap};
     private readonly TextBlock _sourceInfo=new(){TextWrapping=TextWrapping.Wrap};
     private readonly TextBlock _networkTechnical=new(){TextWrapping=TextWrapping.Wrap,FontSize=11};
-    private readonly TextBlock _decoderLabel=new();
-    private readonly StackPanel _networkSettings=new(){Spacing=5};
-    private readonly StackPanel _decoderSettings=new(){Spacing=5};
-    private readonly ComboBox _decoderChoice=new();
-    private readonly CheckBox _decoderFallback=new();
+    private readonly Grid _sourceDiagnosticsRow=new(){ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=6,IsVisible=false};
     private readonly Button _decoderDiagnostics=new();
-    private readonly Button _decoderOptimize=new(){IsEnabled=false};
     private readonly ContentControl _optimizationStatus=new(){IsVisible=false,VerticalAlignment=VerticalAlignment.Center};
-    private sealed record CalibrationBinding(int Generation,AvCodecThreadTuning.Session Session);
-    private CalibrationBinding? _calibration;
     private volatile bool _calibrationDialogOpen;
     private int _optimizationVisual=-1;
     private readonly ProgressBar _sourceProgress=new(){IsIndeterminate=true,Height=3,IsVisible=false};
@@ -63,11 +55,10 @@ public sealed class ScannerView : UserControl
     private sealed record CameraChoice(string Key,string Name,string Protocol,int LocalIndex,NetworkCameraProfile? Profile)
     { public override string ToString()=>Name+" · "+Protocol; }
     private List<NetworkCameraProfile> _profiles=[];
-    private List<(string Id,string Label)> _decoderChoices=[];
     private CameraChoice? SelectedCamera=>_devices.SelectedItem as CameraChoice;
     private NetworkCameraProfile? SelectedProfile=>SelectedCamera?.Profile;
     private int LocalIndex=>SelectedCamera?.LocalIndex??-1;
-    private bool _networkEnded,_loadingDecoder,_profileStoreOk=true;
+    private bool _networkEnded,_profileStoreOk=true;
     private string _staticSource="",_sourceError="";
     private double? _networkDecodeMs;
     private int _networkWidth,_networkHeight;
@@ -161,6 +152,9 @@ public sealed class ScannerView : UserControl
     private readonly HashSet<string> _suppressed = new();
     private int _generation, _pending, _page, _rotation;
     private double _zoom = 1;
+    private NetworkCameraProfile? _cameraPreviewProfile;
+    private bool _cameraPreviewDirty;
+    private readonly DispatcherTimer _cameraPreviewSave=new(){Interval=TimeSpan.FromMilliseconds(350)};
     private readonly VideoPreviewTarget _videoPreviewTarget=new();
     private PendingDisplay? _waitingPresentation;
     private readonly VideoPresentationClock _presentationClock=new();
@@ -209,7 +203,28 @@ public sealed class ScannerView : UserControl
                                  Math.Clamp((viewPoint.Y-origin.Y)/_surface.Bounds.Height,0,1));
         _previewZoomAnchor = (fraction, viewPoint, _generation);
         _zoom = next;
+        RememberCameraPreview();
         RenderSurface();
+    }
+
+    // Bind writes to the running capture, not to a selection which may already
+    // have changed. Coalesce mouse-wheel events; flush before stopping capture.
+    private void RememberCameraPreview()
+    {
+        if(!_cameraLive||_inputKind!=ScannerInputKind.Camera||_cameraPreviewProfile is not { } active||!_profileStoreOk)return;
+        var profile=_profiles.FirstOrDefault(p=>p.Id==active.Id);
+        if(profile is null)return;
+        if(profile.PreviewRotation==_rotation&&profile.PreviewZoom==_zoom)return;
+        profile.PreviewRotation=_rotation;profile.PreviewZoom=_zoom;
+        _cameraPreviewDirty=true;_cameraPreviewSave.Stop();_cameraPreviewSave.Start();
+    }
+    private void FlushCameraPreview()
+    {
+        _cameraPreviewSave.Stop();
+        if(!_cameraPreviewDirty)return;
+        _cameraPreviewDirty=false;
+        try{if(_profileStoreOk)NetworkCameraProfiles.Save(_profiles);}
+        catch{ReportPreviewError(T("Не удалось сохранить настройки предпросмотра","Не вдалося зберегти налаштування передперегляду","Could not save preview settings"));}
     }
 
     private void ApplyPreviewZoomAnchor()
@@ -274,10 +289,13 @@ public sealed class ScannerView : UserControl
         _sourceOptions.Children.Add(cameraSettings);_cameraSettings=cameraSettings;
         _sourceOverview.Children.Add(_engineInfo);
         _sourceOverview.Children.Add(_networkStatus);
-        _decoderDiagnostics.HorizontalAlignment=HorizontalAlignment.Stretch;
-        _decoderSettings.Children.Add(_decoderDiagnostics);_networkSettings.Children.Add(_decoderSettings);
-        _sourceOverview.Children.Add(_networkTechnical);_sourceOptions.Children.Add(_networkSettings);
-        _sourceOverview.Children.Add(_videoDiagnostics);
+        _networkTechnical.VerticalAlignment=VerticalAlignment.Center;
+        _sourceDiagnosticsRow.Children.Add(_networkTechnical);
+        var diagnosticTools=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
+        foreach(var button in new[]{_videoDiagnostics,_decoderDiagnostics})
+        {button.Classes.Add("preview-tool");button.HorizontalAlignment=HorizontalAlignment.Right;diagnosticTools.Children.Add(button);}
+        Grid.SetColumn(diagnosticTools,1);_sourceDiagnosticsRow.Children.Add(diagnosticTools);
+        _sourceOverview.Children.Add(_sourceDiagnosticsRow);
         _probeControls.Classes.Add("preview-tool");
         _hardware.Children.Add(_hardwareRows);_hardware.Children.Add(_controlStatus);_sourceOptions.Children.Add(_hardware);
         _sourceLayout.Children.Add(_sourceOverview);_sourceLayout.Children.Add(_sourceOptions);
@@ -298,6 +316,7 @@ public sealed class ScannerView : UserControl
         Content=sidebar;
         _scroll.SizeChanged += (_, _) => RenderSurface();
         _scroll.LayoutUpdated += (_, _) => ApplyPreviewZoomAnchor();
+        _cameraPreviewSave.Tick+=(_,_)=>FlushCameraPreview();
         // The preview is hosted outside the scanner's left panel. Observe modifiers at
         // its actual top level, and remove handlers when the preview is detached.
         TopLevel? modifierRoot=null;
@@ -420,8 +439,6 @@ public sealed class ScannerView : UserControl
             var dialog=new VideoStreamDiagnosticsDialog(owner,_videoJournal);_videoDiagnosticsWindow=dialog;
             dialog.Closed+=(_,_)=>_videoDiagnosticsWindow=null;dialog.Show(owner);
         };
-        _decoderChoice.SelectionChanged+=async (_,_)=>await DecoderSelectionChanged(true);
-        _decoderFallback.IsCheckedChanged+=async (_,_)=>await DecoderSelectionChanged(false);
         _file.Click += async (_, _) => await Run(PickFile,true);
         _paste.Click += async (_, _) => await PasteAsync();
         _clear.Click += async (_, _) => await Run(ClearSource);
@@ -431,14 +448,14 @@ public sealed class ScannerView : UserControl
         _sensitivity.SelectionChanged += (_, _) => { if (!_configuring && _sensitivity.SelectedIndex >= 0) { _scanSensitivity = (ScannerSensitivity)_sensitivity.SelectedIndex; _settings.ScannerSensitivity = (int)_scanSensitivity; _dashboard.ResetHistory(); _preferencesChanged?.Invoke(); } };
         _prev.Click += async (_, _) => await Run(() => LoadPage(_page - 1));
         _next.Click += async (_, _) => await Run(() => LoadPage(_page + 1));
-        _rotate.Click += (_, _) => { _rotation = (_rotation + 1) % 4; RenderSurface(); };
+        _rotate.Click += (_, _) => { _rotation = (_rotation + 1) % 4; RememberCameraPreview(); RenderSurface(); };
         _zoomIn.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),1.25);
         _zoomOut.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),.8);
-        _fit.Click += (_, _) => { _previewZoomAnchor=null; _zoom = 1; RenderSurface(); _scroll.Offset=default; };
+        _fit.Click += (_, _) => { _previewZoomAnchor=null; _zoom = 1; RememberCameraPreview(); RenderSurface(); _scroll.Offset=default; };
         _devices.SelectionChanged += async (_, _) =>
         {
             if(_configuring||!_active||_busy||_modal)return;
-            await Run(async()=>{if(_cameraLive)await ClearSource();RememberCamera();PopulateModes();PopulateDecoder();UpdateStatus();});
+            await Run(async()=>{if(_cameraLive)await ClearSource();RememberCamera();PopulateModes();UpdateStatus();});
         };
         _modes.SelectionChanged += (_, _) => { if (!_configuring && _modes.SelectedIndex >= 0) { _settings.ScannerResolution = _modes.SelectedIndex == 0 ? "" : _modes.SelectedItem?.ToString() ?? ""; _preferencesChanged?.Invoke(); } };
         _all.IsCheckedChanged += (_, _) => { if (!_configuring) { _settings.ScannerAllCodes = _all.IsChecked == true; _preferencesChanged?.Invoke(); _suppressed.Clear(); RenderSurface(); UpdateStatus(); } };
@@ -517,11 +534,9 @@ public sealed class ScannerView : UserControl
     }
     internal void Localize()
     {
-        Caption(_videoDiagnostics,Icon.Pulse,T("Диагностика видеопотока…","Діагностика відеопотоку…","Video stream diagnostics…"));
+        ToolIcon(_videoDiagnostics,Icon.Pulse,T("Диагностика видеопотока…","Діагностика відеопотоку…","Video stream diagnostics…"));
         _settingsTitle.Text=T("Распознавание","Розпізнавання","Recognition");
-        _decoderLabel.Text=T("Декодер","Декодер","Decoder");
-        _decoderFallback.Content=T("Резервирование при отказе","Резервування при відмові","Fallback on failure");
-        Caption(_decoderDiagnostics,Icon.Settings,T("Настройка декодирования…","Налаштування декодування…","Decoder setup…"));
+        ToolIcon(_decoderDiagnostics,Icon.Settings,T("Настройка декодирования…","Налаштування декодування…","Decoder setup…"));
         _optimizationVisual=-1;
         _sourceLabel.Text=T("Источник","Джерело","Source");
         _cameraSource.Content=T("Камера","Камера","Camera");_fileSource.Content=T("Файл","Файл","File");_clipboardSource.Content=T("Буфер обмена","Буфер обміну","Clipboard");
@@ -637,7 +652,7 @@ public sealed class ScannerView : UserControl
         var choices=_descriptors.Select((d,i)=>new CameraChoice(d.Name,d.Name,T("локальная","локальна","local"),i,null))
             .Concat(_profiles.Select(p=>new CameraChoice("network:"+p.Id,p.DisplayName(_profiles),p.ProtocolLabel,-1,p))).ToList();
         _devices.ItemsSource=choices;int index=choices.FindIndex(c=>c.Key==key);_devices.SelectedIndex=index>=0?index:choices.Count>0?0:-1;
-        _configuring=was;PopulateModes();PopulateDecoder();UpdateControls();
+        _configuring=was;PopulateModes();UpdateControls();
     }
     private string PreferredCameraKey()
     {
@@ -654,80 +669,6 @@ public sealed class ScannerView : UserControl
     private bool UsesSharpRtsp=>SelectedProfile?.UsesNativeVideoDecoder==true;
     private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine+"\n"+p.WebRtc+"\n"+p.WebRtcCodec+"\n"+p.WebRtcSignalingMode;
     private string? CurrentStreamCodec=>SelectedProfile is { } p&&_codecProfileKey==CodecKey(p)?_streamCodec:null;
-    private int _decoderRefreshVersion;
-    private bool _decoderRefreshPending;
-    // Decoder discovery now happens inside the selected camera's live setup.
-    private void PopulateDecoder() { }
-    private async Task PopulateDecoderAsync()
-    {
-        int request=++_decoderRefreshVersion;
-        if(!UsesSharpRtsp||SelectedProfile is not { } profile)
-        {
-            _decoderRefreshPending=false;_loadingDecoder=true;
-            try{_decoderChoices=[];_decoderChoice.ItemsSource=null;}
-            finally{_loadingDecoder=false;}
-            return;
-        }
-        string key=CodecKey(profile);var codec=CurrentStreamCodec;
-        _decoderRefreshPending=true;
-        _decoderChoice.IsEnabled=_decoderFallback.IsEnabled=false;_decoderNotice.IsVisible=false;
-        // Inventory may wait for a concurrent native decoder probe. Never wait on the UI thread.
-        VideoDecoderCandidate[] available=[];
-        try{available=await Task.Run(()=>VideoDecoderManager.Available(codec));}catch{}
-        if(request!=_decoderRefreshVersion)return;
-        _decoderRefreshPending=false;
-        if(!_active||SelectedProfile is not { } selected||CodecKey(selected)!=key||CurrentStreamCodec!=codec)return;
-        bool fallback=selected.DecoderFallback;
-        _loadingDecoder=true;
-        try
-        {
-            _decoderChoices=[];
-            if(codec!="JPEG")_decoderChoices.Add(("auto",T("Автоматически","Автоматично","Automatic")));
-            if(available.Any(c=>c.Hardware))_decoderChoices.Add(("hardware",T("Только аппаратные","Лише апаратні","Hardware only")));
-            if(available.Any(c=>!c.Hardware))_decoderChoices.Add(("software",T("Только программные","Лише програмні","Software only")));
-            _decoderChoices.AddRange(available.Select(c=>(c.Id,c.Label)));
-            var wanted=selected.Decoder;
-            _decoderChoice.ItemsSource=_decoderChoices.Select(c=>c.Label).ToArray();
-            _decoderChoice.SelectedIndex=_decoderChoices.FindIndex(c=>c.Id==wanted);
-            _decoderFallback.IsChecked=fallback&&_decoderChoice.SelectedIndex>=0&&ManualDecoder;
-            UpdateDecoderNotice();
-        }
-        finally{_loadingDecoder=false;}
-        UpdateControls();
-    }
-    private string DecoderId=>_decoderChoice.SelectedIndex>=0&&_decoderChoice.SelectedIndex<_decoderChoices.Count?_decoderChoices[_decoderChoice.SelectedIndex].Id:"auto";
-    private void UpdateDecoderNotice()
-    {
-        string? codec=CurrentStreamCodec;
-        _decoderNotice.Text=codec=="JPEG"?T("JPEG: декодер не нужен.","JPEG: декодер не потрібний.","JPEG: no decoder needed."):
-            _decoderChoice.SelectedIndex<0?T("Сохранённый декодер недоступен. Выберите другой.","Збережений декодер недоступний. Оберіть інший.","Saved decoder unavailable. Choose another."):
-            "";
-        _decoderNotice.IsVisible=!_decoderRefreshPending&&_decoderNotice.Text.Length>0;
-    }
-    private bool ManualDecoder=>DecoderId is not ("auto" or "hardware" or "software");
-    // Only user changes are committed. Probe refreshes, stream-codec discovery and
-    // camera-list updates may change SelectedIndex without changing preferences.
-    private async Task DecoderSelectionChanged(bool choiceChanged)
-    {
-        if(_decoderRefreshPending||_loadingDecoder||_configuring||!_active||_busy||_modal||!_profileStoreOk||!UsesSharpRtsp||CurrentStreamCodec=="JPEG"||_decoderChoice.SelectedIndex<0||SelectedProfile is not { } old)return;
-        if(choiceChanged&&old.Decoder!=DecoderId)
-        {
-            _loadingDecoder=true;
-            try{_decoderFallback.IsChecked=false;}
-            finally{_loadingDecoder=false;}
-        }
-        if(old.Decoder==DecoderId&&old.DecoderFallback==(ManualDecoder&&_decoderFallback.IsChecked==true))return;
-        await Run(ApplyDecoder);
-    }
-    private async Task ApplyDecoder()
-    {
-        if(!_profileStoreOk||!UsesSharpRtsp||_decoderChoice.SelectedIndex<0||SelectedProfile is not { } old)return;
-        var updated=old.WithDecoder(DecoderId,ManualDecoder&&_decoderFallback.IsChecked==true);
-        var profiles=_profiles.Select(p=>p.Id==updated.Id?updated:p).ToList();
-        try{NetworkCameraProfiles.Save(profiles);}catch{PopulateDecoder();_sourceError=T("Не удалось сохранить настройки камеры.","Не вдалося зберегти налаштування камери.","Could not save camera settings.");return;}
-        bool restart=NetworkLive&&!NetworkFailed;await StopCameraIfLive();if(!_active)return;_profiles=profiles;PopulateCameras("network:"+updated.Id);
-        if(restart&&_active)await StartNetwork(updated);
-    }
     private async Task StopCameraIfLive(){if(_cameraLive||NetworkLive)await ClearSource();}
     private async Task ManageCameras()
     {
@@ -763,8 +704,9 @@ public sealed class ScannerView : UserControl
         _devices.IsEnabled=ready&&actions.Camera&&hasCamera;
         _cameraSettings.IsVisible=actions.Camera&&LocalIndex>=0&&!NetworkLive;
         _modes.IsEnabled=ready&&actions.Camera&&!_cameraLive;
-        _networkSettings.IsVisible=actions.Camera&&SelectedProfile is not null;
-        _decoderSettings.IsVisible=UsesSharpRtsp&&CurrentStreamCodec!="JPEG";
+        _sourceDiagnosticsRow.IsVisible=actions.Camera&&hasCamera;
+        _videoDiagnostics.IsEnabled=_active;
+        _decoderDiagnostics.IsVisible=actions.Camera&&UsesSharpRtsp&&CurrentStreamCodec!="JPEG";
         _decoderDiagnostics.IsEnabled=ready&&!_calibrationDialogOpen&&_profileStoreOk;
         _networkTechnical.IsVisible=actions.Camera&&NetworkLive&&_networkTechnical.Text?.Length>0;
         _clearRegion.IsEnabled=ready&&_searchRegion is not null;
@@ -948,6 +890,7 @@ public sealed class ScannerView : UserControl
     }
     private async Task ClearSource()
     {
+        FlushCameraPreview();_cameraPreviewProfile=null;
         _videoRatesTimer.Stop();Interlocked.Exchange(ref _videoSession,null)?.End();
         Interlocked.Increment(ref _generation); _cameraLive = false; _frozen = false; Interlocked.Increment(ref _freezeEpoch);
         CancelRegionGesture();
@@ -1014,6 +957,10 @@ public sealed class ScannerView : UserControl
         }
         int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
         int generation=_generation;_cameraLive=true;_lastPreview=0;_scanSequence=0;RememberCamera();
+        _cameraPreviewProfile=profile;
+        _rotation=Math.Clamp(profile.PreviewRotation,0,3);
+        _zoom=double.IsFinite(profile.PreviewZoom)?Math.Clamp(profile.PreviewZoom,.25,8):1;
+        RenderSurface();
         _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":profile.Srt?(profile.UsesFfmpeg?"FFmpeg":"Haivision SRT"):uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var session=_videoJournal.Begin(_networkProtocol+" / "+_networkEngine,generation);_videoSession=session;_videoRatesTimer.Start();
         session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null);
@@ -1024,13 +971,13 @@ public sealed class ScannerView : UserControl
             try
             {
                 VideoPreviewTarget.Current.Value=_videoPreviewTarget;
-                var setup=profile.UsesNativeVideoDecoder?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget,profile.Decoder):null;
-                LiveVideoSetup.Current.Value=setup;AvCodecThreadTuning.Current.Value=null;
+                var setup=profile.UsesNativeVideoDecoder?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget):null;
+                LiveVideoSetup.Current.Value=setup;
                 if(cancel.IsCancellationRequested)return;
                 Volatile.Write(ref _liveSetup,setup);
                 await NetworkCameraSource.Run(profile,(bytes,sample)=>OnNetworkFrame(bytes,sample,generation),
                     (state,retries)=>Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,state,retries)),cancel.Token,diagnostic:detail=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive){_networkDetail=detail;ShowNetworkState();}}),
-                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);PopulateDecoder();UpdateControls();}}),journal:session);
+                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);UpdateControls();}}),journal:session);
             }
             catch(Exception ex){session.Failure(NetworkCameraState.Error,NetworkCameraSource.SafeFailure(ex));Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,NetworkCameraState.Error,_networkRetries));}
             finally
@@ -1111,41 +1058,6 @@ public sealed class ScannerView : UserControl
         }
         catch{ToolTip.SetTip(_decoderDiagnostics,T("Не удалось открыть настройки декодирования","Не вдалося відкрити налаштування декодування","Could not open decoder setup"));}
         finally{_calibrationDialogOpen=false;UpdateControls();}
-    }
-    private AvCodecThreadTuning.Session? LiveCalibration()
-    {
-        var binding=Volatile.Read(ref _calibration);
-        return _active&&NetworkLive&&!_networkEnded&&!_frozen&&_networkState==NetworkCameraState.Receiving&&
-            _networkFormat.Contains("libavcodec CPU",StringComparison.Ordinal)&&binding is not null&&binding.Generation==_generation&&
-            binding.Session.Snapshot().Source is not null?binding.Session:null;
-    }
-    private async Task OpenCalibration(AvCodecThreadTuning.Session session,bool offer)
-    {
-        if(_calibrationDialogOpen||_modal||_busy||_hits.Count>0||Owner is not { } owner||LiveCalibration()!=session)return;
-        // Consume the one-shot prompt only after the actual UI guards pass.
-        // A QR result or a modal dialog can become active after posting it.
-        if(offer&&!session.TakePrompt())return;
-        _calibrationDialogOpen=true;
-        try
-        {
-            if(offer)
-            {
-                int result=await VideoCalibrationDialog.Offer(owner,session);
-                if(LiveCalibration()!=session)return;
-                if(result==2){session.Suppress();return;}
-                if(result!=1)return;
-            }
-            // Deliberately do not set _modal: the live preview and recognition
-            // workers must keep running while the owner window is disabled.
-            // Keep the report window open through transient network recovery. Only
-            // ending/replacing the camera session invalidates the dialog owner.
-            int generation=_generation;
-            await VideoCalibrationDialog.Show(owner,session,
-                ()=>_active&&NetworkLive&&_generation==generation&&Volatile.Read(ref _calibration)?.Session==session,
-                ()=>LiveCalibration()==session,offer);
-        }
-        catch{session.Cancel();ToolTip.SetTip(_decoderOptimize,T("Не удалось открыть или сохранить оптимизацию.","Не вдалося відкрити або зберегти оптимізацію.","Could not open or save optimization."));}
-        finally{_calibrationDialogOpen=false;UpdateSourceSummary();}
     }
     private void UpdateCalibrationStatus()
     {
@@ -1626,7 +1538,7 @@ public sealed class ScannerView : UserControl
         if(_frozen)
         {
             Interlocked.Increment(ref _freezeEpoch); _frozen=false; ResetSamples(); DropImage();
-            _quality=_analyzedQuality=null; _selectedBurstCount=0; _rotation=0; _zoom=1;_dashboard.Clear();
+            _quality=_analyzedQuality=null; _selectedBurstCount=0;_dashboard.Clear();
             RenderSurface(); Localize(); UpdateControls(); return;
         }
         ScannerPixels? pixels; ScannerImageQuality? quality;

@@ -46,14 +46,9 @@ internal static class ScannerSelfTests
             Require(!mdnsLogger.IsDebugEnabled&&!mdnsLogger.IsInfoEnabled,
                 "Common.Logging logger works without reflection-based configuration");
             WebRtcNetworkCameraSource.SignalingSelfTest();
-            // Removed control-channel fields must not invalidate saved stream profiles.
-            var legacyCamera=System.Text.Json.JsonSerializer.Deserialize(
-                "[{\"Name\":\"Legacy camera\",\"Address\":\"https://127.0.0.1/demo\",\"OnvifAddress\":\"http://127.0.0.1/control\",\"OnvifProfileToken\":\"old\"}]",
-                NetworkCameraJson.Default.ListNetworkCameraProfile);
-            Require(legacyCamera is {Count:1}&&legacyCamera[0].Validate(out _),"Legacy camera profile remains usable without ONVIF");
             var sameNameCameras=new List<NetworkCameraProfile>{
-                new(){Id="00000000000000000000000000000001",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcCodec="h264"},
-                new(){Id="00000000000000000000000000000002",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcCodec="h265"}};
+                new(){Id="00000000000000000000000000000001",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcSignaling="whep",WebRtcCodec="h264"},
+                new(){Id="00000000000000000000000000000002",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcSignaling="whep",WebRtcCodec="h265"}};
             var sameNameJson=System.Text.Json.JsonSerializer.Serialize(sameNameCameras,NetworkCameraJson.Default.ListNetworkCameraProfile);
             var roundTrip=System.Text.Json.JsonSerializer.Deserialize(sameNameJson,NetworkCameraJson.Default.ListNetworkCameraProfile)!;
             Require(roundTrip.Count==2&&roundTrip.All(p=>p.Validate(out _))&&roundTrip[0].Id!=roundTrip[1].Id,"Duplicate camera names and URLs retain distinct IDs");
@@ -171,10 +166,6 @@ internal static class ScannerSelfTests
             Require(srt.Validate(out _)&&!srt.SrtEncrypted&&!srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"SRT native plaintext caller");
             srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
             srt.Engine="ffmpeg";Require(!srt.Validate(out _),"Retired CLI rejected");srt.Engine="srt";
-            var srtArgs=NetworkCameraSource.SrtInputOptions(srt);
-            Require(srtArgs.Contains("-enforced_encryption")&&srtArgs[Array.IndexOf(srtArgs,"-enforced_encryption")+1]=="1"&&
-                srtArgs[Array.IndexOf(srtArgs,"-passphrase")+1]==srt.SrtPassphrase&&srtArgs.Contains("500000"),"SRT enforced encryption and latency");
-            Require(srtArgs[Array.IndexOf(srtArgs,"-rcvbuf")+1]=="16777216"&&srtArgs[Array.IndexOf(srtArgs,"-recv_buffer_size")+1]=="16777216","SRT receive buffer tuning");
             Require(LiveVideoTiming.PreviewFresh(1000,1500)&&!LiveVideoTiming.PreviewFresh(1000,1501)&&!LiveVideoTiming.PreviewFresh(1000,999),"Preview monotonic freshness boundary");
             Require(LiveVideoTiming.ScanFresh(1000,1300)&&!LiveVideoTiming.ScanFresh(1000,1301),"Recognition candidate freshness boundary");
             Require(!LiveVideoTiming.ScanReady(1,1000,1100,false)&&LiveVideoTiming.ScanReady(3,1000,1100,false)&&LiveVideoTiming.ScanReady(2,1000,1200,false)&&LiveVideoTiming.ScanReady(1,1000,1000,true),"Recognition burst and sparse input");
@@ -184,15 +175,6 @@ internal static class ScannerSelfTests
             srt.Fps=30;Require(srt.Validate(out _)&&!LiveVideoTiming.OutputDue(srt,1000,1033)&&LiveVideoTiming.OutputDue(srt,1000,1034),"explicit output cap");
             srt.Fps=31;Require(!srt.Validate(out _),"FPS upper bound");srt.Fps=0;
             VideoStreamJournalSelfTests.Run();
-            Require(NetworkCameraSource.FfmpegLatencyOptions(true).Contains("-probesize")&&!NetworkCameraSource.FfmpegLatencyOptions(true).Contains("+low_delay")&&!NetworkCameraSource.FfmpegLatencyOptions(true).Contains("+nobuffer")&&NetworkCameraSource.FfmpegLatencyOptions(false).Length==0,"FFmpeg probing preserves reference and configuration packets");
-            Require(NetworkCameraSource.FfmpegOutputFilter(new NetworkCameraProfile()).Contains("time(0)")&&NetworkCameraSource.FfmpegOutputFilter(new NetworkCameraProfile{Fps=12}).Contains("1/12"),"FFmpeg auto wall clock / explicit media time cap");
-            SoftwareHevcDecoder.VerifyColorConversion();
-            Require(SoftwareHevcDecoder.WorkerBudget(2)==1&&SoftwareHevcDecoder.WorkerBudget(12)==10&&SoftwareHevcDecoder.WorkerBudget(64)==16,"HEVC worker budget");
-            Require(NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Timeout),false,false)&&
-                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Authentication),false,false)&&
-                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Certificate),false,false)&&
-                !NetworkCameraSource.MayRetryFfmpegStartup(new NetworkCameraException(NetworkCameraState.Error),true,false)&&
-                !NetworkCameraSource.MayRetryFfmpegStartup(new OperationCanceledException(),false,true),"FFmpeg startup fallback never bypasses security or cancellation");
             srt.SrtPassphrase="short";Require(!srt.Validate(out _),"SRT rejects short password");
             foreach(string engineId in new[]{"srt"})
             {
@@ -213,7 +195,7 @@ internal static class ScannerSelfTests
             Require(NetworkCameraProfile.ValidSrtEndpoint(new Uri("srt://127.0.0.1:9000")),"SRT valid endpoint");
             foreach(string address in new[]{"srt://127.0.0.1","srt://127.0.0.1:0","srt://127.0.0.1:9000?mode=listener","srt://user@127.0.0.1:9000","srt://127.0.0.1:9000/path","srt://127.0.0.1:9000#fragment"})
                 Require(!NetworkCameraProfile.ValidSrtEndpoint(new Uri(address)),"SRT rejects invalid endpoint");
-            srt.SrtPassphrase="";Require(!NetworkCameraSource.SrtInputOptions(srt).Contains("-passphrase"),"SRT empty password");
+            srt.SrtPassphrase="";
             srt.Address="srt://127.0.0.1:9000?enforced_encryption=0";Require(!srt.Validate(out _),"SRT rejects URL option override");
             srt.Address="srt://127.0.0.1";Require(!srt.Validate(out _),"SRT explicit port");
             srt.Address="srt://127.0.0.1:9000";srt.SrtLatencyMs=0;Require(!srt.Validate(out _),"SRT latency limits");
@@ -221,7 +203,7 @@ internal static class ScannerSelfTests
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
             SrtDemuxSelfTests.Run();
             IndependentVideoFrameSelfTests.Run();
-            LivePixelOps.Verify();FfmpegMediaClock.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveDecoderPerformance.Verify();LiveVideoSetup.Verify();DecoderBenchmark.Verify();BenchmarkStreamFormat.Verify();VideoBitmapBuffer.Verify();
+            LivePixelOps.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveVideoSetup.Verify();VideoStreamFormat.Verify();VideoBitmapBuffer.Verify();
             using(var wakeQueue=new SrtAccessUnitQueue())
             {
                 wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);
@@ -249,20 +231,8 @@ internal static class ScannerSelfTests
             var nals=AnnexBUnits.Split(inBand);
             Require(nals.Count==4&&nals.Select(n=>SharpNetworkCameraSource.NalType(n,true)).SequenceEqual(new[]{32,33,34,19})&&nals[1].Span[2]==0x21,"HEVC in-band parameter precedence and canonical order");
             Require(AdaptiveVideoDecoder.Inspect(inBand,true).Key,"prefixed HEVC keyframe detection");
-            Require(VideoDecoderManager.Plan("software",true,"H265",1).All(c=>!c.Hardware),"software-only decoder policy");
-            Require(VideoDecoderManager.Plan("hardware",true,"H265",1).All(c=>c.Hardware),"hardware-only decoder policy");
             Require(VideoDecoderManager.Candidates().All(c=>c.IsAvCodec),"FFmpeg-only inventory");
-            Require(VideoDecoderManager.NormalizeSelection("libde265")=="libavcodec"&&VideoDecoderManager.NormalizeSelection("mf-gpu-0-1234")=="ffmpeg-d3d11va-0-1234","Legacy decoder migration");
-            var candidates=new[]{new VideoDecoderCandidate("gpu","GPU",1,0,true,1),new VideoDecoderCandidate("cpu","CPU",2,-1,false)};
-            var probes=new[]{new VideoDecoderProbe("gpu","H264",true,24,80,"",VideoProbeStatus.Working,P95Ms:90,Inputs:24),new VideoDecoderProbe("cpu","H264",true,24,10,"",VideoProbeStatus.Working,P95Ms:12,Inputs:24)};
-            Require(VideoDecoderManager.Rank(candidates,probes,"auto",false,"H264").First().Id=="cpu","fastest decoder wins independent of hardware");
-            Require(VideoDecoderManager.Rank(candidates,probes,"gpu",false,"H264").Select(c=>c.Id).SequenceEqual(new[]{"gpu"}),"strict forced GPU");
-            Require(VideoDecoderManager.Rank(candidates,probes,"gpu",true,"H264").Select(c=>c.Id).SequenceEqual(new[]{"gpu","cpu"}),"explicit fallback after forced GPU");
-            Require(VideoDecoderManager.Rank(candidates,probes,"hardware",true,"H264").All(c=>c.Hardware),"hardware-only never switches to CPU");
-            var unavailable=new[]{new VideoDecoderProbe("gpu","H265",false,0,0,"",VideoProbeStatus.Unsupported),new VideoDecoderProbe("cpu","H265",true,24,10,"",VideoProbeStatus.Working)};
-            Require(VideoDecoderManager.Available(candidates,unavailable,"H265").Select(c=>c.Id).SequenceEqual(new[]{"cpu"}),"only available HEVC decoder choices");
-            Require(VideoDecoderManager.Available(candidates,unavailable,"H264").Length==2,"unprobed H264 choices remain");
-            Require(VideoDecoderManager.Available(candidates,unavailable,"JPEG").Length==0,"JPEG does not need video decoder");
+            Require(VideoDecoderManager.ValidId("libavcodec")&&!VideoDecoderManager.ValidId("auto")&&!VideoDecoderManager.ValidId("mf-gpu-0-1234"),"only current decoder IDs accepted");
             Require(ScannerDashboard.TableColumns(479)==1&&ScannerDashboard.TableColumns(480)==2&&ScannerDashboard.TableColumns(720)==3,"responsive measurement columns");
             Require(ScannerDashboard.CardLayout(239)==(1,4)&&ScannerDashboard.CardLayout(240)==(2,6)&&ScannerDashboard.CardLayout(475)==(3,6)&&ScannerDashboard.CardLayout(720)==(4,8),"complete responsive card rows");
             foreach(int width in new[]{220,400,480,720,1000})foreach(int count in Enumerable.Range(0,39))
@@ -277,7 +247,6 @@ internal static class ScannerSelfTests
             Require(!NetworkCameraProfile.ConsentScopeChanged("rtsp://127.0.0.1/demo","sharp","rtsp://127.0.0.1/demo","ffmpeg"),"same plaintext endpoint retains consent");
             Require(NetworkCameraProfile.ConsentScopeChanged("rtsps://127.0.0.1/demo","sharp","rtsps://127.0.0.1/demo","ffmpeg"),"changed TLS trust requires consent");
             Require(NetworkCameraProfile.ConsentScopeChanged("rtsp://127.0.0.1/demo","sharp","rtsp://127.0.0.2/demo","sharp"),"changed endpoint requires consent");
-            Require(profile.WithDecoder("mf-cpu",false).AllowPlaintext==profile.AllowPlaintext,"decoder change retains consent");
             var delta=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0x41,0x22}],[new byte[]{0x67}]);
             Require(delta.SequenceEqual(new byte[]{0,0,0,1,0x41,0x22}),"Annex B predictive frame without repeated parameter sets");
             var jpegJoin=SharpNetworkCameraSource.Assemble("JPEG",[new byte[]{0xff,0xd8},new byte[]{0xff,0xd9}],[]);
@@ -359,12 +328,9 @@ internal static class ScannerSelfTests
                 using var embeddedReader=new NetworkCameraReader(new MemoryStream(embedded));
                 Require(embeddedReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"embedded JPEG thumbnail not truncated");
             }
-            // FFmpeg is optional in the build environment; test only the production registry.
+            // FFmpeg is optional in the build environment; validate fixed CPU decode fixtures.
             if(NetworkFfmpegManager.IsReady)
-            {
-                var result=Task.Run(()=>VideoDecoderManager.ProbeAll(true,CancellationToken.None)).GetAwaiter().GetResult();
-                Require(result.All(r=>VideoDecoderManager.Candidates().Any(c=>c.Id==r.Id)),"FFmpeg-only probes");
-            }
+                FfmpegRuntime.Validate(NetworkFfmpegManager.RuntimeDirectory);
             // Exercise the actual packaged native PDF library and decoder on synthetic data.
             using var output = new MemoryStream();
             using (var pdf = SKDocument.CreatePdf(output) ?? throw new InvalidOperationException())

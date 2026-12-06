@@ -97,14 +97,14 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             return ((delegate* unmanaged[Cdecl]<byte*, nint>)NativeLibrary.GetExport(_codec, "avcodec_find_decoder_by_name"))(p);
     }
 
-    // Validate ABI/exports, software decoders and all required software encoders.
+    // Validate ABI/exports, software decoder registration and fixed decode fixtures.
     // Hardware availability must never make installation fail on a CPU-only PC.
     internal static void Validate(string directory,CancellationToken ct=default)
     {
         using var runtime = new FfmpegRuntime(directory);
         if (runtime.FindDecoder("h264") == 0 || runtime.FindDecoder("hevc") == 0)
             throw new InvalidDataException("FFmpeg H.264 / HEVC decoder registration");
-        BenchmarkEncoder.Validate(runtime,ct);
+        FfmpegDecoderSmoke.Verify(runtime,ct);
     }
 
     private static string Name(nint p) => Marshal.PtrToStringUTF8(p) ?? "-";
@@ -186,7 +186,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             foreach (var (codec, profile, label) in new[]{(264, 0, "H.264"), (265, 1, "HEVC Main"), (265, 2, "HEVC Main10")})
             {
                 ct.ThrowIfCancellationRequested();
-                var cap = MediaFoundationVideoDecoder.Capability(ordinal, codec, profile);
+                var cap = WindowsVideoAdapters.Capability(ordinal, codec, profile);
                 report.AppendLine($"  D3D11 driver / {label}: " + (cap.Result == 0 ? $"advertised (1080p: {(cap.At1080 ? "yes" : "not confirmed")})" : cap.Result == 1 ? "not advertised" : $"unknown (HRESULT=0x{cap.Result:X8})"));
             }
         }
@@ -201,7 +201,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
         try
         {
             using var runtime = OpenInstalled();
-            return ("ok", runtime.Inventory(MediaFoundationVideoDecoder.AdapterInventory(), ct));
+            return ("ok", runtime.Inventory(WindowsVideoAdapters.AdapterInventory(), ct));
         }
         catch (OperationCanceledException) { throw; }
         catch (NetworkCameraException ex) when (ex.State == NetworkCameraState.DecoderMissing) { return ("missing", ""); }

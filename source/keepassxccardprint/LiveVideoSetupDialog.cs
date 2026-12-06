@@ -64,7 +64,12 @@ internal static class LiveVideoSetupDialog
         for(int i=0;i<values.Length;i++)
         {
             var t=Text(values[i]);if(heading)t.FontWeight=FontWeight.SemiBold;
-            if(i>=firstNumeric&&i<=lastNumeric)t.HorizontalAlignment=HorizontalAlignment.Right;
+            if(i>=firstNumeric&&i<=lastNumeric)
+            {
+                t.HorizontalAlignment=HorizontalAlignment.Stretch;
+                t.TextAlignment=TextAlignment.Right;
+                if(!heading)t.TextWrapping=TextWrapping.NoWrap;
+            }
             Grid.SetColumn(t,i);grid.Children.Add(t);
         }
         return grid;
@@ -89,8 +94,10 @@ internal static class LiveVideoSetupDialog
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);
         var accept=PrintDialogButtons.Create(T("Выбрать","Обрати","Select"),ActionIconVectors.Create(Icon.Checkmark));var cancel=PrintDialogButtons.Create(T("Отмена","Скасувати","Cancel"),ActionIconVectors.Create(Icon.Dismiss));
         foreach(var b in new[]{accept,cancel}){b.Margin=new Thickness(4,3,0,0);actions.Children.Add(b);}
-        var table=new StackPanel{Spacing=0,MinWidth=880,Margin=new Thickness(0,0,12,12)};root.Children.Add(Scroll(table,true));
-        const string columns="3*,58,58,58,58,64,64,2*";
+        // Horizontal scrolling measures each row at infinite width. Fixed columns
+        // prevent its individual label length from changing the numeric grid.
+        var table=new StackPanel{Spacing=0,MinWidth=974,Margin=new Thickness(0,0,12,12)};root.Children.Add(Scroll(table,true));
+        const string columns="330,60,60,60,60,70,70,210";
         table.Children.Add(Row(owner,Cells(columns,[T("Конфигурация","Конфігурація","Configuration"),T("Вход","Вхід","Input"),"FPS", "QR/s","CPU %",T("Пропуски","Пропуски","Drops"),T("Сбросы","Скидання","Resets"),T("Оценка","Оцінка","Result")],true,1,6),-1));
         Setup.Configuration? choice=selected;bool accepted=false;var controls=new List<(Setup.Configuration? Config,RadioButton Radio,Border Border)>();
         bool Eligible(Setup.Configuration? c)=>c is null?reserve:c!=excluded&&inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Passed);
@@ -124,7 +131,7 @@ internal static class LiveVideoSetupDialog
     internal static async Task Show(Window owner,string profile,int cap,Func<Setup.Session?> currentSession,Func<CaptureState> captureState,Func<Window,Task> startCapture,Func<Task> stopCapture)
     {
         var live=currentSession();
-        var inventory=await Task.Run(()=>{Setup.RetireSyntheticCache();return VideoDecoderManager.Candidates();});
+        var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return VideoDecoderManager.Candidates();});
         string key=live?.StoreKey??await Task.Run(()=>Setup.Key(profile,cap));
         var saved=Setup.Saved(key);Setup.Report? offline=saved.FirstOrDefault();
         var win=CreateWindow(owner,T("Настройка декодирования","Налаштування декодування","Decoder setup"),860,590);
@@ -169,7 +176,7 @@ internal static class LiveVideoSetupDialog
         Field(T("Основной","Основний","Primary"),primary);Field(T("Резервный","Резервний","Reserve"),reserve);
         var impact=Text();impact.FontSize=12;selection.Children.Add(impact);body.Children.Add(Card(selection));
         var technical=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};Grid.SetRow(technical,1);split.Children.Add(technical);
-        var details=new StackPanel{Spacing=0,MinWidth=1180,Margin=new Thickness(0,0,12,12)};
+        var details=new StackPanel{Spacing=0,MinWidth=1430,Margin=new Thickness(0,0,12,12)};
         var detailsViewport=Scroll(details,true);Grid.SetRow(detailsViewport,2);split.Children.Add(detailsViewport);detailsViewport.IsVisible=false;
         bool expanded=false;
         void DetailHeader(){var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};g.Children.Add(Text(T("Технические подробности — все конфигурации","Технічні подробиці — усі конфігурації","Technical details — all configurations")));var glyph=ActionIconVectors.Create(expanded?Icon.ChevronUp:Icon.ChevronDown);Grid.SetColumn(glyph,1);g.Children.Add(glyph);technical.Content=g;}
@@ -237,8 +244,10 @@ internal static class LiveVideoSetupDialog
                 var best=measured.FirstOrDefault(r=>r.Config==preferred)??measured.OrderByDescending(r=>r.Passed).ThenByDescending(r=>r.Preview).ThenBy(r=>r.Cpu).FirstOrDefault();
                 string verdict=group.Contains(snapshot?.Testing)?T("Проверяется…","Перевіряється…","Testing…"):best is null?T("Не проверялось","Не перевірялося","Not tested"):Reason(best.Reason);
                 var grid=Cells(cols,["",Number(best,best?.Preview??0),Measured(best)?$"{best!.Cpu:F0}%":"—",verdict+$" · {measured.Length}/{group.Length}"+(group.Contains(chosenPrimary)?" · "+T("Основной","Основний","Primary"):"")+(group.Contains(chosenReserve)?" · "+T("Резервный","Резервний","Reserve"):"")+(group.Contains(snapshot?.Active)?" · "+T("Активен","Активний","Active"):"")],false,1,2);
-                var toggle=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Left,Padding=new Thickness(1)};toggle.Classes.Add("table-sort");
-                var label=new StackPanel{Orientation=Orientation.Horizontal,Spacing=4};label.Children.Add(ActionIconVectors.Create(expandedDevices.Contains(device.Id)?Icon.ChevronDown:Icon.ChevronRight,14));label.Children.Add(Text(device.Label));toggle.Content=label;grid.Children.Add(toggle);
+                var toggle=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(1)};toggle.Classes.Add("table-sort");
+                var label=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=4};
+                label.Children.Add(ActionIconVectors.Create(expandedDevices.Contains(device.Id)?Icon.ChevronDown:Icon.ChevronRight,14));
+                var deviceName=Text(device.Label);Grid.SetColumn(deviceName,1);label.Children.Add(deviceName);ToolTip.SetTip(toggle,device.Label);toggle.Content=label;grid.Children.Add(toggle);
                 toggle.Click+=(_,_)=>{if(!expandedDevices.Add(device.Id))expandedDevices.Remove(device.Id);RebuildTables();};
                 table.Children.Add(Row(owner,grid,line++,group.Contains(chosenPrimary)||group.Contains(chosenReserve)));
                 if(expandedDevices.Contains(device.Id))foreach(var c in group)
@@ -247,7 +256,7 @@ internal static class LiveVideoSetupDialog
                     RetryCell(row,4,c);table.Children.Add(Row(owner,row,line++,c==chosenPrimary||c==chosenReserve));
                 }
             }
-            const string detailCols="3*,57,57,57,57,55,65,64,70,70,58,58,2*,28";
+            const string detailCols="350,60,60,64,64,55,65,74,80,76,66,58,246,28";
             details.Children.Add(Row(owner,Cells(detailCols,[T("Конфигурация","Конфігурація","Configuration"),T("Вход","Вхід","Input"),T("Декод.","Декод.","Decode"),T("Выдача","Видача","Delivery"),T("Превью","Прев'ю","Preview"),"QR/s","CPU %",T("Пропуски","Пропуски","Drops"),T("Очередь мс","Черга мс","Queue ms"),T("Пауза мс","Пауза мс","Gap ms"),T("Сбросы","Скидання","Resets"),T("Сек.","Сек.","Sec."),T("Оценка","Оцінка","Result")],true,1,11),-1));
             line=0;foreach(var c in configs)
             {

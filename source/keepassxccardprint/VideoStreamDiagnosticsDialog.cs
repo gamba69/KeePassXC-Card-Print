@@ -5,6 +5,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FluentIcon = FluentIcons.Common.Icon;
 using KeePassXCCardPrint.Services;
 using System.Text;
@@ -17,9 +18,10 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
     private readonly VideoStreamJournal _journal;
     private readonly DispatcherTimer _timer=new(){Interval=TimeSpan.FromMilliseconds(500)};
     private readonly TextBox _report=new(){IsReadOnly=true,AcceptsReturn=true,TextWrapping=Avalonia.Media.TextWrapping.NoWrap,FontFamily=new Avalonia.Media.FontFamily("Consolas, monospace"),FontSize=12};
-    private readonly TextBlock _status=new(){TextWrapping=Avalonia.Media.TextWrapping.Wrap};
+    private readonly TextBlock _status=new(){MinHeight=20,TextWrapping=Avalonia.Media.TextWrapping.NoWrap,TextTrimming=Avalonia.Media.TextTrimming.CharacterEllipsis};
     private readonly CheckBox _pause=new();
     private long _version=-1;
+    private Vector? _reportOffset;
     private static string T(string ru,string uk,string en)=>ScannerResultDialog.T(ru,uk,en);
     internal VideoStreamDiagnosticsDialog(Window owner,VideoStreamJournal journal)
     {
@@ -39,7 +41,8 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
         var copy=Make(FluentIcon.Copy,T("Копировать отчёт","Копіювати звіт","Copy report"));
         var export=Make(FluentIcon.FolderOpen,T("Сохранить TXT…","Зберегти TXT…","Save TXT…"));
         var clear=Make(FluentIcon.Dismiss,T("Очистить журнал","Очистити журнал","Clear history"));
-        Grid.SetRow(_report,2);ScrollViewer.SetHorizontalScrollBarVisibility(_report,ScrollBarVisibility.Auto);ScrollViewer.SetVerticalScrollBarVisibility(_report,ScrollBarVisibility.Auto);panel.Children.Add(_report);
+        Grid.SetRow(_report,2);ScrollViewer.SetHorizontalScrollBarVisibility(_report,ScrollBarVisibility.Visible);ScrollViewer.SetVerticalScrollBarVisibility(_report,ScrollBarVisibility.Visible);panel.Children.Add(_report);
+        _report.LayoutUpdated+=(_,_)=>RestoreReportScroll();
         Grid.SetRow(_status,3);panel.Children.Add(_status);Content=panel;
         _pause.IsCheckedChanged+=(_,_)=>{_journal.SetCollecting(_pause.IsChecked==true);_version=-1;Refresh();};
         copy.Click+=async (_,_)=>
@@ -64,8 +67,23 @@ internal sealed class VideoStreamDiagnosticsDialog:Window
     }
     private void Refresh()
     {
-        if(_journal.Version==_version)return;var snapshot=_journal.Snapshot();
-        _version=snapshot.Version;_report.Text=snapshot.Report;
-        // Summary and last failure remain at the top; pause to select older events.
+        if(_journal.Version==_version)return;
+        // Do not destroy the user's selection while they are copying a live report.
+        // Collection continues independently of this visual refresh.
+        if(_report.IsFocused&&_report.SelectionStart!=_report.SelectionEnd)return;
+        var snapshot=_journal.Snapshot();_version=snapshot.Version;
+        if(_report.Text==snapshot.Report)return;
+        var offset=ReportScroll()?.Offset;
+        _report.Text=snapshot.Report;
+        _reportOffset=offset;
+        if(offset.HasValue)Dispatcher.UIThread.Post(RestoreReportScroll,DispatcherPriority.Background);
+    }
+    private ScrollViewer? ReportScroll()=>_report.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+    private void RestoreReportScroll()
+    {
+        if(_reportOffset is not { } offset||ReportScroll() is not { } scroll)return;
+        _reportOffset=null;
+        scroll.Offset=new Vector(Math.Clamp(offset.X,0,Math.Max(0,scroll.Extent.Width-scroll.Viewport.Width)),
+            Math.Clamp(offset.Y,0,Math.Max(0,scroll.Extent.Height-scroll.Viewport.Height)));
     }
 }

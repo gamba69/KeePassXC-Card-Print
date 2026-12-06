@@ -112,13 +112,12 @@ internal static class SharpNetworkCameraSource
         try
         {
             ct.ThrowIfCancellationRequested();
-            if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))VideoDecoderManager.ProbeAll(false,ct);
             // Uri does not know the RTSPS default port until the RTSP library
             // registers its parser. Normalize it explicitly before connecting.
             var address=uri.Port<0?new UriBuilder(uri){Port=uri.Scheme=="rtsps"?322:554}.Uri:uri;
             try{client.Connect(address,p.RtspUdp?RTPTransport.UDP:RTPTransport.TCP,p.User,p.Password,userCertificateSelectionCallback:validate,autoReconnect:false);}
             catch{throw new NetworkCameraException(Volatile.Read(ref tlsRejected)!=0?NetworkCameraState.Certificate:NetworkCameraState.Error);}
-            using var decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec);
+            using var decoder=new AdaptiveVideoDecoder(streamCodec);
             bool jpegReported=false;
             long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             var watch=Stopwatch.StartNew();long deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;

@@ -91,8 +91,6 @@ internal static class SrtNetworkCameraSource
 
     internal static async Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic=null)
     {
-        if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))
-        {diagnostic?.Invoke("SRT STAGE decoder probe");VideoDecoderManager.ProbeAll(false,ct);}
         diagnostic?.Invoke("SRT STAGE transport connect");
         using var receiver=await SrtNative.Connect(p,uri,ct).ConfigureAwait(false);
         diagnostic?.Invoke("SRT STAGE transport connected");
@@ -102,8 +100,7 @@ internal static class SrtNetworkCameraSource
         double demuxTotal=0;
         var reader=Task.Factory.StartNew(()=>Receive(receiver,packets,p.TimeoutSeconds,stop.Token,diagnostic),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         var parser=Task.Factory.StartNew(()=>Demux(packets,accessUnits,stop.Token,diagnostic,value=>Volatile.Write(ref demuxTotal,value)),CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-        var tuning=new HevcWorkerTuning(Environment.ProcessorCount);
-        AdaptiveVideoDecoder decoder=new(p.Decoder,p.DecoderFallback,streamCodec,tuning);
+        AdaptiveVideoDecoder decoder=new(streamCodec);
         var governor=new NativeVideoGovernor();
         var watch=Stopwatch.StartNew();long lastOutput=-1,deadline=p.TimeoutSeconds*1000L,epoch=-1,nextStage=0;
         int recoveriesWithoutPicture=0,resets=0;long processed=0,pictures=0,decoded=0,priorIngress=0,priorAt=0;
@@ -162,9 +159,7 @@ internal static class SrtNetworkCameraSource
                     if(epoch>=0)
                     {
                         // Keep a healthy GPU device across verified random-access epochs.
-                        // Preserve the original CPU and legacy decoder recovery policy.
-                        if(!decoder.TryRecoverHardwareAtRandomAccess())
-                        {decoder.Dispose();decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec,tuning);}
+                        decoder.RecoverAtRandomAccess();
                         resets++;
                     }
                     epoch=unit.Epoch;

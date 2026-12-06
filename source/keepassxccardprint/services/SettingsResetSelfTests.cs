@@ -40,18 +40,25 @@ internal static class SettingsResetSelfTests
                 "explicit tracking deletion removes the entire directory");
             // Simulate a second launch after the user saved a camera. Use the
             // actual DPAPI/JSON store on Windows, never the production AppData.
-            var scannerFiles = new[] { "scanner-network.dpapi", "scanner-network-selection.txt", "scanner-decoders.json" };
+            var scannerFiles = new[] { "scanner-network.dpapi", "scanner-network-selection.txt", "video-live-setup.json" };
             var camera = new NetworkCameraProfile
             {
                 Name = "Synthetic camera", Address = "rtsp://127.0.0.1:8554/demo",
                 User = "synthetic", Password = Guid.NewGuid().ToString("N"), AllowPlaintext = true,
-                Engine = "sharp", Decoder = "libde265", Fps = 7, TimeoutSeconds = 15, Reconnect = false
+                Engine = "sharp", Fps = 7, TimeoutSeconds = 15, Reconnect = false,
+                PreviewRotation = 3, PreviewZoom = 1.25
             };
             var cameraFile = Path.Combine(system, scannerFiles[0]);
             if (OperatingSystem.IsWindows()) NetworkCameraProfiles.SaveTo(cameraFile, [camera]);
             else File.WriteAllBytes(cameraFile, [1, 2, 3]);
             File.WriteAllText(Path.Combine(system, scannerFiles[1]), camera.Id);
+            // Cleanup must preserve the live report as opaque bytes, not import old caches.
             File.WriteAllText(Path.Combine(system, scannerFiles[2]), "{}");
+            var retired = new[] { "scanner-decoders.json", "video-decoder-calibration.json", "scanner-benchmark" };
+            File.WriteAllText(Path.Combine(system, retired[0]), "obsolete");
+            File.WriteAllText(Path.Combine(system, retired[1]), "obsolete");
+            Directory.CreateDirectory(Path.Combine(system, retired[2]));
+            File.WriteAllText(Path.Combine(system, retired[2], "results.json"), "obsolete");
             var ffmpeg = Path.Combine(system, "components", "ffmpeg");
             Directory.CreateDirectory(ffmpeg);
             File.WriteAllText(Path.Combine(ffmpeg, "test-marker.txt"), "installed");
@@ -62,6 +69,8 @@ internal static class SettingsResetSelfTests
                 ConfigurationMaintenance.CleanRoot(system, fullReset: false, clearTracking: false, system: true);
                 Assert(scannerFiles.Select((name, i) => File.ReadAllBytes(Path.Combine(system, name)).SequenceEqual(originals[i])).All(ok => ok),
                     "startup preserves device-local scanner files byte for byte");
+                Assert(retired.All(name => !Path.Exists(Path.Combine(system, name))),
+                    "startup removes retired decoder caches and benchmark files");
                 Assert(File.Exists(Path.Combine(ffmpeg, "test-marker.txt")) &&
                     !File.Exists(Path.Combine(system, "scanner-network.dpapi.stale.tmp")),
                     "startup preserves installed components but removes stale temporary files");
@@ -70,7 +79,8 @@ internal static class SettingsResetSelfTests
                     var saved = NetworkCameraProfiles.LoadFrom(cameraFile).Single();
                     Assert(saved.Id == camera.Id && saved.Name == camera.Name && saved.Address == camera.Address &&
                         saved.User == camera.User && saved.Password == camera.Password && saved.AllowPlaintext &&
-                        saved.Engine == camera.Engine && saved.Decoder == camera.Decoder && saved.Fps == camera.Fps &&
+                        saved.Engine == camera.Engine && saved.Fps == camera.Fps &&
+                        saved.PreviewRotation == camera.PreviewRotation && saved.PreviewZoom == camera.PreviewZoom &&
                         saved.TimeoutSeconds == camera.TimeoutSeconds && saved.Reconnect == camera.Reconnect,
                         "saved camera survives cleanup with credentials and settings intact");
                 }

@@ -84,8 +84,7 @@ internal static class WebRtcNetworkCameraSource
         {
             // A server may reject an offer containing an unsupported codec rather than
             // negotiate a subset. Retry with a new peer and H.264 only, never change TLS.
-            var compatible=p.WithDecoder(p.Decoder,p.DecoderFallback);
-            compatible.WebRtcCodec="h264";
+            var compatible=p.WithWebRtcCodec("h264");
             try { Read(compatible,uri,emit,ct,streamCodec,diagnostic); }
             catch(OfferRejectedException retry)
             {throw new NetworkCameraException(NetworkCameraState.Unsupported,ex.Message+"\nH.264 retry: "+retry.Message);}
@@ -181,7 +180,6 @@ internal static class WebRtcNetworkCameraSource
                 }
             };
             // The decoder worker stays on this thread, just as for SharpRTSP.
-            if(LiveVideoSetup.Current.Value is null&&((p.Decoder is "auto" or "hardware" or "software")||p.DecoderFallback))VideoDecoderManager.ProbeAll(false,ct);
             using(var setup=CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
             {
                 setup.CancelAfter(TimeSpan.FromSeconds(p.TimeoutSeconds));
@@ -266,7 +264,7 @@ internal static class WebRtcNetworkCameraSource
                 catch(OperationCanceledException) when(!ct.IsCancellationRequested&&!stop.IsCancellationRequested)
                 {throw new NetworkCameraException(NetworkCameraState.Timeout,"WebRTC: ICE/DTLS timed out · ICE state: "+pc.iceConnectionState+" · local candidates sent: "+sent+" · remote candidates received: "+received);}
             }
-            using var decoder=new AdaptiveVideoDecoder(p.Decoder,p.DecoderFallback,streamCodec);
+            using var decoder=new AdaptiveVideoDecoder(streamCodec);
             var watch=Stopwatch.StartNew();long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             long deadline=p.TimeoutSeconds*1000L;
             while(true)
@@ -589,8 +587,8 @@ internal static class WebRtcNetworkCameraSource
     {
         var legacyViewer=new NetworkCameraProfile{Name="Viewer",Address="https://example.invalid/ge/webrtc/",WebRtc=true};
         var legacyWhep=new NetworkCameraProfile{Name="WHEP",Address="https://example.invalid/whep",WebRtc=true};
-        if(legacyViewer.WebRtcSignalingMode!="guardian-eye"||legacyWhep.WebRtcSignalingMode!="whep")
-            throw new InvalidOperationException("WebRTC legacy signaling migration failed");
+        if(legacyViewer.Validate(out _)||legacyWhep.Validate(out _))
+            throw new InvalidOperationException("WebRTC signaling must be explicit");
         legacyViewer.WebRtcSignaling="whep";
         legacyWhep.WebRtcSignaling="guardian-eye";
         if(legacyViewer.WebRtcSignalingMode!="whep"||!legacyViewer.Validate(out _)||legacyWhep.Validate(out _))

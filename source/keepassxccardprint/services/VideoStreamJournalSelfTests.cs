@@ -53,12 +53,6 @@ internal static class VideoStreamJournalSelfTests
             Check(key is {At:1033,Epoch:0}&&jpeg.Stats(1033).Skipped==1,"independent JPEG replaces obsolete frame without decoder gap");
             jpeg.Gap();Check(!jpeg.IsCurrent(0),"old epoch may not publish after reset");
         }
-        var tuner=new HevcWorkerTuning(8);int firstWorkers=tuner.Next();
-        for(int i=0;i<30;i++)tuner.Observe(firstWorkers,60);
-        int secondWorkers=tuner.Next();Check(firstWorkers!=secondWorkers,"worker trial at natural restart");
-        for(int i=0;i<30;i++)tuner.Observe(secondWorkers,30);
-        int thirdWorkers=tuner.Next();for(int i=0;i<30;i++)tuner.Observe(thirdWorkers,90);
-        Check(tuner.Next()==secondWorkers,"choose fastest measured worker budget");
         var journal=new VideoStreamJournal();var session=journal.Begin("SRT / Haivision SRT",1);
         Check(!journal.Collecting&&journal.Snapshot().Report.Length==0,"capture disabled by default");
         journal.SetCollecting(true);

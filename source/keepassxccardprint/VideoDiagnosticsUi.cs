@@ -10,15 +10,6 @@ internal static class VideoDiagnosticsUi
     // The Fluent template uses its own state resources in addition to the
     // shared ComboBox style. Resolve the existing application palette, not a
     // separate set of colors or a platform-default gray input.
-    internal static void Input(Window owner,TextBox box)
-    {
-        box.MinHeight=26;box.Padding=new Thickness(6,3);box.FontSize=12;
-        if(Brush(owner,"KpInputBrush") is { } bg)box.Background=bg;
-        if(Brush(owner,"KpTextBrush") is { } fg)box.Foreground=fg;
-        foreach(var (key,resource) in new[]{("TextControlBackground","KpInputBrush"),("TextControlBackgroundPointerOver","KpInputBrush"),
-            ("TextControlBackgroundFocused","KpInputBrush")})
-            if(Brush(owner,resource) is { } brush)box.Resources[key]=brush;
-    }
     internal static void Combo(Window owner,ComboBox box)
     {
         box.MinHeight=26;box.Padding=new Thickness(6,3);box.FontSize=12;box.CornerRadius=new CornerRadius(2);

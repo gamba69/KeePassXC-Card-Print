@@ -1,5 +1,23 @@
 # Changelog
 
+## [12.2.20] - 2026-12-06
+
+- Align decoder comparison and technical tables even with long device names; keep numerical columns fixed under horizontal scrolling.
+- Remember network camera preview rotation and zoom in the device-local profile, including across capture restarts and profile edits.
+- Place compact stream diagnostics and decoder setup tools together on the right of the source panel.
+- Keep live diagnostic scrollbars and viewport stable while refreshing; preserve text selection during copying.
+
+## [12.2.19] - 2026-12-06
+
+- Remove remaining retired decoder references from HEVC and configuration reset regression tests. Exercise the current FFmpeg CPU and adaptive decoder paths instead.
+- Preserve the current device-local live decoder setup across startup cleanup; discard retired decoder caches and cover both startup and full reset in regression checks.
+
+## [12.2.18] - 2026-12-05
+
+- Remove synthetic video benchmarks, generation, retired decoder dialogs and the old CPU calibration store. Keep the production SPS parser, runtime smoke validation and live setup.
+- Use one decoder configuration path for live capture and connection checks. Remove obsolete decoder policies, migration and probe caches; do not import retired settings.
+- Keep the current live setup report format and hardware/source identity.
+
 ## [12.2.17] - 2026-12-05
 
 - Add start, stop and restart controls to the live decoder setup using the existing scanner capture. Keep the capture status visible above the scrolling results.

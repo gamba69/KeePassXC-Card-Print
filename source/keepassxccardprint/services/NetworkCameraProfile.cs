@@ -17,18 +17,17 @@ internal sealed class NetworkCameraProfile
     public string CaFile { get; set; } = ""; // optional local PEM trust anchor for RTSPS
     // 0 = automatic. Preserve explicit values from existing device-local profiles.
     public int Fps { get; set; } = 0;
+    // Display-only preferences; never rotate or rescale the recognition input.
+    public int PreviewRotation { get; set; }
+    public double PreviewZoom { get; set; } = 1;
     internal int OutputFps(int automatic=30)=>Fps==0?automatic:Fps;
     public int TimeoutSeconds { get; set; } = 10;
     public bool Reconnect { get; set; } = true;
     public string Engine { get; set; } = "sharp";
     public bool WebRtc { get; set; }
-    // Empty only for legacy profiles: retain the previous endpoint-based choice.
     public string WebRtcSignaling { get; set; } = "";
     public string WebRtcCodec { get; set; } = "auto";
     public string WebRtcCaCertificate { get; set; } = ""; // verified CA DER, base64; inside the device-local DPAPI profile
-    private string _decoder="auto";
-    public string Decoder { get=>_decoder; set=>_decoder=VideoDecoderManager.NormalizeSelection(value); }
-    public bool DecoderFallback { get; set; } = false;
     public bool RtspUdp { get; set; } // plaintext RTSP only; never available for RTSPS
     public string SrtPassphrase { get; set; } = ""; // separate DPAPI-protected field, never part of the saved URL
     public int SrtLatencyMs { get; set; } = 500;
@@ -58,8 +57,7 @@ internal sealed class NetworkCameraProfile
 
     internal string ProtocolLabel => WebRtc ? "WebRTC" : Uri.TryCreate(Address,UriKind.Absolute,out var uri) ? uri.Scheme.ToUpperInvariant() : "?";
     internal static bool IsGuardianEyeViewer(Uri uri) => uri.AbsolutePath.EndsWith("/ge/webrtc/",StringComparison.Ordinal);
-    internal string WebRtcSignalingMode => !string.IsNullOrEmpty(WebRtcSignaling)?WebRtcSignaling:
-        Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&IsGuardianEyeViewer(uri)?"guardian-eye":"whep";
+    internal string WebRtcSignalingMode => WebRtcSignaling=="guardian-eye"?"guardian-eye":"whep";
     internal string WebRtcSignalingLabel => WebRtcSignalingMode=="guardian-eye"?"Guardian Eye (JSON ICE)":"WHEP";
 
     // Names are labels, never identities. Disambiguate only colliding display names.
@@ -74,9 +72,9 @@ internal sealed class NetworkCameraProfile
         return $"{Name}{codec} · #{index+1}";
     }
 
-    internal NetworkCameraProfile WithDecoder(string decoder,bool fallback)
+    internal NetworkCameraProfile WithWebRtcCodec(string codec)
     {
-        var copy=(NetworkCameraProfile)MemberwiseClone();copy.Decoder=decoder;copy.DecoderFallback=fallback;return copy;
+        var copy=(NetworkCameraProfile)MemberwiseClone();copy.WebRtcCodec=codec;return copy;
     }
 
     // Consent is scoped to the endpoint and the transport's security class,
@@ -108,10 +106,10 @@ internal sealed class NetworkCameraProfile
         else if(SrtPassphrase.Length!=0||Engine=="srt")return false;
         if (WebRtcCodec is not ("auto" or "h264" or "h265")) return false;
         if (WebRtcSignaling is not ("" or "whep" or "guardian-eye")) return false;
+        if (WebRtc && WebRtcSignaling.Length==0) return false;
         if (WebRtc && WebRtcSignalingMode=="guardian-eye" && !IsGuardianEyeViewer(parsed)) return false;
         if (WebRtc && (parsed.Scheme != "https" || AllowPlaintext || RtspUdp || Engine != "sharp")) return false;
         if (WebRtcCaCertificate.Length != 0 && (!WebRtc || !WebRtcNetworkCameraSource.ValidStoredCa(WebRtcCaCertificate,Pin))) return false;
-        if (!VideoDecoderManager.ValidSelection(Decoder)) return false;
         if (RtspUdp && parsed.Scheme != "rtsp") return false;
         if (Pin.Length != 0 && (!(parsed.Scheme == "https" || parsed.Scheme == "rtsps" && Engine == "sharp") || Pin.Length != 64 || !Pin.All(Uri.IsHexDigit))) return false;
         if (Pin.Length != 0 && CaFile.Length != 0) return false;
@@ -155,7 +153,6 @@ internal static class NetworkCameraProfiles
         try
         {
             var profiles=JsonSerializer.Deserialize(plain, NetworkCameraJson.Default.ListNetworkCameraProfile) ?? [];
-            foreach(var profile in profiles)if(profile.Engine=="ffmpeg")profile.Engine=profile.Srt?"srt":"sharp";
             return profiles;
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
@@ -176,5 +173,5 @@ internal static class NetworkCameraProfiles
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
-    internal static void DeleteAll() { if (File.Exists(FileName)) File.Delete(FileName);if(File.Exists(SelectionFile))File.Delete(SelectionFile);VideoDecoderManager.DeleteCache(); }
+    internal static void DeleteAll() { if (File.Exists(FileName)) File.Delete(FileName);if(File.Exists(SelectionFile))File.Delete(SelectionFile);LiveVideoSetup.ResetAll(); }
 }

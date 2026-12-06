@@ -56,11 +56,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     private delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint> _wrapBuffer;
     private string? _openedCodec;
     private readonly VideoPreviewTarget? _viewport=VideoPreviewTarget.Current.Value;
-    private readonly AvCodecThreadTuning.Session? _threadSession=AvCodecThreadTuning.Current.Value;
     private readonly AvCodecThreadTuning.Plan? _fixedCpuPlan;
-    private readonly AvCodecThreadTuning.Measurement _measurement=new();
     private AvCodecThreadTuning.Plan _threadPlan=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
-    private bool _measureThreads;
     private readonly object _renderGate=new(),_originalGate=new();
     private bool _decoderDisposed;
     private int _originals;
@@ -102,12 +99,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     internal long? OutputTime {get;private set;}
     internal string ColorReport
     {
-        get {lock(_colorGate)return FormattableString.Invariant($" · color workers {ColorWorkers} / color queued {_colorQueued} / color completed {_colorCompleted} / color skipped {_colorDropped} / color delivered {_colorDelivered} / pending skipped {_colorPendingDropped} / ready skipped {_colorReadyDropped} / deferred {Interlocked.Read(ref _deferredFrames)} / preview converted {Interlocked.Read(ref _previewRendered)} / full converted {Interlocked.Read(ref _fullRendered)} / preview {Volatile.Read(ref _previewWidth)} x {Volatile.Read(ref _previewHeight)} / originals {Volatile.Read(ref _originals)} / thread mode {_threadPlan.Mode} / tuning {(_threadSession?.Running==true?1:0)}")+ThreadReport()+(_viewport?.PacingReport??"")+GpuReport();}
+        get {lock(_colorGate)return FormattableString.Invariant($" · color workers {ColorWorkers} / color queued {_colorQueued} / color completed {_colorCompleted} / color skipped {_colorDropped} / color delivered {_colorDelivered} / pending skipped {_colorPendingDropped} / ready skipped {_colorReadyDropped} / deferred {Interlocked.Read(ref _deferredFrames)} / preview converted {Interlocked.Read(ref _previewRendered)} / full converted {Interlocked.Read(ref _fullRendered)} / preview {Volatile.Read(ref _previewWidth)} x {Volatile.Read(ref _previewHeight)} / originals {Volatile.Read(ref _originals)} / thread mode {_threadPlan.Mode}")+(_viewport?.PacingReport??"")+GpuReport();}
     }
-    // Called by the transport owner, never by the color worker. The rate
-    // sample includes UI submissions, not only decoder throughput.
-    private string ThreadReport()=>(_measurement.Latest is { } m?FormattableString.Invariant(
-        $" / input fps {m.InputFps:F1} / nominal fps {m.MediaFps:F2} / decoded fps {m.DecodedFps:F1} / delivered fps {m.DeliveredFps:F1} / preview fps {m.PreviewFps:F1} / decoder latency P95 {m.P95:F1} ms / matched {m.MatchRatio*100:F1} / calibrated {(m.Healthy?1:0)} / CPU {m.Cpu:F1} / QR {m.QrFps:F1}"):"")+(_threadSession?.Diagnostic()??"");
     private int _bgra;
     internal int Workers=>_threadPlan.Workers;
     internal int LastPictures { get; private set; }
@@ -197,21 +190,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         ReadOnlySpan<byte> name=codec=="H264"?"h264\0"u8:codec=="H265"?"hevc\0"u8:throw Init("unsupported codec");
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
         if(decoder==0)throw Init("codec unavailable");
-        _measureThreads=_hardware is null&&deferredColor&&_viewport is not null&&_fixedCpuPlan is null;
-        var baseline=AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
-        var benchmarkPlan=_hardware is null?(_fixedCpuPlan??DecoderBenchmark.CpuOverride.Value):null;
-        if(benchmarkPlan is { } fixedPlan)_threadPlan=fixedPlan;
-        else if(_measureThreads&&_threadSession is not null)
-            _threadPlan=_threadSession.Open(codec,Environment.ProcessorCount).Plan;
-        try{OpenContext(decoder);}
-        catch(NetworkCameraException) when(_hardware is null&&_threadPlan!=baseline&&benchmarkPlan is null)
-        {
-            // An unsupported trial must not remove a previously working decoder.
-            _threadSession?.Reject(codec,Environment.ProcessorCount,_threadPlan);
-            _threadPlan=baseline;
-            if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
-            OpenContext(decoder);
-        }
+        _threadPlan=_hardware is null&&_fixedCpuPlan is { } plan?plan:AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
+        OpenContext(decoder);
         _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec D3D11VA adapter {_adapter} {codec}";
     }
     private void OpenContext(nint decoder)
@@ -253,8 +233,6 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                     _gpuBits=key.Format==_gpuNv12?8:key.Format==_gpuP010?10:0;
                 }
                 LastPictures++;
-                if(_measureThreads)
-                    _measurement.Output(Stopwatch.GetTimestamp(),PacketMetadata(FrameTime(_frame)).Submitted,f->Width,f->Height,f->Format);
                 if(emit)
                 {
                     // Retain only the latest decoded surface. The live worker owns
@@ -285,7 +263,6 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             packet->Pts=time;packet->Dts=long.MinValue;
             long submitted=Stopwatch.GetTimestamp();
             _packetSizes[_packetSizeIndex]=(time,bytes.Length,submitted);_packetSizeIndex=(_packetSizeIndex+1)%_packetSizes.Length;
-            if(_measureThreads)_measurement.Input(submitted,time,_colorDelivered,_viewport!.Displayed,pressure,_viewport!.Scanned);
             rc=_send(_context,_packet);
             if(rc==-11){Drain(emit);rc=_send(_context,_packet);}
             if(rc<0)throw Fail("send",rc);
@@ -296,8 +273,6 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
                 _gpuDecodeTicks+=Stopwatch.GetTimestamp()-gpuDecodeStart;
                 _gpuInputs++;_gpuSurfaces+=LastPictures;
             }
-            if(_measureThreads&&_measurement.Finish(Stopwatch.GetTimestamp(),_colorDelivered,_viewport!.Displayed,_viewport!.Scanned,_threadSession?.NeedsDiscovery==true) is { } sample)
-                _threadSession?.Observe(codec,Environment.ProcessorCount,_threadPlan,sample);
             if(deferredColor)
             {
                 // Move the AVFrame reference, not its pixel planes. The decoder may

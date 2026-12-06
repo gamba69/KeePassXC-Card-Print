@@ -131,7 +131,7 @@ internal static class HevcDecoderSelfTests
                 var first=Convert.FromBase64String(frames[0]);
                 var info=AdaptiveVideoDecoder.Inspect(first,true);
                 if(!info.Key||info.Profile!=(depth==8?1:2))throw new InvalidOperationException("HEVC SPS profile / keyframe");
-                using var software=new SoftwareHevcDecoder();
+                using var software=new AvCodecVideoDecoder();
                 int count=0;bool normal=false,inverted=false;
                 void Check(SKBitmap? bmp)
                 {
@@ -146,13 +146,11 @@ internal static class HevcDecoderSelfTests
                 }
                 void Verify(string backend)
                 {if(count<2||!normal||!inverted)throw new InvalidOperationException($"HEVC {depth}-bit {backend}: decoded={count}, normal={normal}, inverted={inverted}");}
-                for(int i=0;i<frames.Length;i++)Check(software.Decode(Convert.FromBase64String(frames[i]),i*1_000_000L,true));
-                Verify("libde265");results.Add($"libde265 Main{depth}: {count}/{frames.Length}");
-                // System HEVC is optional; report failure separately rather than require a paid codec.
-                // The production selector must nevertheless decode both fixture profiles.
+                for(int i=0;i<frames.Length;i++)Check(software.Decode("H265",Convert.FromBase64String(frames[i]),i*1_000_000L,true));
+                Verify("FFmpeg CPU");results.Add($"FFmpeg CPU Main{depth}: {count}/{frames.Length}");
                 // Simulate the actual SharpRTSP callback: every segment is already
                 // Annex B prefixed; SDP carries raw parameter sets separately.
-                using(var rtpSoftware=new SoftwareHevcDecoder())
+                using(var rtpSoftware=new AdaptiveVideoDecoder())
                 {
                     count=0;normal=inverted=false;byte[][] sdp=[];
                     for(int i=0;i<frames.Length;i++)
@@ -164,21 +162,10 @@ internal static class HevcDecoderSelfTests
                             var segment=new byte[n.Length+4];segment[3]=1;n.Span.CopyTo(segment.AsSpan(4));return (ReadOnlyMemory<byte>)segment;
                         }).ToArray();
                         var assembled=SharpNetworkCameraSource.Assemble("H265",segments,sdp);
-                        Check(rtpSoftware.Decode(assembled,i*1_000_000L,true));
+                        Check(rtpSoftware.Decode("H265",assembled,i*1_000_000L,true));
                     }
-                    Verify("SharpRTSP / libde265");results.Add($"RTP Main{depth}: {count}/{frames.Length}");
+                    Verify("SharpRTSP / FFmpeg");results.Add($"RTP Main{depth}: {count}/{frames.Length}");
                 }
-                using var mf=new MediaFoundationVideoDecoder();count=0;normal=inverted=false;
-                try
-                {
-                    if(mf.Initialize("H265",info.Profile))
-                    {
-                        for(int i=0;i<frames.Length;i++)Check(mf.Decode("H265",Convert.FromBase64String(frames[i]),i*1_000_000L,true,info.Profile));
-                        results.Add($"MF Main{depth}: {count}/{frames.Length}, pattern={normal&&inverted}, {mf.Detail}");
-                    }
-                    else results.Add($"MF Main{depth}: {mf.Detail}");
-                }
-                catch(NetworkCameraException ex){results.Add($"MF Main{depth}: {ex.Detail}");}
                 using var adaptive=new AdaptiveVideoDecoder();count=0;normal=inverted=false;
                 for(int i=0;i<frames.Length;i++)Check(adaptive.Decode("H265",Convert.FromBase64String(frames[i]),i*1_000_000L,true));
                 Verify("adaptive");results.Add($"Adaptive Main{depth}: {count}/{frames.Length}, {adaptive.Format}");

@@ -57,19 +57,6 @@ internal static class NetworkCameraDialog
         var codec=new ComboBox{ItemsSource=new[]{T("Автоматически","Автоматично","Automatic"),"H.264","H.265"},SelectedIndex=0};
         var codecBox=new StackPanel{Spacing=4};
         string webCaData="";
-        var decoder=new ComboBox();var decoderBox=new StackPanel{Spacing=4};
-        var decoderFallback=new CheckBox{Content=T("Резервный декодер при отказе","Резервний декодер при відмові","Fallback decoder on failure"),IsChecked=false};
-        var decoderChoices=new List<(string Id,string Label)>{("auto",T("Автоматически","Автоматично","Automatic")),("hardware",T("Только аппаратные","Лише апаратні","Hardware only")),("software",T("Только программные","Лише програмні","Software only"))};
-        // The scanner owns live decoder setup; the profile editor does not probe devices.
-        var available=Array.Empty<VideoDecoderCandidate>();
-        decoderChoices.RemoveAll(c=>c.Id=="hardware"&&!available.Any(d=>d.Hardware)||c.Id=="software"&&!available.Any(d=>!d.Hardware));
-        void SelectDecoder(string id)
-        {
-            decoder.ItemsSource=decoderChoices.Select(c=>c.Label).ToArray();decoder.SelectedIndex=decoderChoices.FindIndex(c=>c.Id==id);
-        }
-        SelectDecoder("auto");
-        string savedDecoder="auto";
-        string DecoderId()=>decoder.SelectedIndex>=0&&decoder.SelectedIndex<decoderChoices.Count?decoderChoices[decoder.SelectedIndex].Id:savedDecoder;
         var engineBox=new StackPanel{Spacing=4};var engineStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11};
         var reconnect=new CheckBox{Content=T("Автоматическое переподключение","Автоматичне перепідключення","Automatic reconnect"),IsChecked=true};
         var pin=new TextBox{MaxLength=160,PlaceholderText=T("Пусто: системное доверие","Порожньо: системна довіра","Empty: system trust")};
@@ -124,16 +111,6 @@ internal static class NetworkCameraDialog
         securityBox.Children.Add(allow);
         Field(T("Транспорт","Транспорт","Transport"),engine,engineBox);
         Field(T("Транспорт","Транспорт","Transport"),srtEngine,engineBox);
-        // The transport settings do not contain a second decoder policy editor.
-        var decoderHint=new TextBlock{FontSize=11,TextWrapping=TextWrapping.Wrap};decoderBox.Children.Add(decoderHint);
-        void DecoderHint()
-        {
-            bool manual=decoder.SelectedIndex>=0&&DecoderId() is not ("auto" or "hardware" or "software");decoderFallback.IsEnabled=manual;decoderFallback.IsVisible=manual;
-            decoderHint.Text=decoder.SelectedIndex<0?T("Сохранённый декодер недоступен. Выберите другой или сохраните прежнее значение без изменений.","Збережений декодер недоступний. Оберіть інший або збережіть попереднє значення без змін.","Saved decoder unavailable. Choose another or keep the saved value unchanged."):manual?T("Выбранный декодер обязателен, если резервирование выключено.","Обраний декодер обов’язковий, якщо резервування вимкнено.","Use the selected decoder only unless fallback is enabled."):
-                T("Выбор по результатам теста: скорость и стабильность, без приоритета GPU.","Вибір за результатами тесту: швидкість і стабільність, без пріоритету GPU.","Select by tested speed and stability, without GPU preference.");
-        }
-        decoder.SelectionChanged+=(_,_)=>{decoderFallback.IsChecked=false;DecoderHint();};DecoderHint();
-        decoderFallback.IsEnabled=false;
         var ffmpegActions=new WrapPanel();var manage=Button(T("Управление FFmpeg","Керування FFmpeg","Manage FFmpeg"),Icon.Settings,ffmpegActions);engineBox.Children.Add(engineStatus);engineBox.Children.Add(ffmpegActions);
         var securityRow=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=6};var securityIcon=new ContentControl{VerticalAlignment=VerticalAlignment.Top};securityRow.Children.Add(securityIcon);Grid.SetColumn(security,1);securityRow.Children.Add(security);securityBox.Children.Add(securityRow);
         var receivedPin=new TextBox{IsReadOnly=true,IsVisible=false};
@@ -163,7 +140,7 @@ internal static class NetworkCameraDialog
             signalingHint.Text=signaling.SelectedIndex==1?
                 T("WebRTC + расширение Guardian Eye: HTTPS, CSRF и двусторонний JSON ICE.","WebRTC + розширення Guardian Eye: HTTPS, CSRF і двосторонній JSON ICE.","WebRTC + Guardian Eye extension: HTTPS, CSRF and bidirectional JSON ICE."):
                 T("WebRTC + WHEP: прямой HTTPS-адрес сеанса, полный SDP с ICE-кандидатами.","WebRTC + WHEP: пряма HTTPS-адреса сеансу, повний SDP з ICE-кандидатами.","WebRTC + WHEP: direct HTTPS session endpoint, complete SDP with ICE candidates.");
-            codecBox.IsVisible=web;engineBox.IsVisible=rtsp||web||srt;engine.IsEnabled=false;if(engine.Parent is Control engineRow)engineRow.IsVisible=false;if(srtEngine.Parent is Control srtEngineRow)srtEngineRow.IsVisible=false;decoderBox.IsVisible=rtsp||web||srt;ffmpegActions.IsVisible=decoderBox.IsVisible;engineStatus.IsVisible=decoderBox.IsVisible;engineStatus.Text=FfmpegComponentDialog.Status();
+            codecBox.IsVisible=web;engineBox.IsVisible=rtsp||web||srt;engine.IsEnabled=false;if(engine.Parent is Control engineRow)engineRow.IsVisible=false;if(srtEngine.Parent is Control srtEngineRow)srtEngineRow.IsVisible=false;ffmpegActions.IsVisible=engineBox.IsVisible;engineStatus.IsVisible=engineBox.IsVisible;engineStatus.Text=FfmpegComponentDialog.Status();
             pinBox.IsVisible=web||scheme=="https"||scheme=="rtsps";pin.IsEnabled=scheme!="rtsps"||!ffmpeg||!string.IsNullOrWhiteSpace(pin.Text);caBox.IsVisible=!web&&scheme=="rtsps";probe.IsVisible=web||scheme=="https";probe.IsEnabled=uri?.Scheme=="https";allow.IsVisible=scheme=="rtsps"&&ffmpeg;allow.Content=T("Разрешить непроверенный медиатранспорт FFmpeg (только демо)","Дозволити неперевірений медіатранспорт FFmpeg (лише демо)","Allow unverified FFmpeg transport (demo only)");udp.IsVisible=!web&&scheme=="rtsp";
             address.PlaceholderText=transport.SelectedIndex switch{0=>"http://192.168.1.10:8080/…",1=>"https://192.168.1.10:8443/…",2=>"rtsp://192.168.1.10:554/…",3=>"rtsps://192.168.1.10:322/…",5=>"srt://192.168.1.10:9000",_=>signaling.SelectedIndex==1?"https://192.168.1.10:8443/ge/webrtc/":"https://192.168.1.10:8443/whep"};
             bool plain=(scheme is "http" or "rtsp")||srt&&string.IsNullOrEmpty(srtPass.Text);
@@ -195,7 +172,7 @@ internal static class NetworkCameraDialog
         }
         void Fill(NetworkCameraProfile p)
         {
-            loading=true;transport.SelectedIndex=p.WebRtc?4:(ProtocolIndex(p.Address)<0?3:ProtocolIndex(p.Address));signaling.SelectedIndex=p.WebRtcSignalingMode=="guardian-eye"?1:0;codec.SelectedIndex=p.WebRtcCodec=="h264"?1:p.WebRtcCodec=="h265"?2:0;lastAddress=p.Address.Trim();lastEngine=p.Engine;savedDecoder=p.Decoder;engine.SelectedIndex=p.Engine=="ffmpeg"&&!p.Srt?1:0;RefreshSrtEngine(p.Srt&&p.Engine=="ffmpeg");SelectDecoder(p.Decoder);decoderFallback.IsChecked=p.DecoderFallback&&(p.Decoder is not ("auto" or "hardware" or "software"));DecoderHint();receivedPin.Text="";receivedPin.IsVisible=false;id=p.Id;name.Text=p.Name;address.Text=p.Address;user.Text=p.User;password.Text=p.Password;srtPass.Text=p.SrtPassphrase;srtLatency.Value=p.SrtLatencyMs;allow.IsChecked=p.AllowPlaintext;udp.IsChecked=p.RtspUdp;pin.Text=p.Pin;ca.Text=p.CaFile;fps.Value=p.Fps;timeout.Value=p.TimeoutSeconds;reconnect.IsChecked=p.Reconnect;webCaData=p.WebRtcCaCertificate;loading=false;Security();ShowCaState();
+            loading=true;transport.SelectedIndex=p.WebRtc?4:(ProtocolIndex(p.Address)<0?3:ProtocolIndex(p.Address));signaling.SelectedIndex=p.WebRtcSignalingMode=="guardian-eye"?1:0;codec.SelectedIndex=p.WebRtcCodec=="h264"?1:p.WebRtcCodec=="h265"?2:0;lastAddress=p.Address.Trim();lastEngine=p.Engine;engine.SelectedIndex=p.Engine=="ffmpeg"&&!p.Srt?1:0;RefreshSrtEngine(p.Srt&&p.Engine=="ffmpeg");receivedPin.Text="";receivedPin.IsVisible=false;id=p.Id;name.Text=p.Name;address.Text=p.Address;user.Text=p.User;password.Text=p.Password;srtPass.Text=p.SrtPassphrase;srtLatency.Value=p.SrtLatencyMs;allow.IsChecked=p.AllowPlaintext;udp.IsChecked=p.RtspUdp;pin.Text=p.Pin;ca.Text=p.CaFile;fps.Value=p.Fps;timeout.Value=p.TimeoutSeconds;reconnect.IsChecked=p.Reconnect;webCaData=p.WebRtcCaCertificate;loading=false;Security();ShowCaState();
         }
         NetworkCameraProfile? Read()
         {
@@ -218,7 +195,9 @@ internal static class NetworkCameraDialog
             if(web&&signaling.SelectedIndex==1&&!NetworkCameraProfile.IsGuardianEyeViewer(uri))
             {feedback.Text=T("Для Guardian Eye укажите HTTPS-адрес страницы /ge/webrtc/ с завершающим слешем.","Для Guardian Eye вкажіть HTTPS-адресу сторінки /ge/webrtc/ із завершальним слешем.","For Guardian Eye, enter the HTTPS viewer URL /ge/webrtc/ with a trailing slash.");return null;}
             var p=new NetworkCameraProfile{Id=id,Name=name.Text?.Trim()??"",Address=raw,User=srt?"":user.Text??"",Password=srt?"":password.Text??"",SrtPassphrase=srt?srtPass.Text??"":"",SrtLatencyMs=(int)(srtLatency.Value??500),AllowPlaintext=srt?string.IsNullOrEmpty(srtPass.Text):!web&&((uri.Scheme is "http" or "rtsp")||uri.Scheme=="rtsps"&&engine.SelectedIndex==1&&allow.IsChecked==true),WebRtc=web,WebRtcCodec=codec.SelectedIndex==1?"h264":codec.SelectedIndex==2?"h265":"auto",
-                Engine=srt?"srt":"sharp",Decoder=DecoderId(),DecoderFallback=decoder.SelectedIndex<0?initial?.DecoderFallback==true:decoderFallback.IsChecked==true,Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
+                Engine=srt?"srt":"sharp",Pin=uri?.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=uri?.Scheme=="rtsps"?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=!web&&uri?.Scheme=="rtsp"&&udp.IsChecked==true};
+            p.PreviewRotation=initial?.PreviewRotation??0;
+            p.PreviewZoom=initial?.PreviewZoom??1;
             p.WebRtcCaCertificate=web?webCaData:"";
             p.WebRtcSignaling=web?(signaling.SelectedIndex==1?"guardian-eye":"whep"):"";
             if(p.Name.Length==0)p.Name=uri?.Host??"Camera";
@@ -410,7 +389,7 @@ internal static class NetworkCameraDialog
         test.Click+=async (_,_)=>
         {
             if(busy||Read() is not { } p)return;
-            if(p.UsesFfmpeg&&!NetworkFfmpegManager.IsReady){await FfmpegComponentDialog.Show(win);Security();if(!NetworkFfmpegManager.IsReady)return;}
+            if(p.UsesNativeVideoDecoder&&!NetworkFfmpegManager.IsReady){await FfmpegComponentDialog.Show(win);Security();if(!NetworkFfmpegManager.IsReady)return;}
             ShowPinResult("");ClearObserved();Busy(true);feedback.Text=StateText(NetworkCameraState.Connecting);
             try
             {
@@ -423,8 +402,7 @@ internal static class NetworkCameraDialog
                     {
                         // Connection verification needs only one picture, not a benchmark.
                         // A live optimization is performed separately in the scanner.
-                        var check=p.UsesNativeVideoDecoder?p.WithDecoder("libavcodec",false):p;
-                        await Task.Run(()=>NetworkCameraSource.Run(check,(pixels,s)=>{sample=s;ScannerPixels.ClearAndDispose(pixels);},(_,_)=>{},token,true));
+                        await Task.Run(()=>NetworkCameraSource.Run(p,(pixels,s)=>{sample=s;ScannerPixels.ClearAndDispose(pixels);},(_,_)=>{},token,true));
                         break;
                     }
                     catch(NetworkCameraException ex) when(p.WebRtc&&!retried&&!token.IsCancellationRequested&&
