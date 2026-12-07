@@ -25,9 +25,13 @@ internal static class NetworkFfmpegManager
     private static FfmpegBuild[] _catalog=[];
     internal static FfmpegBuild[] Catalog=>Volatile.Read(ref _catalog);
     internal static FfmpegBuild? AvailableMonthly=>FfmpegBuild.LatestMonthly(Catalog);
-    private static string? ReadSmall(string path,int max=8192)
+    private static string? ReadSmall(string path,int max=8192,bool preserveWhitespace=false)
     {
-        try{var f=new FileInfo(path);return f.Exists&&f.Length<=max?File.ReadAllText(path).Trim():null;}
+        try
+        {
+            var f=new FileInfo(path);if(!f.Exists||f.Length>max)return null;
+            string text=File.ReadAllText(path);return preserveWhitespace?text:text.Trim();
+        }
         catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
     }
     private static FfmpegBuild? ReadBuild(string directory)
@@ -46,7 +50,7 @@ internal static class NetworkFfmpegManager
     // All binaries were checked before first use in this process. The lease
     // serializes directory switches against active decoders and retained frames.
     internal static bool IsReady=>Volatile.Read(ref _ready)!=0&&InstalledVersion is not null;
-    internal static string LastReport=>ReadSmall(Path.Combine(Root,"last-check.txt"),2_000_000)??ReadSmall(Path.Combine(Installed,"CHECK.txt"),2_000_000)??"";
+    internal static string LastReport=>ReadSmall(Path.Combine(Root,"last-check.txt"),2_000_000,preserveWhitespace:true)??ReadSmall(Path.Combine(Installed,"CHECK.txt"),2_000_000,preserveWhitespace:true)??"";
     internal static bool UpdateAvailable=>AvailableMonthly is { } latest&&IsReady&&
         (InstalledBuild is not { } active||latest.Date>active.Date);
     internal static async Task RefreshCatalogAsync(CancellationToken ct)
@@ -131,7 +135,12 @@ internal static class NetworkFfmpegManager
     private static void WriteValidation(string directory,CancellationToken ct)
     {
         var lines=HashPayload(directory,ct);string name=Path.Combine(directory,"VALIDATED.txt"),tmp=name+".tmp";
-        try{File.WriteAllLines(tmp,lines);File.Move(tmp,name,true);}finally{try{File.Delete(tmp);}catch{}}
+        try
+        {
+            File.WriteAllLines(tmp,lines);File.Move(tmp,name,true);
+            File.WriteAllText(Path.Combine(directory,"VALIDATED-APP.txt"),AppBuildInfo.Version);
+        }
+        finally{try{File.Delete(tmp);}catch{}}
     }
     private static bool CheckValidation(string directory,CancellationToken ct)
     {
@@ -150,6 +159,14 @@ internal static class NetworkFfmpegManager
             if(File.Exists(Path.Combine(Installed,"VALIDATED.txt")))
             {
                 if(!await Task.Run(()=>CheckValidation(Installed,ct),ct).ConfigureAwait(false))return false;
+                if(ReadSmall(Path.Combine(Installed,"VALIDATED-APP.txt"),128)!=AppBuildInfo.Version)
+                {
+                    // A matching payload hash proves integrity, not compatibility
+                    // with changed native bindings in a new application release.
+                    await ValidateRuntime(Installed,ct,false,ReadBuild(Installed)).ConfigureAwait(false);
+                    await FfmpegRuntimeProbe.ValidateCoreAsync(Installed,ct).ConfigureAwait(false);
+                    await Task.Run(()=>WriteValidation(Installed,ct),ct).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -208,6 +225,7 @@ internal static class NetworkFfmpegManager
                 // merely because the baseline cannot be measured.
                 try
                 {
+                    if(!await Task.Run(()=>CheckValidation(Installed,ct),ct).ConfigureAwait(false))throw new InvalidDataException("Installed payload integrity check failed.");
                     before=await FfmpegRuntimeProbe.ValidateCoreAsync(Installed,ct).ConfigureAwait(false);
                     before+="\n"+(await FfmpegRuntimeProbe.ValidateHardwareAsync(Installed,ct).ConfigureAwait(false)).Report;
                 }

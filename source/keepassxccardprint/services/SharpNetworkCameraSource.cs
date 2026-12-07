@@ -120,7 +120,7 @@ internal static class SharpNetworkCameraSource
             using var decoder=new AdaptiveVideoDecoder(streamCodec);
             using var jpeg=new JpegLiveDecoder();
             bool jpegReported=false;
-            long last=-1,lastJpegOffer=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
+            long last=-1,lastJpegOffer=-1;var rtpClock=new VideoTimestampUnwrapper(32);long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             var watch=Stopwatch.StartNew();long deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
             bool PublishJpeg()
             {
@@ -157,10 +157,10 @@ internal static class SharpNetworkCameraSource
                     long presented=watch.ElapsedMilliseconds;
                     // An asynchronous fixed-FPS GPU pipeline may finish multiple queued pictures.
                     // Enforce the output cap at publication as well as at submission.
-                    if(p.Fps>0&&last>=0&&presented-last<1000d/p.Fps){ScannerPixels.ClearAndDispose(ready);continue;}
+                    if(!LiveVideoTiming.OutputDue(p,last,presented)){ScannerPixels.ClearAndDispose(ready);continue;}
                     double interval=last<0?presented:presented-last;last=presented;deadline=presented+p.TimeoutSeconds*1000L;
-                    governor.Published(presented,decoder.OutputTime);
-                    if(emit(ready,checked(ready.Width*ready.Height*4),"SharpRTSP / "+decoder.Format,interval,null))return;
+                    governor.Published(presented,decoder.OutputTime);decoder.Published(ready);
+                    if(emit(ready,decoder.OutputBytes,"SharpRTSP / "+decoder.Format,interval,null))return;
                     continue;
                 }
                 if(jpegReported&&PublishJpeg())return;
@@ -176,7 +176,8 @@ internal static class SharpNetworkCameraSource
                     if(IsJpeg(unit.Codec))
                     {
                         if(!jpegReported){decoder.Dispose();jpegReported=true;streamCodec?.Invoke("MJPEG");}
-                        if(!LiveVideoTiming.CompressedFresh(unit.At,Environment.TickCount64)||!LiveVideoTiming.OutputDue(p,lastJpegOffer,now))continue;
+                        if(!LiveVideoTiming.PreviewFresh(unit.At,Environment.TickCount64)){jpeg.DiscardInput();continue;}
+                        if(!LiveVideoTiming.OutputDue(p,lastJpegOffer,now))continue;
                         lastJpegOffer=now;jpeg.Offer(unit.Bytes,unit.At,0);
                         if(PublishJpeg())return;
                         continue;
@@ -184,18 +185,18 @@ internal static class SharpNetworkCameraSource
                     else
                     {
                         if(jpegReported){jpeg.Discontinuity();jpegReported=false;lastJpegOffer=-1;}
-                        uint timestamp=unchecked((uint)(unit.Time??0));origin??=timestamp;
-                        long time=(long)unchecked((int)(timestamp-origin.Value))*10_000_000L/90_000;
+                        uint timestamp=unchecked((uint)(unit.Time??0));
+                        long time=rtpClock.ToTicks(timestamp);
                         image=decoder.Decode(unit.Codec,unit.Bytes,time,due,governor.Pressure,p.Fps==0,queue.WakeConsumer);
                     }
                     governor.Observe(decodeWatch.Elapsed.TotalMilliseconds,due?image is null?(bool?)null:true:false);
                     if(image is null)continue;
                     if(!queue.IsCurrent(unit.Epoch)){ScannerPixels.ClearAndDispose(image);continue;}
-                    double decodeMs=decodeWatch.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime??(unit.Time is long pts?(long)unchecked((int)(unchecked((uint)pts)-(origin??unchecked((uint)pts))))*10_000_000L/90_000:null));
+                    double decodeMs=decodeWatch.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime);
                     long complete=watch.ElapsedMilliseconds;
                     double elapsed=last<0?complete:complete-last;
-                    last=complete;deadline=complete+p.TimeoutSeconds*1000L;
-                    if(emit(image,checked(image.Width*image.Height*4),"SharpRTSP / "+decoder.Format,elapsed,decodeMs))return;
+                    last=complete;deadline=complete+p.TimeoutSeconds*1000L;decoder.Published(image);
+                    if(emit(image,decoder.OutputBytes,"SharpRTSP / "+decoder.Format,elapsed,decodeMs))return;
                 }
                 if(watch.ElapsedMilliseconds>=deadline)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
             }

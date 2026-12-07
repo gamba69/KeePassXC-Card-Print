@@ -19,12 +19,22 @@ internal static class FfmpegRuntimeProbe
     }
     private static void Decode(VideoDecoderCandidate candidate,string mode,string codec,string[] units,int profile)
     {
+        // Staging is implemented in the asynchronous color worker, never in
+        // synchronous Decode. A synchronous transfer cannot prove staging works.
+        bool staging=mode=="staging";
+        using var signal=new AutoResetEvent(false);
         using var decoder=new DecoderBackend(candidate,candidate.Hardware?null:new AvCodecThreadTuning.Plan(1,2,1));
         decoder.PreferReadback(mode);int pictures=0;bool contrast=false;
         for(int i=0;i<units.Length;i++)
         {
             var bytes=Convert.FromBase64String(units[i]);
-            var image=decoder.Decode(codec,bytes,(i+1)*400000L,true,profile);
+            var image=decoder.Decode(codec,bytes,(i+1)*400000L,true,profile,deferredColor:staging,colorReady:()=>{signal.Set();});
+            if(staging&&decoder.DecodedPictures is >0)
+            {
+                long deadline=Environment.TickCount64+1800;
+                while((image=decoder.TakeReadyColor()) is null&&Environment.TickCount64<deadline)signal.WaitOne(20);
+                if(image is null)throw new InvalidDataException("D3D11 staging produced no completed picture");
+            }
             if(image is null)continue;
             try
             {
@@ -47,6 +57,11 @@ internal static class FfmpegRuntimeProbe
         try
         {
             FfmpegRuntime.ValidationDirectory=directory;
+            if(candidateId=="inventory")
+            {
+                var inspected=FfmpegRuntime.InspectInstalled(CancellationToken.None);
+                File.WriteAllText(output,inspected.Report);return inspected.Status=="ok"?0:1;
+            }
             if(core)
             {
                 FfmpegRuntime.Validate(directory);
@@ -79,6 +94,9 @@ internal static class FfmpegRuntimeProbe
                         try{Decode(candidate,mode,codec,units,profile);report.AppendLine("PASS: "+prefix);report.AppendLine(FfmpegComparison.Line(key,prefix,"pass"));}
                         catch(NetworkCameraException ex){report.AppendLine("WARN: "+prefix+" / "+ex.Detail);report.AppendLine(FfmpegComparison.Line(key,prefix,"fail",ex.Detail));}
                         catch(Exception ex){string reason=ex.GetType().Name+" / "+ex.Message;report.AppendLine("WARN: "+prefix+" / "+reason);report.AppendLine(FfmpegComparison.Line(key,prefix,"fail",reason));}
+                        // Save complete checks incrementally: a later driver
+                        // crash must not discard previously established evidence.
+                        File.WriteAllText(output,report.ToString());
                     }
                 }
             }
@@ -99,26 +117,35 @@ internal static class FfmpegRuntimeProbe
             var start=new ProcessStartInfo(Environment.ProcessPath??throw new IOException("Application executable unavailable.")){UseShellExecute=false,CreateNoWindow=true};
             start.ArgumentList.Add("--verify-ffmpeg-runtime");start.ArgumentList.Add(directory);start.ArgumentList.Add(output);start.ArgumentList.Add(candidate);
             using var process=Process.Start(start)??throw new IOException("FFmpeg validation worker unavailable.");
-            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(candidate=="core"?60:45));
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(candidate is "core" or "inventory"?60:45));
+            string ReadReport()=>File.Exists(output)&&new FileInfo(output).Length<=512_000?File.ReadAllText(output):"No worker report";
             using var kill=timeout.Token.Register(()=>{try{if(!process.HasExited)process.Kill(true);}catch{}});
             try{await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);}
             catch(OperationCanceledException) when(!ct.IsCancellationRequested)
-            {try{await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);}catch{}return (false,"Worker timeout: "+candidate);}
+            {try{await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);}catch{}return (false,ReadReport()+"\nWorker timeout: "+candidate);}
             finally
             {
                 // Do not let a canceled worker retain DLL handles while the
                 // installer removes or renames the candidate directory.
                 if(timeout.IsCancellationRequested)try{await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);}catch{}
             }
-            string report=File.Exists(output)&&new FileInfo(output).Length<=512_000?File.ReadAllText(output):"No worker report";
+            string report=ReadReport();
             return (process.ExitCode==0,report+(process.ExitCode==0?"":"\nWorker exit 0x"+process.ExitCode.ToString("X8")));
         }
         finally{try{File.Delete(output);}catch{}}
     }
+    internal static async Task<(string Status,string Report)> InspectInstalledAsync(CancellationToken ct)
+    {
+        using var lease=NetworkFfmpegManager.AcquireRuntime();
+        var result=await Worker(NetworkFfmpegManager.RuntimeDirectory,"inventory",ct).ConfigureAwait(false);
+        return (result.Passed?"ok":"error",result.Report);
+    }
     internal static async Task<string> ValidateCoreAsync(string directory,CancellationToken ct)
     {
         var result=await Worker(directory,"core",ct).ConfigureAwait(false);
-        if(!result.Passed)throw new InvalidDataException(result.Report);
+        var checks=FfmpegComparison.Checks(result.Report);
+        if(!result.Passed||Fixtures().Any(f=>!checks.TryGetValue("cpu/"+f.Label,out var row)||row.State!="pass"))
+            throw new InvalidDataException("Incomplete mandatory FFmpeg validation: "+result.Report);
         return result.Report;
     }
     internal static async Task<(bool Warnings,string Report)> ValidateHardwareAsync(string directory,CancellationToken ct)
@@ -141,12 +168,16 @@ internal static class FfmpegRuntimeProbe
         // A worker crash or timeout leaves missing evidence, not a negative decode result.
         void Unknown(VideoDecoderCandidate c,string detail)
         {
+            var completed=FfmpegComparison.Checks(detail);
             if(detail.Length>1000)detail=detail[..1000];
             foreach(var (codec,label,_,_) in Fixtures())
             {
                 if(codec=="MJPEG"&&!LiveVideoSetup.JpegHardware(c.Interface))continue;
                 foreach(var mode in c.Interface!.Readbacks().Where(c.Interface!.CanTest))
-                    report.AppendLine(FfmpegComparison.Line("decode/"+c.Id+"/"+label+"/"+mode,c.Label+" / "+label+" / "+mode,"unknown",detail));
+                {
+                    string key="decode/"+c.Id+"/"+label+"/"+mode;
+                    if(!completed.ContainsKey(key))report.AppendLine(FfmpegComparison.Line(key,c.Label+" / "+label+" / "+mode,"unknown",detail));
+                }
             }
         }
         if(candidates.Length==0)report.AppendLine("INFO: no eligible hardware candidates.");

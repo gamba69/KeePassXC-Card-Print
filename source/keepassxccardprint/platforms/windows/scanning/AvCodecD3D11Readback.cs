@@ -32,6 +32,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         internal GpuBufferKey Key;
         internal long At,Submitted,Sequence;
         internal int Bytes;
+        internal long? MetricToken;
         internal bool Flushed;
     }
     private const int StagingCapacity=3;
@@ -80,7 +81,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         return device!=null&&device->Device!=0&&device->Context!=0&&device->Lock!=0&&device->Unlock!=0?device:null;
     }
     private static bool UnsupportedStaging(int hr)=>hr==unchecked((int)0x80070057)||hr==unchecked((int)0x80004001)||hr==unchecked((int)0x887A0004);
-    private bool SubmitStaging(StagingSlot slot,nint source,long at,int bytes)
+    private bool SubmitStaging(StagingSlot slot,nint source,long at,int bytes,long? metricToken)
     {
         var key=ReadbackKey((FramePrefix*)source);var dev=ReadbackDevice(source);
         var src=(FramePrefix*)source;
@@ -115,7 +116,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                 (dev->Context,slot.Texture,0,0,0,0,src->Data0,(uint)src->Data1,0);
         }
         finally{((delegate* unmanaged[Cdecl]<nint,void>)dev->Unlock)(dev->LockContext);}
-        slot.Source=source;slot.At=at;slot.Bytes=bytes;slot.Submitted=Stopwatch.GetTimestamp();slot.Sequence=++_stagingSequence;slot.Flushed=false;
+        slot.Source=source;slot.At=at;slot.Bytes=bytes;slot.MetricToken=metricToken;slot.Submitted=Stopwatch.GetTimestamp();slot.Sequence=++_stagingSequence;slot.Flushed=false;
         Interlocked.Increment(ref _stageSubmitted);Interlocked.Increment(ref _stageDepth);
         Interlocked.Add(ref _stageSubmitTicks,Stopwatch.GetTimestamp()-start);
         return true;
@@ -179,9 +180,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     // Called only by the existing color worker. Drain the oldest completed copy,
     // then fill free slots with the newest available decoded surface. At most
     // three staging copies plus one latest pending AVFrame are retained.
-    private bool NextGpuColor(nint downloaded,out nint frame,out long at,out int bytes,out bool direct)
+    private bool NextGpuColor(nint downloaded,out nint frame,out long at,out int bytes,out bool direct,out long? metricToken)
     {
-        frame=0;at=0;bytes=0;direct=false;
+        frame=0;at=0;bytes=0;direct=false;metricToken=null;
         while(true)
         {
             lock(_colorGate){if(_colorStopping)return false;}
@@ -191,7 +192,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                 {
                     while(!_colorStopping&&_pendingColor==0)Monitor.Wait(_colorGate);
                     if(_colorStopping)return false;
-                    frame=_pendingColor;at=_pendingAt;bytes=_pendingBytes;_pendingColor=0;return true;
+                    frame=_pendingColor;at=_pendingAt;bytes=_pendingBytes;metricToken=_pendingMetricToken;_pendingColor=0;return true;
                 }
             }
             _staging??=[new(),new(),new()];
@@ -212,21 +213,21 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                         if(fresh)
                         {
                             long copy=Stopwatch.GetTimestamp();
-                            DownloadGpuPicture(downloaded,oldest.Source,&map,oldest.Key.Height);
+                            DownloadGpuPicture(downloaded,oldest.Source,&map,oldest.Key.Height,oldest.MetricToken);
                             Interlocked.Add(ref _stageCopyTicks,Stopwatch.GetTimestamp()-copy);
                         }
                     }
                     finally{UnmapStaging(oldest);}
                     Interlocked.Increment(ref _stageReady);
                     Interlocked.Add(ref _stageLatencyTicks,Stopwatch.GetTimestamp()-oldest.Submitted);
-                    frame=DetachStaging(oldest);at=oldest.At;bytes=oldest.Bytes;
+                    frame=DetachStaging(oldest);at=oldest.At;bytes=oldest.Bytes;metricToken=oldest.MetricToken;
                     if(fresh){direct=true;return true;}
                     FreePicture(frame);frame=0;DropStagingPicture();continue;
                 }
                 if(hr!=StillDrawing)
                 {
                     if(!UnsupportedStaging(hr))throw Fail("staging map",hr);
-                    frame=DetachStaging(oldest);at=oldest.At;bytes=oldest.Bytes;DisableStaging();return true;
+                    frame=DetachStaging(oldest);at=oldest.At;bytes=oldest.Bytes;metricToken=oldest.MetricToken;DisableStaging();return true;
                 }
                 Interlocked.Increment(ref _stageBusy);
                 double elapsed=Stopwatch.GetElapsedTime(oldest.Submitted).TotalMilliseconds;
@@ -241,7 +242,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                 lock(_colorGate)
                 {
                     if(_colorStopping)return false;
-                    frame=_pendingColor;at=_pendingAt;bytes=_pendingBytes;_pendingColor=0;
+                    frame=_pendingColor;at=_pendingAt;bytes=_pendingBytes;metricToken=_pendingMetricToken;_pendingColor=0;
                 }
                 if(frame!=0)
                 {
@@ -249,7 +250,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                     Interlocked.Add(ref _gpuQueueMs,Math.Max(0,Environment.TickCount64-at));
                     try
                     {
-                        if(!SubmitStaging(free,frame,at,bytes)){DisableStaging();return true;}
+                        if(!SubmitStaging(free,frame,at,bytes,metricToken)){DisableStaging();return true;}
                         frame=0;continue; // ownership transferred to the staging slot
                     }
                     catch{FreePicture(frame);frame=0;throw;}

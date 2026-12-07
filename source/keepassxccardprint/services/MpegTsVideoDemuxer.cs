@@ -15,7 +15,7 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
     private readonly Dictionary<int,int> _continuity=new();
     private int _used,_program=-1,_pmtPid=-1,_videoPid=-1;
     private bool _started,_pesStarted;
-    private long? _origin;
+    private readonly VideoTimestampUnwrapper _ptsClock=new(33);
     private string _codec="";
     private AccessUnits? _units;
     internal delegate bool Picture(string codec,byte[] unit,long? time);
@@ -197,10 +197,7 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
             {
                 if(p[8]<5||(p[9]&1)==0||(p[11]&1)==0||(p[13]&1)==0)throw Bad();
                 long pts=((long)(p[9]&14)<<29)|((long)p[10]<<22)|((long)(p[11]&254)<<14)|((long)p[12]<<7)|((long)p[13]>>1);
-                _origin??=pts;
-                const long wrap=1L<<33;
-                long delta=(pts-_origin.Value+wrap/2)&(wrap-1);delta-=wrap/2;
-                time=delta*10_000_000L/90_000;
+                time=_ptsClock.ToTicks(pts);
             }
             return _units!.Push(p[header..],time,(data,t)=>picture(_codec,data,t));
         }
@@ -219,21 +216,33 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
         internal delegate bool Emit(byte[] data,long? time);
         internal bool Push(ReadOnlySpan<byte> data,long? time,Emit emit)
         {
-            foreach(byte b in data)
+            // Copy runs instead of invoking MemoryStream.WriteByte for every
+            // compressed byte. Keep deferred zeros across PES boundaries.
+            int at=0;
+            while(at<data.Length)
             {
-                if(b==0){if(++_zeros>Limit)throw TooLarge();continue;}
-                if(b==1&&_zeros>=2)
+                if(data[at]==0)
+                {
+                    int end=at+1;while(end<data.Length&&data[end]==0)end++;
+                    if((long)_zeros+end-at>Limit)throw TooLarge();
+                    _zeros+=end-at;at=end;continue;
+                }
+                if(data[at]==1&&_zeros>=2)
                 {
                     if(_inNal&&_nal.Length>0&&FinishNal(emit))return true;
-                    _inNal=true;_nalTime=time;_zeros=0;continue;
+                    _inNal=true;_nalTime=time;_zeros=0;at++;continue;
                 }
+                int nextZero=data[at..].IndexOf((byte)0);
+                int count=nextZero<0?data.Length-at:nextZero;
                 if(_inNal)
                 {
-                    if(_nal.Length+_zeros+1>Limit)throw TooLarge();
-                    while(_zeros>0){_nal.WriteByte(0);_zeros--;}
-                    _nal.WriteByte(b);
+                    if(_nal.Length+_zeros+count>Limit)throw TooLarge();
+                    // Zeros may belong to the previous PES. SetLength zero-fills
+                    // the extension, then seek before writing the current run.
+                    if(_zeros>0){_nal.SetLength(_nal.Length+_zeros);_nal.Position=_nal.Length;}
+                    _nal.Write(data.Slice(at,count));
                 }
-                _zeros=0;
+                _zeros=0;at+=count;
             }
             return false;
         }
@@ -284,7 +293,7 @@ internal sealed class MpegTsVideoDemuxer : IDisposable
     internal void Reset()
     {
         Clear(_pes);_units?.Dispose();_units=null;_pat.Reset();_pmt.Reset();_continuity.Clear();
-        _used=0;_program=_pmtPid=_videoPid=-1;_started=_pesStarted=false;_origin=null;_codec="";
+        _used=0;_program=_pmtPid=_videoPid=-1;_started=_pesStarted=false;_ptsClock.Reset();_codec="";
         CryptographicOperations.ZeroMemory(_packet);
     }
     public void Dispose(){Reset();_pes.Dispose();}

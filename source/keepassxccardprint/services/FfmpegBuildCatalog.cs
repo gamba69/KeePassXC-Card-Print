@@ -40,7 +40,10 @@ internal sealed record FfmpegBuild(string Tag,string Asset,long Bytes,string Sha
     }
     internal bool MatchesVersionOutput(string text)
     {
-        if(!IsValid||!text.Contains("ffmpeg version n"+ReleaseVersion,StringComparison.Ordinal)||text.Contains("--enable-gpl",StringComparison.Ordinal)||text.Contains("--enable-nonfree",StringComparison.Ordinal))return false;
+        if(!IsValid||text.Contains("--enable-gpl",StringComparison.Ordinal)||text.Contains("--enable-nonfree",StringComparison.Ordinal))return false;
+        string prefix="ffmpeg version n"+ReleaseVersion;
+        var first=text.Split('\n',2)[0].TrimEnd('\r');
+        if(!first.StartsWith(prefix,StringComparison.Ordinal)||first.Length>prefix.Length&&first[prefix.Length] is not (' ' or '-'))return false;
         return text.Contains("--enable-shared",StringComparison.Ordinal);
     }
     internal static FfmpegBuild[] ParseCatalog(JsonElement json)

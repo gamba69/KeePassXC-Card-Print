@@ -17,9 +17,18 @@ internal sealed class JpegLiveDecoder : IDisposable
     private long _revision=-1,_sequence,_dropped;
     internal long QueueAge {get;set;}
     internal bool HasPending=>_ready is not null||_jobs.Count>0;
-    private sealed record Input(int Bytes,long At,double ReceiveMs,(int Width,int Height,int Bits) Shape);
-    internal sealed record Picture(SKBitmap Bitmap,int Bytes,long At,double ReceiveMs,double DecodeMs,string Format,long Revision);
-    private sealed record Job(int Worker,Task<Picture> Work);
+    private sealed record Input(int Bytes,long At,double ReceiveMs,(int Width,int Height,int Bits) Shape,long? Window);
+    internal sealed record Picture(SKBitmap Bitmap,int Bytes,long At,double ReceiveMs,double DecodeMs,string Format,long Revision,long? Window);
+    private sealed record Job(int Worker,long At,Task<Picture> Work);
+    private long PendingAge(long now)
+    {
+        long age=0;
+        if(_jobs.TryPeek(out var head))age=Math.Max(age,now-head.At);
+        if(_nativePending.Count>0)age=Math.Max(age,now-_nativePending.First().Value.At);
+        if(_ready is { } ready)age=Math.Max(age,now-ready.At);
+        return age;
+    }
+    internal void DiscardInput()=>_dropped++;
 
     // Read only SOF geometry; do not decode the picture twice or allocate a
     // second compressed buffer. Support ordinary 8-bit baseline/progressive
@@ -73,15 +82,15 @@ internal sealed class JpegLiveDecoder : IDisposable
     {
         if(bitmap.Width!=input.Shape.Width||bitmap.Height!=input.Shape.Height)
         {ScannerPixels.ClearAndDispose(bitmap);throw Failure("MJPEG picture geometry mismatch");}
-        return new(bitmap,input.Bytes,input.At,input.ReceiveMs,elapsed,format,revision);
+        return new(bitmap,input.Bytes,input.At,input.ReceiveMs,elapsed,format,revision,input.Window);
     }
     // A separate AVCodecContext per worker. The software MJPEG decoder is not
     // frame-threaded: a complete input picture must produce its own output.
     private Picture DecodeSoftware(int worker,byte[] bytes,Input input,long sequence,long revision)
     {
-        var token=_setup.MetricToken();long start=Stopwatch.GetTimestamp();
+        var token=input.Window;long start=Stopwatch.GetTimestamp();
         var native=_workers[worker];
-        SKBitmap? bitmap=native is null?NetworkCameraSource.DecodeJpeg(bytes):native.Decode("MJPEG",bytes,sequence,true);
+        SKBitmap? bitmap=native is null?NetworkCameraSource.DecodeJpeg(bytes):native.Decode("MJPEG",bytes,sequence,true,inputMetricToken:input.Window,useInputMetricToken:true);
         double elapsed=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if(native is null)_setup.RecordDecode(token,elapsed);
         else if(bitmap is null||native.OutputTime!=sequence||native.LastPictures!=1)
@@ -95,7 +104,7 @@ internal sealed class JpegLiveDecoder : IDisposable
         // QSV/CUVID may delay pictures even at minimum depth. Associate the
         // output with its own PTS, never with the packet that happened to drain it.
         _nativePending.Add(sequence,input);
-        var bitmap=native.Decode("MJPEG",bytes,sequence,true);
+        var bitmap=native.Decode("MJPEG",bytes,sequence,true,inputMetricToken:input.Window,useInputMetricToken:true);
         if(bitmap is null)
         {
             if(_nativePending.Count>12)throw Failure("MJPEG hardware output exceeded bounded delay");
@@ -117,7 +126,7 @@ internal sealed class JpegLiveDecoder : IDisposable
         try
         {
             if(_config!=wanted||_revision!=revision)Open(wanted,revision);
-            var input=new Input(bytes.Length,at,receiveMs,shape);long sequence=checked(++_sequence*100_000);
+            var input=new Input(bytes.Length,at,receiveMs,shape,_setup.MetricToken(revision));long sequence=checked(++_sequence*100_000);
             if(_ready is not null){ScannerPixels.ClearAndDispose(_ready.Bitmap);_ready=null;_dropped++;}
             if(wanted.Cpu is null){DecodeHardware(bytes,input,sequence,revision);return;}
             if(_workers.Length==1){_ready=DecodeSoftware(0,bytes,input,sequence,revision);return;}
@@ -129,7 +138,7 @@ internal sealed class JpegLiveDecoder : IDisposable
             try
             {
                 var task=Task.Run(()=>{try{return DecodeSoftware(slot,copy,input,sequence,revision);}finally{CryptographicOperations.ZeroMemory(copy);}});
-                _jobs.Enqueue(new(slot,task));
+                _jobs.Enqueue(new(slot,at,task));
             }
             catch{CryptographicOperations.ZeroMemory(copy);throw;}
         }
@@ -154,13 +163,13 @@ internal sealed class JpegLiveDecoder : IDisposable
             catch(NetworkCameraException ex){HandleFailure(config,ex);return null;}
         }
         if(picture is null)return null;
-        if(!_setup.JpegDecoded(config,picture.Revision))
+        if(!_setup.JpegDecoded(config,picture.Revision,picture.Window))
         {ScannerPixels.ClearAndDispose(picture.Bitmap);return null;}
         return picture;
     }
-    internal bool Delivered(Picture picture)=>_config is { } config&&_setup.JpegDelivered(config,picture.Revision);
+    internal bool Delivered(Picture picture)=>_config is { } config&&_setup.Published(config,picture.Revision,picture.Window,picture.Bitmap);
     internal void Drop(Picture picture){_dropped++;ScannerPixels.ClearAndDispose(picture.Bitmap);}
-    internal void Observe(long ingress,long skipped,long age)=>_setup.Observe(ingress,skipped+_dropped,age,_config is null?"":_config.Cpu is null?_workers.FirstOrDefault()?.GpuReadbackMode??"":"native");
+    internal void Observe(long ingress,long skipped,long age)=>_setup.Observe(ingress,skipped+_dropped,Math.Max(age,PendingAge(Environment.TickCount64)),_config is null?"":_config.Cpu is null?_workers.FirstOrDefault()?.GpuReadbackMode??"":"native");
     internal bool RecoverTimeout(long ingress,long skipped,long age)
     {
         Observe(ingress,skipped,age);
@@ -186,7 +195,7 @@ internal sealed class JpegLiveDecoder : IDisposable
         frame[9]=255;if(TryShape(frame,out _))throw new InvalidDataException("MJPEG segment length validation");
         frame[9]=11;frame[10]=12;if(TryShape(frame,out _))throw new InvalidDataException("MJPEG unsupported precision");
         var first=new TaskCompletionSource<Picture>();var second=new TaskCompletionSource<Picture>();
-        var ordered=new Queue<Job>();ordered.Enqueue(new(0,first.Task));ordered.Enqueue(new(1,second.Task));
+        var ordered=new Queue<Job>();ordered.Enqueue(new(0,100,first.Task));ordered.Enqueue(new(1,110,second.Task));
         second.SetCanceled();if(CompletedHead(ordered) is not null||ordered.Count!=2)throw new InvalidDataException("MJPEG output overtook earlier job");
         first.SetCanceled();if(CompletedHead(ordered)?.Worker!=0||CompletedHead(ordered)?.Worker!=1||CompletedHead(ordered) is not null)
             throw new InvalidDataException("MJPEG ordered completion ownership");

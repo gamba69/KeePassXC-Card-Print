@@ -32,14 +32,18 @@ internal sealed class ScannerPixels : IDisposable
     }
     internal static unsafe void ClearAndDispose(SKBitmap bitmap)
     {
-        DeferredVideoPicture.Clear(bitmap);
-        ScannerVideoLuma.Clear(bitmap);
-        try
+        LiveVideoSetup.ForgetPicture(bitmap);
+        try{DeferredVideoPicture.Clear(bitmap);}
+        finally
         {
-            if(!VideoBitmapBuffer.TryClear(bitmap)&&bitmap.GetPixels()!=IntPtr.Zero)
-                System.Security.Cryptography.CryptographicOperations.ZeroMemory(new Span<byte>((void*)bitmap.GetPixels(),bitmap.ByteCount));
+            try
+            {
+                ScannerVideoLuma.Clear(bitmap);
+                if(!VideoBitmapBuffer.TryClear(bitmap)&&bitmap.GetPixels()!=IntPtr.Zero)
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(new Span<byte>((void*)bitmap.GetPixels(),bitmap.ByteCount));
+            }
+            finally{bitmap.Dispose();}
         }
-        finally{bitmap.Dispose();}
     }
     internal static unsafe SKBitmap CopyBgra(IntPtr pixels,int width,int height)
     {

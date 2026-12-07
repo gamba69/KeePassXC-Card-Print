@@ -85,6 +85,7 @@ internal sealed class DecoderBackend : IDisposable
     internal (int Workers,double NativeMs,double ColorMs)? CpuTiming=>!_candidate.Hardware?(_avcodec.Workers,_avcodec.LastNativeMs,_avcodec.LastColorMs):null;
     internal long? OutputTime=>_avcodec.OutputTime;
     internal int OutputBytes=>_avcodec.OutputBytes;
+    internal long? OutputMetricToken=>_avcodec.OutputMetricToken;
     internal SKBitmap? TakeReadyColor()=>_avcodec.TakeReadyColor();
     internal string ColorReport=>_avcodec.ColorReport;
     internal string LiveReadback=>_candidate.Hardware?_avcodec.GpuReadbackMode:"native";

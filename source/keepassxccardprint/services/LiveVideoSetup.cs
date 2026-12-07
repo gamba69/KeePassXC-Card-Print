@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SkiaSharp;
 
 namespace KeePassXCCardPrint.Services;
 
@@ -43,6 +45,11 @@ internal static class LiveVideoSetup
     internal sealed record Snapshot(Source? Source,Configuration? Active,Configuration? Primary,Configuration? Reserve,Result[] Results,
         bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve);
     internal static readonly AsyncLocal<Session?> Current=new();
+    // A bitmap carries the measurement that actually produced it. A queued UI
+    // or QR task cannot acquire the identity of a later decoder trial.
+    private sealed record FrameEvidence(Session Session,long Revision,long? Window);
+    private static readonly ConditionalWeakTable<SKBitmap,FrameEvidence> Evidence=new();
+    internal static void ForgetPicture(SKBitmap bitmap)=>Evidence.Remove(bitmap);
     internal static Configuration Default=>new("libavcodec",AvCodecThreadTuning.Baseline(Environment.ProcessorCount),"native");
     internal static Configuration JpegDefault=>new("skia-jpeg",new AvCodecThreadTuning.Plan(1,2,1),"native");
     internal static Configuration DefaultFor(Source? source)=>source?.Codec=="MJPEG"?JpegDefault:Default;
@@ -247,12 +254,14 @@ internal static class LiveVideoSetup
         private bool _warmupDone,_reconnecting;
         private VideoCompatibilityCache.Batch? _compatibility;
         private long _probeDecoded,_probeDelivered,_probeIngress;
-        private long _fastScans;
+        private long _fastScans,_trialPreview;
         private readonly VideoTrialSamples _trialSamples=new();
         private long _metricWindow;
         private bool MeasuringMetrics=>_running&&_warmupDone&&_window>=0&&_active==_desired;
-        // The token identifies a measurement window, not just a decoder revision.
-        internal long? MetricToken(){lock(_gate)return MeasuringMetrics?_metricWindow:null;}
+        // Bind asynchronous work to both the decoder revision and the measurement window.
+        internal long CurrentRevision(){lock(_gate)return _revision;}
+        internal long? MetricToken(long? revision=null)
+        {lock(_gate)return MeasuringMetrics&&(!revision.HasValue||revision.Value==_revision)?_metricWindow:null;}
         internal void RecordDecode(long? token,double ms)
         {lock(_gate)if(token.HasValue&&MeasuringMetrics&&token.Value==_metricWindow)_trialSamples.Decode.Add(ms);}
         internal void RecordReadback(long? token,double ms)
@@ -299,12 +308,42 @@ internal static class LiveVideoSetup
             int index=Array.IndexOf(plans,current);return index>=0&&index+1<plans.Length?plans[index+1]:null;
         }
         // Worker completions from obsolete requests must not enter the next trial.
+        private bool CurrentDecoder(Configuration config,long revision)=>_revision==revision&&_desired==config&&_active==config;
         internal bool JpegCurrent(Configuration config,long revision)
-        {lock(_gate)return _source?.Codec=="MJPEG"&&_revision==revision&&_desired==config&&_active==config;}
-        internal bool JpegDecoded(Configuration config,long revision)
-        {lock(_gate){if(!JpegCurrent(config,revision))return false;_decoded++;return true;}}
-        internal bool JpegDelivered(Configuration config,long revision)
-        {lock(_gate){if(!JpegCurrent(config,revision))return false;Delivered();return true;}}
+        {lock(_gate)return _source?.Codec=="MJPEG"&&CurrentDecoder(config,revision);}
+        private bool IncludeWindow(long? window)=>!MeasuringMetrics||window==_metricWindow;
+        internal bool JpegDecoded(Configuration config,long revision,long? window)
+        {lock(_gate){if(!JpegCurrent(config,revision))return false;if(IncludeWindow(window))_decoded++;return true;}}
+        internal bool Published(Configuration config,long revision,long? window,SKBitmap bitmap)
+        {
+            lock(_gate)
+            {
+                if(!CurrentDecoder(config,revision))return false;
+                if(IncludeWindow(window))Delivered();
+                // ConditionalWeakTable owns no pixel storage; a frame stamp is
+                // removed on last pixel release, even when preview never sees it.
+                // Live preview outside a measurement needs no per-frame evidence allocation.
+                if(MeasuringMetrics&&window==_metricWindow){Evidence.Remove(bitmap);Evidence.Add(bitmap,new(this,revision,window));}
+                return true;
+            }
+        }
+        private bool InMeasuredWindow(SKBitmap bitmap)=>MeasuringMetrics&&Evidence.TryGetValue(bitmap,out var e)&&
+            ReferenceEquals(e.Session,this)&&e.Revision==_revision&&e.Window==_metricWindow;
+        internal void Previewed(SKBitmap bitmap)
+        {lock(_gate)if(InMeasuredWindow(bitmap))_trialPreview++;}
+        internal static void VerifyEvidence()
+        {
+            var s=new Session();var c=Default;long now=Environment.TickCount64;
+            s._running=true;s._desired=c;s._active=c;s._warmupDone=true;s._window=now;s._metricWindow=1;
+            using var first=new SKBitmap(2,2);using var stale=new SKBitmap(2,2);using var other=new SKBitmap(2,2);
+            if(!s.Published(c,0,1,first)||!s.Published(c,0,null,stale)||s.Published(c,1,1,other))throw new InvalidDataException("Video publication revision");
+            s.Previewed(first);s.Previewed(stale);s.Previewed(other);
+            var token=s.RecognitionTrial(first).Revision;s.CompleteRecognition(token);
+            if(s._delivered!=1||s._trialPreview!=1||s._fastScans!=1||s.RecognitionTrial(stale).Revision.HasValue)throw new InvalidDataException("Video measured frame provenance");
+            s._metricWindow++;s.Previewed(first);s.CompleteRecognition(token);
+            if(s._trialPreview!=1||s._fastScans!=1||s.RecognitionTrial(first).Revision.HasValue)throw new InvalidDataException("Video stale window exclusion");
+            ForgetPicture(first);ForgetPicture(stale);
+        }
         internal Snapshot ReadState()
         {
             lock(_gate)
@@ -469,8 +508,9 @@ internal static class LiveVideoSetup
                 if(_running&&_desired==c)_stage="recovery";
             }
         }
-        internal void Decoded(int count){lock(_gate)_decoded+=Math.Max(0,count);}
-        internal void Delivered()
+        internal void Decoded(Configuration config,long revision,int count)
+        {lock(_gate)if(CurrentDecoder(config,revision))_decoded+=Math.Max(0,count);}
+        private void Delivered()
         {
             lock(_gate)
             {
@@ -486,13 +526,13 @@ internal static class LiveVideoSetup
         // A trial token is captured when recognition is scheduled, not at completion.
         // Fast is forced during probe and measurement, while only work started
         // within the measured revision contributes to the independent counter.
-        internal (bool Fast,long? Revision) RecognitionTrial()
+        internal (bool Fast,long? Revision) RecognitionTrial(SKBitmap bitmap)
         {
-            lock(_gate)return (_running,_running&&_warmupDone&&_active==_desired?(long?)_revision:null);
+            lock(_gate)return (_running,InMeasuredWindow(bitmap)?(long?)_metricWindow:null);
         }
-        internal void CompleteRecognition(long? revision)
+        internal void CompleteRecognition(long? window)
         {
-            lock(_gate)if(revision.HasValue&&_running&&_warmupDone&&_active==_desired&&revision.Value==_revision)_fastScans++;
+            lock(_gate)if(window.HasValue&&MeasuringMetrics&&window.Value==_metricWindow)_fastScans++;
         }
         private static double ProcessCpu(){using var p=Process.GetCurrentProcess();return p.TotalProcessorTime.TotalSeconds;}
         private void Record(Result row)
@@ -509,7 +549,7 @@ internal static class LiveVideoSetup
         private void StartWindow(long now,long ingress,long skipped,long age)
         {
             _window=now;_startInput=ingress;_startSkipped=skipped;_startDecoded=_decoded;_startDelivery=_delivered;
-            _startPreview=_viewport.Displayed;_startQr=_fastScans;_cpuStart=ProcessCpu();_peak=age;_gap=0;_lastOutput=-1;
+            _startPreview=_trialPreview;_startQr=_fastScans;_cpuStart=ProcessCpu();_peak=age;_gap=0;_lastOutput=-1;
             _metricWindow++;_trialSamples.Reset();
         }
         private Result Measure(long now,string? failure=null)
@@ -518,7 +558,7 @@ internal static class LiveVideoSetup
                 return new(_desired,false,0,0,0,0,0,0,0,0,0,failure??"no-output",0,_recoveries);
             double seconds=(now-_window)/1000d;
             double input=Math.Max(0,_lastIngress-_startInput)/seconds,decode=(_decoded-_startDecoded)/seconds,delivery=(_delivered-_startDelivery)/seconds;
-            double preview=(_viewport.Displayed-_startPreview)/seconds,qr=(_fastScans-_startQr)/seconds;
+            double preview=(_trialPreview-_startPreview)/seconds,qr=(_fastScans-_startQr)/seconds;
             double cpu=Math.Clamp((ProcessCpu()-_cpuStart)/seconds/Math.Max(1,Environment.ProcessorCount)*100,0,100);
             long lost=Math.Max(0,_lastSkipped-_startSkipped);double expected=_cap>0?Math.Min(input,_cap):input;
             double gap=_lastOutput>=0?Math.Max(_gap,now-_lastOutput):_gap;
@@ -746,7 +786,7 @@ internal static class LiveVideoSetup
     }
     internal static void Verify()
     {
-        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();
+        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();Session.VerifyEvidence();
         AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();VideoHardwareRegistry.Verify();
         if(VideoDecoderManager.ValidId("auto")||VideoDecoderManager.ValidId("hardware")||VideoDecoderManager.ValidId("libde265"))throw new InvalidDataException("Retired decoder ID accepted");
         var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"staging");

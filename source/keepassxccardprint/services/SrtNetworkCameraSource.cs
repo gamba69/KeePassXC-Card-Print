@@ -141,10 +141,10 @@ internal static class SrtNetworkCameraSource
                     long presented=watch.ElapsedMilliseconds;
                     // An asynchronous fixed-FPS GPU pipeline may finish multiple queued pictures.
                     // Enforce the output cap at publication as well as at submission.
-                    if(p.Fps>0&&lastOutput>=0&&presented-lastOutput<1000d/p.Fps){ScannerPixels.ClearAndDispose(ready);continue;}
+                    if(!LiveVideoTiming.OutputDue(p,lastOutput,presented)){ScannerPixels.ClearAndDispose(ready);continue;}
                     double interval=lastOutput<0?presented:presented-lastOutput;
                     lastOutput=presented;deadline=presented+p.TimeoutSeconds*1000L;recoveriesWithoutPicture=0;
-                    pictures++;governor.Published(presented,decoder.OutputTime);
+                    pictures++;governor.Published(presented,decoder.OutputTime);decoder.Published(ready);
                     if(emit(ready,decoder.OutputBytes,"SRT / "+decoder.Format,interval,null))return;
                     continue;
                 }
@@ -179,8 +179,8 @@ internal static class SrtNetworkCameraSource
                 pictures++;governor.Published(now,decoder.OutputTime??unit.Time);
                 long complete=watch.ElapsedMilliseconds;
                 double elapsed=lastOutput<0?complete:complete-lastOutput;
-                lastOutput=complete;deadline=complete+p.TimeoutSeconds*1000L;recoveriesWithoutPicture=0;
-                if(emit(image,unit.Bytes.Length,"SRT / "+decoder.Format,elapsed,decodeMs))return;
+                lastOutput=complete;deadline=complete+p.TimeoutSeconds*1000L;recoveriesWithoutPicture=0;decoder.Published(image);
+                if(emit(image,decoder.OutputBytes,"SRT / "+decoder.Format,elapsed,decodeMs))return;
             }
         }
         finally

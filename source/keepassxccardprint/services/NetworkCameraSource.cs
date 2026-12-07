@@ -52,7 +52,7 @@ internal static class NetworkCameraSource
                         long now = watch.ElapsedMilliseconds;
                         double? interval = received ? Math.Max(1,now-previous) : null;
                         double? fps = interval is double ms ? 1000/ms : null;
-                        double? kbps = !rtsp && !srt && interval is double dt ? payloadBytes*8.0/dt : null;
+                        double? kbps = !rtsp && !srt && !profile.WebRtc && payloadBytes>0 && interval is double dt ? payloadBytes*8.0/dt : null;
                         previous = now;
                         if(!received){Diagnostic("");State(NetworkCameraState.Receiving,reconnects);journal?.FirstFrame(w,h,now);}
                         received = true;
@@ -112,7 +112,7 @@ internal static class NetworkCameraSource
         return SKBitmap.Decode(codec,new SKImageInfo(codec.Info.Width,codec.Info.Height,SKColorType.Bgra8888,SKAlphaType.Opaque))??throw new NetworkCameraException(NetworkCameraState.Unsupported);
     }
     internal static (int Width,int Height) CheckImage(byte[] bytes)
-    {using var bitmap=DecodeJpeg(bytes);return (bitmap.Width,bitmap.Height);}
+    {var bitmap=DecodeJpeg(bytes);try{return (bitmap.Width,bitmap.Height);}finally{ScannerPixels.ClearAndDispose(bitmap);}}
     private static bool EmitJpeg(byte[] bytes,string format,double elapsed,Func<SKBitmap,int,string,double,double?,bool> emit)
     {
         int size=bytes.Length;SKBitmap bitmap;var timer=Stopwatch.StartNew();
@@ -204,7 +204,7 @@ internal static class NetworkCameraSource
                 if (string.IsNullOrWhiteSpace(boundary)||boundary.Length>100||boundary.Any(c=>c<33||c>126)) throw new NetworkCameraException(NetworkCameraState.Unsupported);
                 using var reader=new NetworkCameraReader(input);
                 using var jpeg=new JpegLiveDecoder();
-                long last=-1,lastOffer=-1;
+                long last=-1,lastOffer=-1,pictureDeadline=Environment.TickCount64+p.TimeoutSeconds*1000L;
                 bool PublishJpeg()
                 {
                     while(jpeg.TakeReady() is { } picture)
@@ -212,7 +212,7 @@ internal static class NetworkCameraSource
                         long now=Environment.TickCount64;
                         if(!LiveVideoTiming.PreviewFresh(picture.At,now)){jpeg.Drop(picture);continue;}
                         if(!LiveVideoTiming.OutputDue(p,last,now)||!jpeg.Delivered(picture)){ScannerPixels.ClearAndDispose(picture.Bitmap);continue;}
-                        last=now;
+                        last=now;pictureDeadline=now+p.TimeoutSeconds*1000L;
                         if(emit(picture.Bitmap,picture.Bytes,"MJPEG / "+picture.Format,picture.ReceiveMs,picture.DecodeMs))return true;
                     }
                     return false;
@@ -227,10 +227,23 @@ internal static class NetworkCameraSource
                     long now=Environment.TickCount64;
                     jpeg.QueueAge=Math.Max(0,now-packet.At);
                     if(PublishJpeg())return true;
-                    if(!LiveVideoTiming.PreviewFresh(packet.At,now)||!LiveVideoTiming.OutputDue(p,lastOffer,now))return false;
+                    if(!LiveVideoTiming.PreviewFresh(packet.At,now)){jpeg.DiscardInput();return false;}
+                    if(!LiveVideoTiming.OutputDue(p,lastOffer,now))return false;
                     lastOffer=now;jpeg.Offer(packet.Bytes,packet.At,packet.ReceiveMs);
                     return PublishJpeg();
-                },ct,(received,dropped)=>{jpeg.Observe(received,dropped,jpeg.QueueAge);diagnostic?.Invoke(FormattableString.Invariant($"MJPEG PIPE received {received} skipped {dropped}"));},PublishJpeg,()=>jpeg.HasPending).ConfigureAwait(false);
+                },ct,(received,dropped)=>
+                {
+                    // A healthy HTTP reader may continue receiving compressed
+                    // pictures while a decoder stops producing output.
+                    long now=Environment.TickCount64;
+                    if(now>=pictureDeadline)
+                    {
+                        if(!jpeg.RecoverTimeout(received,dropped,jpeg.QueueAge))throw new NetworkCameraException(NetworkCameraState.Timeout,"MJPEG: no delivered picture");
+                        pictureDeadline=now+p.TimeoutSeconds*1000L;
+                    }
+                    else jpeg.Observe(received,dropped,jpeg.QueueAge);
+                    diagnostic?.Invoke(FormattableString.Invariant($"MJPEG PIPE received {received} skipped {dropped}"));
+                },PublishJpeg,()=>jpeg.HasPending).ConfigureAwait(false);
                 return;
             }
             if (media is not null && !string.Equals(media,"image/jpeg",StringComparison.OrdinalIgnoreCase) && !string.Equals(media,"image/jpg",StringComparison.OrdinalIgnoreCase) && !string.Equals(media,"application/octet-stream",StringComparison.OrdinalIgnoreCase))

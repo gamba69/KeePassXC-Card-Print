@@ -172,9 +172,17 @@ internal static class ScannerSelfTests
             Require(LiveVideoTiming.CompressedFresh(1000,1750)&&!LiveVideoTiming.CompressedFresh(1000,1751),"Compressed queue freshness boundary");
             Require(srt.Fps==0&&srt.OutputFps(5)==5&&srt.Validate(out _),"automatic FPS default");
             Require(LiveVideoTiming.OutputDue(srt,1000,1000)&&LiveVideoTiming.OutputDue(srt,1000,1001),"auto output has no artificial delay");
-            srt.Fps=30;Require(srt.Validate(out _)&&!LiveVideoTiming.OutputDue(srt,1000,1033)&&LiveVideoTiming.OutputDue(srt,1000,1034),"explicit output cap");
+            srt.Fps=30;Require(srt.Validate(out _)&&!LiveVideoTiming.OutputDue(srt,1000,1032)&&LiveVideoTiming.OutputDue(srt,1000,1033)&&LiveVideoTiming.OutputDue(srt,1000,1034),"explicit output cap (quantized 30 FPS)");
+            srt.Fps=25;Require(!LiveVideoTiming.OutputDue(srt,1000,1039)&&LiveVideoTiming.OutputDue(srt,1000,1040),"exact 25 FPS boundary");
+            srt.Fps=5;Require(!LiveVideoTiming.OutputDue(srt,1000,1199)&&LiveVideoTiming.OutputDue(srt,1000,1200),"exact 5 FPS boundary");
+            for(int fps=1;fps<=30;fps++)
+            {
+                srt.Fps=fps;long interval=1000/fps;
+                Require(srt.Validate(out _)&&LiveVideoTiming.OutputDue(srt,-1,1000)&&!LiveVideoTiming.OutputDue(srt,1000,999)&&!LiveVideoTiming.OutputDue(srt,1000,1000)&&
+                    !LiveVideoTiming.OutputDue(srt,1000,1000+interval-1)&&LiveVideoTiming.OutputDue(srt,1000,1000+interval)&&LiveVideoTiming.OutputDue(srt,1000,1001+interval),"manual FPS boundary");
+            }
             srt.Fps=31;Require(!srt.Validate(out _),"FPS upper bound");srt.Fps=0;
-            VideoStreamJournalSelfTests.Run();
+            VerifySynthetic("VideoStreamJournal",VideoStreamJournalSelfTests.Run);
             srt.SrtPassphrase="short";Require(!srt.Validate(out _),"SRT rejects short password");
             foreach(string engineId in new[]{"srt"})
             {
@@ -201,9 +209,21 @@ internal static class ScannerSelfTests
             srt.Address="srt://127.0.0.1:9000";srt.SrtLatencyMs=0;Require(!srt.Validate(out _),"SRT latency limits");
             srt.SrtLatencyMs=500;srt.Engine="sharp";Require(!srt.Validate(out _),"SRT rejects RTSP engine");
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
-            SrtDemuxSelfTests.Run();
-            IndependentVideoFrameSelfTests.Run();
-            LivePixelOps.Verify();NativeVideoGovernor.Verify();VideoAccessUnitInfo.Verify();AvCodecVideoDecoder.VerifyLayout();FfmpegRuntime.Verify();AvCodecD3D11.Verify();AvCodecVideoDecoder.VerifyGpuPipeline();AvCodecVideoDecoder.VerifyStaging();LiveVideoSetup.Verify();VideoStreamFormat.Verify();VideoBitmapBuffer.Verify();
+            VerifySynthetic("SRT demux",SrtDemuxSelfTests.Run);
+            VerifySynthetic("Independent video frames",IndependentVideoFrameSelfTests.Run);
+            VerifySynthetic("Pixel operations",LivePixelOps.Verify);
+            VerifySynthetic("Video timestamps",VideoTimestampUnwrapper.Verify);
+            VerifySynthetic("Video governor",NativeVideoGovernor.Verify);
+            VerifySynthetic("Access unit info",VideoAccessUnitInfo.Verify);
+            VerifySynthetic("FFmpeg frame ABI",AvCodecVideoDecoder.VerifyLayout);
+            VerifySynthetic("FFmpeg comparison",FfmpegComparison.Verify);
+            VerifySynthetic("FFmpeg runtime",FfmpegRuntime.Verify);
+            VerifySynthetic("FFmpeg device ABI",AvCodecD3D11.Verify);
+            VerifySynthetic("GPU readback",AvCodecVideoDecoder.VerifyGpuPipeline);
+            VerifySynthetic("D3D11 staging",AvCodecVideoDecoder.VerifyStaging);
+            VerifySynthetic("Live video setup",LiveVideoSetup.Verify);
+            VerifySynthetic("Video SPS",VideoStreamFormat.Verify);
+            VerifySynthetic("Video bitmap and luma",VideoBitmapBuffer.Verify);
             using(var wakeQueue=new SrtAccessUnitQueue())
             {
                 wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);
@@ -329,6 +349,16 @@ internal static class ScannerSelfTests
                 byte[] embedded=[0xff,0xd8,0xff,0xe1,0,6,0xff,0xd8,0xff,0xd9,0xff,0xd9];
                 using var embeddedReader=new NetworkCameraReader(new MemoryStream(embedded));
                 Require(embeddedReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"embedded JPEG thumbnail not truncated");
+                // Framing-only synthetic JPEG: FF prefix at the end of the
+                // reader buffer, a stuffed byte, restart, another scan and EOI.
+                using var entropyStream=new MemoryStream();
+                entropyStream.Write(new byte[]{0xff,0xd8,0xff,0xda,0,2});
+                var entropyBytes=new byte[32761];Array.Fill(entropyBytes,(byte)0x42);entropyStream.Write(entropyBytes);
+                entropyStream.Write(new byte[]{0xff,0,0x42,0xff,0xd0,0x43,0xff,0xda,0,2,0x44,0xff,0xd9});
+                var markerFrame=entropyStream.ToArray();entropyStream.Write(embedded);entropyStream.Position=0;
+                using var markerReader=new NetworkCameraReader(entropyStream);
+                Require(markerReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(markerFrame),"JPEG split marker, stuffing, restart and multiple scans");
+                Require(markerReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"JPEG entropy parser preserves next frame");
             }
             // FFmpeg is optional in the build environment; validate fixed CPU decode fixtures.
             if(NetworkFfmpegManager.IsReady)
@@ -350,6 +380,15 @@ internal static class ScannerSelfTests
             return 0;
         }
         catch (Exception e) { Report = "FAIL: " + e.GetType().Name + ": " + (e is InvalidOperationException ? e.Message : "scanner test error"); return 1; }
+    }
+    // Only named synthetic checks expose their assertion text. Do not unmask
+    // arbitrary exceptions from real camera, filesystem or external runtime IO.
+    private static void VerifySynthetic(string name,Action verify)
+    {
+        try{verify();}
+        catch(Exception ex) when(ex is InvalidDataException or InvalidOperationException)
+        {throw new InvalidOperationException(name+": "+ex.Message);}
+        catch(Exception ex){throw new InvalidOperationException(name+": "+ex.GetType().Name);}
     }
     private static void AssertRead(SKBitmap bitmap,string expected,string name)
     {

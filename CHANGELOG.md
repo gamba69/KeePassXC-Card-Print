@@ -1,5 +1,32 @@
 # Changelog
 
+## [12.2.44] - 2026-12-07
+
+- Preserve empty final FFmpeg report fields and recover legacy trimmed rows; retain exact saved report whitespace.
+- Identify failing synthetic scanner verifications without exposing arbitrary external exception messages.
+
+## [12.2.43] - 2026-12-07
+
+- Align scanner regression tests with the millisecond-quantized FPS policy; preserve exact integer frame intervals and test every supported manual cap.
+
+## [12.2.42] - 2026-12-07
+
+- Preserve 90 kHz RTP/MPEG-TS timestamps across wraparound and long-running sessions.
+- Support explicitly high-aligned P010 luma for hardware Main10 recognition and deferred preview; preserve full and limited range.
+- Reduce compressed MJPEG framing copies and parse JPEG entropy and MPEG-TS NAL runs in bulk.
+- Attribute JPEG native timings to the input measurement window and avoid frame-evidence allocations outside measurements.
+- Require complete successful core validation evidence from the FFmpeg child process; tighten executable version checking.
+- Add regression coverage and document residual acceptance risks.
+
+## [12.2.41] - 2026-12-07
+
+- Audit live video accounting: record only admitted transport output and attribute preview/QR work to the actual decoder measurement window.
+- Correct JPEG in-flight queue accounting, freshness and picture timeout; retain bounded independent workers and preserve explicit FPS policy.
+- Exercise actual D3D11 staging in isolated FFmpeg probes, preserve completed GPU checks across worker failures and isolate interface inventory.
+- Revalidate installed runtime after an application version change, verify baseline integrity before comparison.
+- Report readback worker failures promptly, improve native cleanup, and use the actual output packet size for reordered video.
+- Add regression guards and a source-review / Windows acceptance record; hardware and Native AOT acceptance remain to be run.
+
 ## [12.2.40] - 2026-12-07
 
 - Use the shared themed button and camera ComboBox styling for manual FFmpeg build selection; remove the unthemed Expander surface.

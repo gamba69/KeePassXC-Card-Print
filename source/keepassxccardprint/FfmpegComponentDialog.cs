@@ -196,7 +196,7 @@ internal static class FfmpegComponentDialog
             await Operation("",ct=>{NetworkFfmpegManager.Remove();status.Text=T("Удалено","Видалено","Removed");return Task.CompletedTask;});
         };
         inventory.Click+=async (_,_)=>await Operation(T("Проверка интерфейсов…","Перевірка інтерфейсів…","Inspecting interfaces…"),async ct=>
-        {var result=await Task.Run(()=>FfmpegRuntime.InspectInstalled(ct),ct);status.Text=result.Status=="ok"?"":result.Status;await ShowInventory(win,result.Report);});
+        {var result=await FfmpegRuntimeProbe.InspectInstalledAsync(ct);status.Text=result.Status=="ok"?"":T("Проверка интерфейсов не завершена","Перевірку інтерфейсів не завершено","Interface inspection incomplete");await ShowInventory(win,result.Report);});
         reportButton.Click+=async (_,_)=>await ShowComparison(win,NetworkFfmpegManager.LastReport,false);
         close.Click+=(_,_)=>{if(busy)cancel?.Cancel();else win.Close();};
         win.Closing+=(_,e)=>{if(busy){e.Cancel=true;cancel?.Cancel();}};
@@ -205,7 +205,7 @@ internal static class FfmpegComponentDialog
         if(initial)win.Opened+=async (_,_)=>
         {
             if(NetworkFfmpegManager.IsReady)return;
-            await Install(FfmpegBuild.Recommended,true);
+            await Install(NetworkFfmpegManager.InstalledBuild??FfmpegBuild.Recommended,true);
             if(NetworkFfmpegManager.IsReady&&!NetworkFfmpegManager.LastReport.Contains("WARN:",StringComparison.Ordinal))win.Close();
         };
         await win.ShowDialog(owner);

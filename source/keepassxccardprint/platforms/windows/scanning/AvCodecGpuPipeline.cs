@@ -107,11 +107,11 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     // Pool slots hold pixels only, never metadata or GPU references. A slot
     // cannot be overwritten while an original-image lease still references it.
     private readonly LiveVideoSetup.Session? _metricSession=LiveVideoSetup.Current.Value;
-    private void DownloadGpuPicture(nint destination,nint source,MappedTexture* mapped=null,int codedHeight=0)
+    private readonly long? _metricRevision=LiveVideoSetup.Current.Value?.CurrentRevision();
+    private void DownloadGpuPicture(nint destination,nint source,MappedTexture* mapped=null,int codedHeight=0,long? metricToken=null)
     {
         var hw=_hardware!;var src=(FramePrefix*)source;
         long start=Stopwatch.GetTimestamp();
-        var metricToken=_metricSession?.MetricToken();
         var key=ReadbackKey(src);
         var pool=_gpuReadbackPool!;
         if(key!=_gpuBufferKey){FreeGpuReadbackPool();_gpuBufferKey=key;}
@@ -186,7 +186,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         _unrefPacket(_packet);_unrefFrame(_frame);_unrefFrame(_selected);
         _gpuFlush(_context); // retain AVCodecContext.hw_device_ctx
         _lastReadbackOffer=0;
-        Array.Clear(_packetSizes);_packetSizeIndex=0;_presentationSource=new();OutputTime=null;OutputBytes=0;LastPictures=0;
+        Array.Clear(_packetSizes);_packetSizeIndex=0;_presentationSource=new();OutputTime=null;OutputBytes=0;OutputMetricToken=null;LastPictures=0;
         _gpuFlushes++;_gpuFlushTicks+=Stopwatch.GetTimestamp()-start;
         return true;
     }

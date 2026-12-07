@@ -27,9 +27,7 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
     {
         try
         {
-            var picture=_backend?.TakeReadyColor();
-            if(picture is not null)_setup.Delivered();
-            return picture;
+            return _backend?.TakeReadyColor();
         }
         catch(NetworkCameraException ex) when(_liveConfig is not null)
         {
@@ -37,6 +35,10 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
             ResetBackend();return null;
         }
     }
+    // Only transport-admitted output is a delivered picture. During a pending
+    // keyframe switch the old decoder may keep preview alive, but cannot score.
+    internal void Published(SKBitmap bitmap)
+    {if(_liveConfig is { } c&&_backend is { } backend)_setup.Published(c,_liveRevision,backend.OutputMetricToken,bitmap);}
     internal string ColorReport=>_backend?.ColorReport??"";
     internal void ObserveLive(long ingress,long skipped,long queueAge,int fpsCap)
         =>_setup.Observe(ingress,skipped,queueAge,_backend?.LiveReadback??"");
@@ -156,8 +158,8 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         {
             bool asynchronous=deferredColor||_liveConfig.Cpu is null&&colorReady is not null;
             var image=_backend.Decode(codec,unit,time,emit,_profile,pressure,asynchronous,colorReady);
-            DecodedPictures=_backend.DecodedPictures;setup.Decoded(DecodedPictures??(image is null?0:1));
-            if(image is not null){setup.Delivered();_missingOutputs=0;_firstMissing=0;}
+            DecodedPictures=_backend.DecodedPictures;setup.Decoded(_liveConfig,_liveRevision,DecodedPictures??(image is null?0:1));
+            if(image is not null){_missingOutputs=0;_firstMissing=0;}
             else if(DecodedPictures is >0){_missingOutputs=0;_firstMissing=0;}
             else if(emit)
             {

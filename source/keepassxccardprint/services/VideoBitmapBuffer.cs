@@ -122,6 +122,18 @@ internal sealed unsafe class VideoBitmapBuffer
                 if(!ScannerVideoLuma.TryCopy(carrier10,gray)||!gray.AsSpan().SequenceEqual(new byte[]{0,16,255,16,125,234}))throw new InvalidDataException("Luma carrier Main10");
             }
             finally{ScannerPixels.ClearAndDispose(carrier10);}
+            ushort* p010=stackalloc ushort[8];
+            for(int i=0;i<8;i++)p010[i]=(ushort)(ten[i]<<6);
+            ScannerVideoLuma.Clear(bitmap);
+            ScannerVideoLuma.Attach(bitmap,(nint)p010,8,false,10,6);
+            if(!ScannerVideoLuma.TryCopy(bitmap,gray)||!gray.AsSpan().SequenceEqual(new byte[]{0,128,255,0,0,255})||
+                !ScannerVideoLuma.TryGet(bitmap,out var p010View)||p010View.GrayAt(1,0)!=128)throw new InvalidDataException("P010 limited range");
+            var highCarrier=ScannerVideoLuma.CreateCarrier(3,2,(nint)(p010+4),-8,true,10,6);
+            try
+            {
+                if(!ScannerVideoLuma.TryCopy(highCarrier,gray)||!gray.AsSpan().SequenceEqual(new byte[]{0,16,255,16,125,234}))throw new InvalidDataException("P010 full range and negative stride");
+            }
+            finally{ScannerPixels.ClearAndDispose(highCarrier);}
         }
         finally{ScannerPixels.ClearAndDispose(bitmap);}
         // Cached blocks must contain no previous pixels, including the padding.
@@ -174,25 +186,25 @@ internal static unsafe class ScannerVideoLuma
             }
         }
     }
-    internal readonly struct View(byte[] data,int width,int bits,bool full)
+    internal readonly struct View(byte[] data,int width,int bits,bool full,int shift)
     {
         internal int GrayAt(int x,int y)=>GrayAt(y*width+x);
         internal byte GrayAt(int index)
         {
             if(bits==8)return full?data[index]:Limited[data[index]];
             int i=index*2;
-            int value=Math.Min(1023,data[i]|(data[i+1]<<8));
+            int value=Math.Min(1023,(data[i]|(data[i+1]<<8))>>shift);
             return full?Full10[value]:Limited10[value];
         }
     }
-    private sealed class Entry(byte[] bytes,int width,int height,int bits,bool full,bool bitmapOwns=false):IDisposable
+    private sealed class Entry(byte[] bytes,int width,int height,int bits,bool full,bool bitmapOwns=false,int shift=0):IDisposable
     {
         private readonly object _gate=new();
         internal bool BitmapOwns=>bitmapOwns;
         private byte[]? _raw=bytes,_normalized;
         internal View? Read()
         {
-            lock(_gate)return _raw is { } raw?new View(raw,width,bits,full):null;
+            lock(_gate)return _raw is { } raw?new View(raw,width,bits,full,shift):null;
         }
         internal byte[]? Normalize()
         {
@@ -204,7 +216,7 @@ internal static unsafe class ScannerVideoLuma
                 var data=Rent(checked(width*height));
                 try
                 {
-                    var view=new View(raw,width,bits,full);
+                    var view=new View(raw,width,bits,full,shift);
                     for(int i=0;i<data.Length;i++)data[i]=view.GrayAt(i);
                     _normalized=data;return data;
                 }
@@ -226,9 +238,9 @@ internal static unsafe class ScannerVideoLuma
     // Full geometry carrier, without allocating a 4-byte-per-pixel bitmap.
     // The Skia release delegate owns the pinned array. Removing the table
     // entry alone must never recycle the buffer while Skia still references it.
-    internal static SKBitmap CreateCarrier(int w,int h,nint source,int stride,bool full,int bits)
+    internal static SKBitmap CreateCarrier(int w,int h,nint source,int stride,bool full,int bits,int shift=0)
     {
-        if(w<=0||h<=0||(long)w*h>32_000_000||source==0||bits is not (8 or 10)||Math.Abs((long)stride)<(long)w*(bits==8?1:2))throw new ArgumentException("Invalid video luma plane");
+        if(w<=0||h<=0||(long)w*h>32_000_000||source==0||!ValidPacking(bits,shift)||Math.Abs((long)stride)<(long)w*(bits==8?1:2))throw new ArgumentException("Invalid video luma plane");
         var bytes=Rent(checked(w*h));
         var entry=new Entry(bytes,w,h,8,full||bits==10,true);
         GCHandle pin=default;int released=0;SKBitmap? bitmap=null;
@@ -247,7 +259,7 @@ internal static unsafe class ScannerVideoLuma
                 else
                 {
                     var lut=full?Full10:Limited10;
-                    for(int x=0;x<w;x++)dest[x]=lut[Math.Min(1023,row[x*2]|(row[x*2+1]<<8))];
+                    for(int x=0;x<w;x++)dest[x]=lut[Math.Min(1023,(row[x*2]|(row[x*2+1]<<8))>>shift)];
                 }
             }
             pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);bitmap=new SKBitmap();
@@ -256,13 +268,14 @@ internal static unsafe class ScannerVideoLuma
         }
         catch{bitmap?.Dispose();Release();throw;}
     }
-    internal static void Attach(SKBitmap bitmap,nint source,int stride,bool full,int bits=8)
+    private static bool ValidPacking(int bits,int shift)=>bits==8&&shift==0||bits==10&&shift is 0 or 6;
+    internal static void Attach(SKBitmap bitmap,nint source,int stride,bool full,int bits=8,int shift=0)
     {
         int w=bitmap.Width,h=bitmap.Height;
-        if(bits is not (8 or 10)||source==0||w<=0||h<=0||(long)w*h>32_000_000)return;
+        if(!ValidPacking(bits,shift)||source==0||w<=0||h<=0||(long)w*h>32_000_000)return;
         int row=checked(w*(bits==8?1:2));
         if(Math.Abs((long)stride)<row)return;
-        var bytes=Rent(checked(row*h));var entry=new Entry(bytes,w,h,bits,full);
+        var bytes=Rent(checked(row*h));var entry=new Entry(bytes,w,h,bits,full,shift:shift);
         try
         {
             for(int y=0;y<h;y++)new ReadOnlySpan<byte>((byte*)source+(long)y*stride,row).CopyTo(bytes.AsSpan(y*row,row));

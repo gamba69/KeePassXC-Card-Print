@@ -11,7 +11,10 @@ internal static class LiveVideoTiming
     // Auto never imposes a second throttle on an already CPU-bound decoder.
     // Manual cadence is measured from the start of the last emitted decode.
     internal static bool OutputDue(NetworkCameraProfile profile,long last,long now)
-        =>profile.Fps==0||last<0||now-last>=1000d/profile.Fps;
+        // Millisecond clocks quantize fractional frame intervals down or up.
+        // Use the lower integer boundary (30 FPS: 33 ms, 25 FPS: exactly 40 ms).
+        // Do not subtract a millisecond from intervals that are already integral.
+        =>profile.Fps==0||last<0||now-last>0&&now-last>=1000/profile.Fps;
     internal static bool CanDiscard(string codec,byte[] accessUnit)
     {
         bool hevc=codec.Equals("H265",StringComparison.OrdinalIgnoreCase);

@@ -1360,7 +1360,7 @@ public sealed class ScannerView : UserControl
             if(rebuild)RenderSurface();else _surface.Children[0].InvalidateVisual();
             long delay=Environment.TickCount64-input.ReceivedAt;
             _dashboard.AddPreviewDelay(delay);
-            if(NetworkLive)_videoPreviewTarget.MarkDisplayed();
+            if(NetworkLive){_videoPreviewTarget.MarkDisplayed();Volatile.Read(ref _liveSetup)?.Previewed(input.Pixels.AnalysisBitmap);}
             var session=Volatile.Read(ref _videoSession);if(session?.Generation==input.Generation)session.Preview(delay);
             if(first)UpdateControls(); // the existing rate timer refreshes the source summary
         }
@@ -1454,7 +1454,7 @@ public sealed class ScannerView : UserControl
             if(selected is not null&&selectedQuality is not null)
             {
                 var input=selected;var quality=selectedQuality;
-                var benchmark=Volatile.Read(ref _liveSetup);var trial=benchmark?.RecognitionTrial()??(false,(long?)null);
+                var benchmark=Volatile.Read(ref _liveSetup);var trial=benchmark?.RecognitionTrial(input.AnalysisBitmap)??(false,(long?)null);
                 var mode=trial.Item1?ScannerSensitivity.Fast:_scanSensitivity;int seq=Interlocked.Increment(ref _scanSequence);
                 _=Task.Run(()=>AnalyzeCamera(input,generation,epoch,mode,seq,quality,burst,benchmark,trial.Item2));selected=null;
             }
@@ -1559,7 +1559,7 @@ public sealed class ScannerView : UserControl
             _bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;
             Interlocked.Exchange(ref _lastRecognitionCompletedAt,0);
         }
-        var benchmark=Volatile.Read(ref _liveSetup);var trial=benchmark?.RecognitionTrial()??(false,(long?)null);
+        var benchmark=Volatile.Read(ref _liveSetup);var trial=benchmark?.RecognitionTrial(selected!.AnalysisBitmap)??(false,(long?)null);
         var mode=trial.Item1?ScannerSensitivity.Fast:_scanSensitivity;int sequence=Interlocked.Increment(ref _scanSequence);
         _=Task.Run(()=>AnalyzeCamera(selected!,generation,epoch,mode,sequence,quality!,burst,benchmark,trial.Item2));
     }

@@ -265,7 +265,7 @@ internal static class WebRtcNetworkCameraSource
                 {throw new NetworkCameraException(NetworkCameraState.Timeout,"WebRTC: ICE/DTLS timed out · ICE state: "+pc.iceConnectionState+" · local candidates sent: "+sent+" · remote candidates received: "+received);}
             }
             using var decoder=new AdaptiveVideoDecoder(streamCodec);
-            var watch=Stopwatch.StartNew();long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
+            var watch=Stopwatch.StartNew();long last=-1;var rtpClock=new VideoTimestampUnwrapper(32);long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             long deadline=p.TimeoutSeconds*1000L;
             while(true)
             {
@@ -291,10 +291,10 @@ internal static class WebRtcNetworkCameraSource
                     long presented=watch.ElapsedMilliseconds;
                     // An asynchronous fixed-FPS GPU pipeline may finish multiple queued pictures.
                     // Enforce the output cap at publication as well as at submission.
-                    if(p.Fps>0&&last>=0&&presented-last<1000d/p.Fps){ScannerPixels.ClearAndDispose(ready);continue;}
+                    if(!LiveVideoTiming.OutputDue(p,last,presented)){ScannerPixels.ClearAndDispose(ready);continue;}
                     double interval=last<0?presented:presented-last;last=presented;deadline=presented+p.TimeoutSeconds*1000L;
-                    governor.Published(presented,decoder.OutputTime);
-                    if(emit(ready,checked(ready.Width*ready.Height*4),"WebRTC / "+decoder.Format,interval,null))return;
+                    governor.Published(presented,decoder.OutputTime);decoder.Published(ready);
+                    if(emit(ready,decoder.OutputBytes,"WebRTC / "+decoder.Format,interval,null))return;
                     continue;
                 }
                 using var unit=queue.Take(Math.Min(remaining,50),stop.Token);
@@ -305,8 +305,8 @@ internal static class WebRtcNetworkCameraSource
                     var now=watch.ElapsedMilliseconds;
                     long age=Math.Max(0,Environment.TickCount64-unit.At);
                     bool due=governor.Due(p,now,age,unit.Key)&&LiveVideoTiming.CompressedFresh(unit.At,Environment.TickCount64);
-                    uint timestamp=unchecked((uint)(unit.Time??0));origin??=timestamp;
-                    long time=(long)unchecked((int)(timestamp-origin.Value))*10_000_000L/90_000;
+                    uint timestamp=unchecked((uint)(unit.Time??0));
+                    long time=rtpClock.ToTicks(timestamp);
                     var timer=Stopwatch.StartNew();
                     // The RTP depacketizer must supply Annex B access units; never reinterpret unknown bytes.
                     if(!HasStartCode(unit.Bytes))throw new NetworkCameraException(NetworkCameraState.VideoDecodeFailed,"WebRTC: expected Annex B access unit");
@@ -315,9 +315,11 @@ internal static class WebRtcNetworkCameraSource
                     governor.Observe(timer.Elapsed.TotalMilliseconds,due?image is null?(bool?)null:true:false);
                     if(image is null)continue;
                     if(!queue.IsCurrent(unit.Epoch)){ScannerPixels.ClearAndDispose(image);continue;}
-                    double decodeMs=timer.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime??(unit.Time is long pts?(long)unchecked((int)(unchecked((uint)pts)-(origin??unchecked((uint)pts))))*10_000_000L/90_000:null));long complete=watch.ElapsedMilliseconds;
-                    double elapsed=last<0?complete:complete-last;last=complete;deadline=complete+p.TimeoutSeconds*1000L;
-                    if(emit(image,unit.Bytes.Length,"WebRTC / "+decoder.Format,elapsed,decodeMs))return;
+                    if(!pc.IsDtlsNegotiationComplete||pc.connectionState!=RTCPeerConnectionState.connected)
+                    {ScannerPixels.ClearAndDispose(image);throw new NetworkCameraException(NetworkCameraState.Certificate,"WebRTC: secure session closed");}
+                    double decodeMs=timer.Elapsed.TotalMilliseconds;governor.Published(now,decoder.OutputTime);long complete=watch.ElapsedMilliseconds;
+                    double elapsed=last<0?complete:complete-last;last=complete;deadline=complete+p.TimeoutSeconds*1000L;decoder.Published(image);
+                    if(emit(image,decoder.OutputBytes,"WebRTC / "+decoder.Format,elapsed,decodeMs))return;
                 }
             }
         }

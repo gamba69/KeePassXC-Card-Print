@@ -78,7 +78,11 @@ internal sealed class NetworkCameraReader(Stream stream) : IDisposable
             }
         }
         if(count is not int length)return await ReadJpeg(ct).ConfigureAwait(false);
-        using var output=new MemoryStream();try{await Copy(output,length,ct).ConfigureAwait(false);return Take(output);}finally{Wipe(output);}
+        // Content-Length is validated above. Fill the owned packet directly,
+        // instead of allocating and copying an intermediate MemoryStream.
+        var packet=GC.AllocateUninitializedArray<byte>(length);
+        try{await ReadExactly(packet,ct).ConfigureAwait(false);return packet;}
+        catch{CryptographicOperations.ZeroMemory(packet);throw;}
     }
     // JPEG syntax, not a naive search for FF D9: APP/EXIF segments can contain embedded JPEG thumbnails.
     internal async Task<byte[]> ReadJpeg(CancellationToken ct)
@@ -91,8 +95,24 @@ internal sealed class NetworkCameraReader(Stream stream) : IDisposable
             bool entropy=false;
             while(true)
             {
+                // Bulk-copy entropy data up to the next marker prefix. Marker
+                // stuffing, restart markers and multi-scan JPEG remain parsed below.
+                if(entropy)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if(_position==_length)
+                    {
+                        _length=await stream.ReadAsync(_buffer,ct).ConfigureAwait(false);_position=0;
+                        if(_length==0)throw new EndOfStreamException();
+                    }
+                    int markerAt=Array.IndexOf(_buffer,(byte)0xff,_position,_length-_position);
+                    int end=markerAt<0?_length:markerAt;
+                    int count=end-_position;
+                    Check(output.Length+count);output.Write(_buffer,_position,count);_position=end;
+                    if(markerAt<0)continue;
+                }
                 int b=await Next();
-                if(b!=0xff){if(entropy)continue;throw new NetworkCameraException(NetworkCameraState.Unsupported);}
+                if(b!=0xff)throw new NetworkCameraException(NetworkCameraState.Unsupported);
                 int marker;do{marker=await Next();}while(marker==0xff);
                 if(entropy&&(marker==0||marker is >=0xd0 and <=0xd7))continue;
                 if(marker==0xd9)return Take(output);

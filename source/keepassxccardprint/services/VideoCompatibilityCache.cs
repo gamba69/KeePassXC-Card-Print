@@ -8,7 +8,7 @@ namespace KeePassXCCardPrint.Services;
 internal static class VideoCompatibilityCache
 {
     // Bump when interface semantics, required driver exports or probe policy change.
-    private const string Revision="compat-v5";
+    private const string Revision="compat-v6";
     private const int Limit=512;
     private static readonly TimeSpan Lifetime=TimeSpan.FromDays(7),RetryLifetime=TimeSpan.FromMinutes(5);
     private static readonly object Gate=new();

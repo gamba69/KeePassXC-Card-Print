@@ -21,9 +21,9 @@ internal sealed class NativeVideoGovernor
             if(age<=80){if(_quietSince<0)_quietSince=now;else if(now-_quietSince>=2000)_pressure=false;}
             else _quietSince=-1;
         }
-        double interval=profile.Fps==0?0:1000d/profile.Fps;
+        // One shared millisecond-quantized cap for submission and publication.
         // Never introduce an automatic output limit based on decoder call time.
-        bool due=_last<0||now-_last>=interval;
+        bool due=LiveVideoTiming.OutputDue(profile,_last,now);
         if(!due)_suppressed++;
         return due;
     }
@@ -63,6 +63,8 @@ internal sealed class NativeVideoGovernor
         var flat=new NativeVideoGovernor();for(int i=0;i<10;i++){flat.Observe(90,true);flat.Observe(89,false);}
         flat.Published(1000,null);if(!flat.Due(p,1020,500,false))throw new InvalidDataException("Governor no useless suppression");
         p.Fps=5;g.Published(4000,null);if(g.Due(p,4100,500,true))throw new InvalidDataException("Governor explicit cap");
+        p.Fps=30;g.Published(5000,null);
+        if(!g.Due(p,5033,0,false)||g.Due(p,5032,0,false)||g.Due(p,5000,0,false))throw new InvalidDataException("Governor quantized 30 FPS cap");
     }
 }
 
