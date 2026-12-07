@@ -5,34 +5,62 @@ using System.Security.Cryptography;
 
 namespace KeePassXCCardPrint.Services;
 
-// This manifest is updated only by a trusted Card Print release. Never execute
-// a mutable "latest" URL or silently download a third-party binary.
+// The installed component is selected by a validated release asset, not by
+// exact equality with the application release. No automatic upgrades.
 internal static class NetworkFfmpegManager
 {
-    internal const string Version="9.0.2-982-g836df4e858-gpl-shared";
-    internal const string ArchiveSha256="f37999a6f9efb828addfc58f1a93142c73f50045bcfbc8575aa45ed40e98b2e6";
-    private const string Tag="autobuild-2026-11-26-12-56";
-    internal const string ArchiveUrl="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"+Tag+"/ffmpeg-n9.0.2-982-g836df4e858-win64-gpl-shared-9.0.zip";
-    internal const long ArchiveBytes=87_163_377;
+    internal const string LegacyVersion="9.0.2-982-g836df4e858-gpl-shared";
+    internal static string Version=>FfmpegBuild.Recommended.Version;
+    internal static string ArchiveSha256=>FfmpegBuild.Recommended.Sha256;
+    internal static string ArchiveUrl=>FfmpegBuild.Recommended.Url;
+    internal static long ArchiveBytes=>FfmpegBuild.Recommended.Bytes;
     private static string Root=>Path.Combine(SettingsLocation.AppDataRoot,"components","ffmpeg");
     private static string Installed=>Path.Combine(Root,"current");
+    private static string Previous=>Path.Combine(Root,"previous");
+    private static string Switching=>Path.Combine(Root,"switch-old");
     internal static string RuntimeDirectory=>Installed;
     internal static string Exe=>Path.Combine(Installed,"ffmpeg.exe");
     private static readonly SemaphoreSlim Gate=new(1,1);
-    internal static string? InstalledVersion
+    private static int _ready;
+    private static FfmpegBuild[] _catalog=[];
+    internal static FfmpegBuild[] Catalog=>Volatile.Read(ref _catalog);
+    internal static FfmpegBuild? AvailableMonthly=>FfmpegBuild.LatestMonthly(Catalog);
+    private static string? ReadSmall(string path,int max=8192)
     {
-        get
-        {
-            try
-            {
-                string marker=Path.Combine(Installed,"VERSION.txt");
-                if(!File.Exists(Exe)||!File.Exists(marker)||new FileInfo(marker).Length>128)return null;
-                return File.ReadAllText(marker).Trim();
-            }
-            catch{return null;}
-        }
+        try{var f=new FileInfo(path);return f.Exists&&f.Length<=max?File.ReadAllText(path).Trim():null;}
+        catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
     }
-    internal static bool IsReady=>InstalledVersion==Version;
+    private static FfmpegBuild? ReadBuild(string directory)
+    {
+        var data=ReadSmall(Path.Combine(directory,"BUILD.txt"));return data is null?null:FfmpegBuild.Parse(data.Split('\n').Select(s=>s.TrimEnd('\r')).ToArray());
+    }
+    private static string? ReadVersion(string directory)
+    {
+        if(!File.Exists(Path.Combine(directory,"ffmpeg.exe"))||!FfmpegRuntime.HasLibraries(directory))return null;
+        var marker=ReadSmall(Path.Combine(directory,"VERSION.txt"),128);var build=ReadBuild(directory);
+        return marker==LegacyVersion&&build is null||build is not null&&marker==build.Version?marker:null;
+    }
+    internal static string? InstalledVersion=>ReadVersion(Installed);
+    internal static FfmpegBuild? InstalledBuild=>ReadBuild(Installed);
+    internal static string? PreviousVersion=>ReadVersion(Previous);
+    // All binaries were checked before first use in this process. The lease
+    // serializes directory switches against active decoders and retained frames.
+    internal static bool IsReady=>Volatile.Read(ref _ready)!=0&&InstalledVersion is not null;
+    internal static string LastReport=>ReadSmall(Path.Combine(Root,"last-check.txt"),2_000_000)??ReadSmall(Path.Combine(Installed,"CHECK.txt"),2_000_000)??"";
+    internal static bool UpdateAvailable=>AvailableMonthly is { } latest&&IsReady&&
+        (InstalledBuild is not { } active||latest.Date>active.Date);
+    internal static async Task RefreshCatalogAsync(CancellationToken ct)
+    {var builds=await FfmpegBuild.Fetch(ct).ConfigureAwait(false);Volatile.Write(ref _catalog,builds);}
+    internal static bool TakeMonthlyNotice()
+    {
+        if(!UpdateAvailable||AvailableMonthly is not { } latest)return false;
+        try
+        {
+            if(ReadSmall(Path.Combine(Root,"NOTIFIED.txt"))==latest.Identity)return false;
+            Directory.CreateDirectory(Root);File.WriteAllText(Path.Combine(Root,"NOTIFIED.txt"),latest.Identity);return true;
+        }
+        catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
     private static readonly object RuntimeGate=new();
     private static int _runtimeUsers;
     internal sealed class Lease:IDisposable
@@ -66,24 +94,93 @@ internal static class NetworkFfmpegManager
             catch{if(first)Gate.Release();throw;}
         }
     }
-    internal static async Task InstallAsync(IProgress<double>? progress,CancellationToken ct)
+    // Recovery of a rename interrupted by process/OS shutdown. The old working
+    // directory is retained until the new current directory has been committed.
+    private static void RecoverSwitch()
     {
-        using var lease=Acquire();
-        Directory.CreateDirectory(Root);
+        if(!Directory.Exists(Switching))return;
+        if(!Directory.Exists(Installed)){Directory.Move(Switching,Installed);return;}
+        if(Directory.Exists(Previous))Directory.Delete(Previous,true);
+        Directory.Move(Switching,Previous);
+    }
+    private static void Activate(string candidate)
+    {
+        RecoverSwitch();
+        if(Directory.Exists(Installed))Directory.Move(Installed,Switching);
+        try{Directory.Move(candidate,Installed);}
+        catch{if(Directory.Exists(Switching)&&!Directory.Exists(Installed))Directory.Move(Switching,Installed);throw;}
+        // If retirement fails, the installed directory is already valid; retain
+        // switch-old and complete retirement at the next start/operation.
+        try{RecoverSwitch();}catch(IOException){}catch(UnauthorizedAccessException){}
+        Volatile.Write(ref _ready,1);
+    }
+    private const string ManifestRevision="kpc-ffmpeg-validation-1";
+    private static string[] HashPayload(string directory,CancellationToken ct)
+    {
+        var files=Directory.EnumerateFiles(directory).Where(f=>Path.GetExtension(f).Equals(".dll",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(f).Equals("ffmpeg.exe",StringComparison.OrdinalIgnoreCase)).OrderBy(f=>Path.GetFileName(f),StringComparer.OrdinalIgnoreCase).ToArray();
+        if(files.Length is <4 or >128)throw new InvalidDataException("FFmpeg payload count.");
+        var lines=new List<string>{ManifestRevision};
+        foreach(string f in files)
+        {
+            ct.ThrowIfCancellationRequested();var info=new FileInfo(f);
+            if(info.Length is <=0 or >268_435_456||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("FFmpeg payload file.");
+            using var stream=File.OpenRead(f);lines.Add(Path.GetFileName(f)+" "+Convert.ToHexString(SHA256.HashData(stream)));
+        }
+        return lines.ToArray();
+    }
+    private static void WriteValidation(string directory,CancellationToken ct)
+    {
+        var lines=HashPayload(directory,ct);string name=Path.Combine(directory,"VALIDATED.txt"),tmp=name+".tmp";
+        try{File.WriteAllLines(tmp,lines);File.Move(tmp,name,true);}finally{try{File.Delete(tmp);}catch{}}
+    }
+    private static bool CheckValidation(string directory,CancellationToken ct)
+    {
+        var saved=ReadSmall(Path.Combine(directory,"VALIDATED.txt"),32768);
+        return saved is not null&&saved.Split('\n').Select(x=>x.TrimEnd('\r')).SequenceEqual(HashPayload(directory,ct));
+    }
+    internal static async Task<bool> CheckInstalledAsync(CancellationToken ct)
+    {
+        using var lease=Acquire();Volatile.Write(ref _ready,0);
+        try
+        {
+            RecoverSwitch();var version=InstalledVersion;if(version is null)return false;
+            // Never execute changed binaries with an existing manifest. Repair by
+            // downloading a verified archive; only the old pinned installation
+            // (which did not have a manifest) is admitted through a fresh probe.
+            if(File.Exists(Path.Combine(Installed,"VALIDATED.txt")))
+            {
+                if(!await Task.Run(()=>CheckValidation(Installed,ct),ct).ConfigureAwait(false))return false;
+            }
+            else
+            {
+                if(version!=LegacyVersion)return false;
+                await ValidateRuntime(Installed,ct,false,null).ConfigureAwait(false);
+                string report=await FfmpegRuntimeProbe.ValidateCoreAsync(Installed,ct).ConfigureAwait(false);
+                File.WriteAllText(Path.Combine(Installed,"CHECK.txt"),report);await Task.Run(()=>WriteValidation(Installed,ct),ct).ConfigureAwait(false);
+            }
+            Volatile.Write(ref _ready,1);return true;
+        }
+        catch(OperationCanceledException){throw;}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {return false;}
+    }
+    internal static async Task<bool> InstallAsync(FfmpegBuild build,IProgress<double>? progress,CancellationToken ct,Func<string,Task<bool>>? confirmWarnings=null)
+    {
+        if(!build.IsValid)throw new InvalidDataException("Unsupported FFmpeg build.");
+        using var lease=Acquire();Directory.CreateDirectory(Root);RecoverSwitch();
         string temp=Path.Combine(Root,"stage-"+Guid.NewGuid().ToString("N"));
-        string archive=Path.Combine(temp,"runtime.zip"),stage=Path.Combine(temp,"payload"),backup=Path.Combine(temp,"old");
-        Directory.CreateDirectory(temp);Directory.CreateDirectory(stage);
-        bool committed=false;
+        string archive=Path.Combine(temp,"runtime.zip"),stage=Path.Combine(temp,"payload");
+        Directory.CreateDirectory(stage);
         try
         {
             using var handler=new HttpClientHandler{AllowAutoRedirect=true,MaxAutomaticRedirections=5,UseCookies=false,AutomaticDecompression=DecompressionMethods.None};
             using var http=new HttpClient(handler){Timeout=TimeSpan.FromMinutes(10)};
             using var downloadTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);downloadTimeout.CancelAfter(TimeSpan.FromMinutes(10));ct=downloadTimeout.Token;
-            using var request=new HttpRequestMessage(HttpMethod.Get,ArchiveUrl);
+            using var request=new HttpRequestMessage(HttpMethod.Get,build.Url);
             request.Headers.UserAgent.ParseAdd("KeePassXCCardPrint/"+AppBuildInfo.Version);
             using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
-            if(response.RequestMessage?.RequestUri?.Scheme!="https"||response.Content.Headers.ContentLength is long length && length!=ArchiveBytes)throw new IOException("Unexpected FFmpeg archive length or transport.");
+            if(response.RequestMessage?.RequestUri?.Scheme!="https"||response.Content.Headers.ContentLength is long length && length!=build.Bytes)throw new IOException("Unexpected FFmpeg archive length or transport.");
             await using(var input=await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
             await using(var output=new FileStream(archive,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
             using(var sha=IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
@@ -91,29 +188,68 @@ internal static class NetworkFfmpegManager
                 byte[] buffer=new byte[65536];long total=0;int n;
                 while((n=await input.ReadAsync(buffer,ct).ConfigureAwait(false))>0)
                 {
-                    total+=n;if(total>ArchiveBytes)throw new IOException("FFmpeg archive exceeds expected length.");
+                    total+=n;if(total>build.Bytes)throw new IOException("FFmpeg archive exceeds expected length.");
                     sha.AppendData(buffer,0,n);await output.WriteAsync(buffer.AsMemory(0,n),ct).ConfigureAwait(false);
-                    progress?.Report(total/(double)ArchiveBytes*.85);
+                    progress?.Report(total/(double)build.Bytes*.85);
                 }
-                if(total!=ArchiveBytes||!string.Equals(Convert.ToHexString(sha.GetHashAndReset()),ArchiveSha256,StringComparison.OrdinalIgnoreCase))throw new IOException("FFmpeg archive SHA-256 mismatch.");
+                if(total!=build.Bytes||!string.Equals(Convert.ToHexString(sha.GetHashAndReset()),build.Sha256,StringComparison.OrdinalIgnoreCase))throw new IOException("FFmpeg archive SHA-256 mismatch.");
             }
-            // Extraction and runtime validation are done off the dispatcher.
-            await Task.Run(()=>Extract(archive,stage,ct),ct).ConfigureAwait(false);progress?.Report(.93);
-            await ValidateRuntime(stage,ct).ConfigureAwait(false);
-            await Task.Run(()=>FfmpegRuntime.Validate(stage,ct),ct).ConfigureAwait(false);
-            File.WriteAllText(Path.Combine(stage,"VERSION.txt"),Version);
-            File.WriteAllText(Path.Combine(stage,"SOURCE.txt"),$"Unmodified GPL shared FFmpeg runtime; downloaded directly from the build provider.\nArchive: {ArchiveUrl}\nSHA-256: {ArchiveSha256}\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/836df4e858\nx264 source: https://code.videolan.org/videolan/x264\nx265 source: https://bitbucket.org/multicoreware/x265_git\nRelease and provider source/build information: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/{Tag}\nBuild recipes: https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/{Tag}\n");
-            ct.ThrowIfCancellationRequested();
-            if(Directory.Exists(Installed))Directory.Move(Installed,backup);
-            try{Directory.Move(stage,Installed);committed=true;}
-            catch{if(Directory.Exists(backup)&&!Directory.Exists(Installed))Directory.Move(backup,Installed);throw;}
-            progress?.Report(1);
+            // The download deadline must not abort lengthy GPU comparisons.
+            downloadTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
+            await Task.Run(()=>Extract(archive,stage,ct),ct).ConfigureAwait(false);progress?.Report(.90);
+            if(!FfmpegRuntime.HasLibraries(stage))throw new InvalidDataException("Required FFmpeg DLL majors are missing.");
+            await ValidateRuntime(stage,ct,false,build).ConfigureAwait(false);
+            string after=await FfmpegRuntimeProbe.ValidateCoreAsync(stage,ct).ConfigureAwait(false);progress?.Report(.91);
+            string beforeVersion=InstalledVersion??"";string before="";
+            if(confirmWarnings is not null&&IsReady)
+            {
+                // Measure the actual installed runtime on this machine, not an old report.
+                // Never load unverified installed binaries, nor block an otherwise valid update
+                // merely because the baseline cannot be measured.
+                try
+                {
+                    before=await FfmpegRuntimeProbe.ValidateCoreAsync(Installed,ct).ConfigureAwait(false);
+                    before+="\n"+(await FfmpegRuntimeProbe.ValidateHardwareAsync(Installed,ct).ConfigureAwait(false)).Report;
+                }
+                catch(OperationCanceledException){throw;}
+                catch(Exception ex){before+="\nINFO: Baseline not fully verified / "+ex.Message;}
+            }
+            progress?.Report(.94);
+            var hardware=await FfmpegRuntimeProbe.ValidateHardwareAsync(stage,ct).ConfigureAwait(false);
+            after+="\n"+hardware.Report;
+            string report=FfmpegComparison.Pack(beforeVersion,build.Version,before,after);
+            File.WriteAllText(Path.Combine(Root,"last-check.txt"),report);progress?.Report(.98);
+            // Every manually requested install presents the comparison before activation.
+            if(confirmWarnings is not null&&!await confirmWarnings(report).ConfigureAwait(false))return false;
+            File.WriteAllText(Path.Combine(stage,"VERSION.txt"),build.Version);
+            File.WriteAllText(Path.Combine(stage,"BUILD.txt"),build.Serialize());
+            File.WriteAllText(Path.Combine(stage,"CHECK.txt"),report);
+            File.WriteAllText(Path.Combine(stage,"SOURCE.txt"),$"Unmodified upstream LGPL shared FFmpeg runtime.\nArchive: {build.Url}\nSHA-256: {build.Sha256}\nUpstream build and source information: {FfmpegBuild.Repository}/releases/tag/{build.Tag}\nBuild recipes: {FfmpegBuild.Repository}/tree/{build.Tag}\nFFmpeg source: https://github.com/FFmpeg/FFmpeg\n");
+            await Task.Run(()=>WriteValidation(stage,ct),ct).ConfigureAwait(false);ct.ThrowIfCancellationRequested();
+            Activate(stage);progress?.Report(1);return true;
         }
-        finally
+        catch(OperationCanceledException){throw;}
+        catch(Exception ex)
         {
-            // If rollback itself fails, preserve the previous runtime for recovery.
-            if(committed||!Directory.Exists(backup))try{Directory.Delete(temp,true);}catch{}
+            try{File.WriteAllText(Path.Combine(Root,"last-check.txt"),"FAIL: "+ex.Message);}catch(IOException){}catch(UnauthorizedAccessException){}
+            throw;
         }
+        finally{try{Directory.Delete(temp,true);}catch(IOException){}catch(UnauthorizedAccessException){}}
+    }
+    // Compatibility with callers that request the recommended first installation.
+    internal static async Task InstallAsync(IProgress<double>? progress,CancellationToken ct)
+    {await InstallAsync(FfmpegBuild.Recommended,progress,ct).ConfigureAwait(false);}
+    internal static async Task RollbackAsync(CancellationToken ct)
+    {
+        using var lease=Acquire();RecoverSwitch();
+        if(PreviousVersion is null)throw new IOException("No previous FFmpeg runtime.");
+        if(File.Exists(Path.Combine(Previous,"VALIDATED.txt")))
+        {if(!await Task.Run(()=>CheckValidation(Previous,ct),ct).ConfigureAwait(false))throw new InvalidDataException("Previous runtime integrity check failed.");}
+        else if(PreviousVersion!=LegacyVersion)throw new InvalidDataException("Previous runtime has no validation manifest.");
+        await ValidateRuntime(Previous,ct,false,ReadBuild(Previous)).ConfigureAwait(false);
+        var report=await FfmpegRuntimeProbe.ValidateCoreAsync(Previous,ct).ConfigureAwait(false);
+        File.WriteAllText(Path.Combine(Previous,"CHECK.txt"),report);await Task.Run(()=>WriteValidation(Previous,ct),ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();Activate(Previous);
     }
     private static void Extract(string archive,string stage,CancellationToken ct)
     {
@@ -148,7 +284,7 @@ internal static class NetworkFfmpegManager
         catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
         catch{throw new NetworkCameraException(NetworkCameraState.DecoderMissing,"The installed FFmpeg does not provide the required libsrt options.");}
     }
-    private static async Task ValidateRuntime(string stage,CancellationToken ct,bool srtOnly=false)
+    private static async Task ValidateRuntime(string stage,CancellationToken ct,bool srtOnly=false,FfmpegBuild? build=null)
     {
         async Task<string> Run(params string[] args)
         {
@@ -170,7 +306,7 @@ internal static class NetworkFfmpegManager
             return;
         }
         var version=await Run("-hide_banner","-version").ConfigureAwait(false);
-        if(!version.Contains("836df4e858",StringComparison.Ordinal))throw new IOException("Unexpected FFmpeg version.");
+        if(build is null?!version.Contains("836df4e858",StringComparison.Ordinal):!build.MatchesVersionOutput(version))throw new InvalidDataException("Unexpected FFmpeg version or build configuration.");
         var rtsp=await Run("-hide_banner","-h","demuxer=rtsp").ConfigureAwait(false);
         if(!rtsp.Contains("tls_verify",StringComparison.Ordinal)||!rtsp.Contains("verifyhost",StringComparison.Ordinal))throw new IOException("FFmpeg TLS options unavailable.");
         var requiredSrt=await Run("-hide_banner","-h","protocol=srt").ConfigureAwait(false);
@@ -179,6 +315,6 @@ internal static class NetworkFfmpegManager
     }
     internal static void Remove()
     {
-        using var lease=Acquire();if(Directory.Exists(Root))Directory.Delete(Root,true);
+        using var lease=Acquire();Volatile.Write(ref _ready,0);if(Directory.Exists(Root))Directory.Delete(Root,true);
     }
 }

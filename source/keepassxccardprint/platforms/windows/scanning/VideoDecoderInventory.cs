@@ -23,6 +23,19 @@ internal static partial class WindowsVideoAdapters
         try{int hr=ReadCapability(adapter,codec,(uint)profile,out uint at1080);return (hr,at1080!=0);}
         catch(Exception e) when(e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException){return (e.HResult,false);}
     }
+    [LibraryImport("KpcVideoBridge.dll",EntryPoint="KpcVideoD3D12Capability")]
+    private static partial int ReadD3D12Capability(int adapter,int codec,uint profile,uint width,uint height,out int stage,out uint profiles,out uint tier);
+    internal static string D3D12Capability(int adapter,int codec,int profile,int width=1920,int height=1080)
+    {
+        try
+        {
+            int hr=ReadD3D12Capability(adapter,codec,(uint)profile,(uint)width,(uint)height,out int stage,out uint profiles,out uint tier);
+            string step=stage switch{1=>"D3D12 DLL/export",2=>"DXGI adapter",3=>"D3D12CreateDevice",4=>"ID3D12VideoDevice",5=>"decode profiles",6=>"codec profile",7=>"decode support",8=>"CreateVideoDecoder",9=>"CreateVideoDecoderHeap",10=>"decoder/heap created",_=>"unknown"};
+            return $"{width}x{height} / {step} / HRESULT=0x{hr:X8} / profiles={profiles} / tier={tier}"+(hr==1?" / unsupported":hr==0?" / device test only":"");
+        }
+        catch(Exception ex) when(ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {return $"D3D12 diagnostic export unavailable / HRESULT=0x{ex.HResult:X8}";}
+    }
     internal static unsafe string AdapterInventory()
     {
         try{var buffer=new char[8192];int hr;fixed(char* p=buffer)hr=ReadAdapters(p,(uint)buffer.Length);
@@ -36,8 +49,10 @@ internal static class VideoDecoderManager
 {
     internal static bool ValidId(string value)=>value=="libavcodec"||VideoHardwareRegistry.Find(value) is {Implemented:true};
     internal static VideoDecoderCandidate[] Candidates()=>VideoHardwareRegistry.Candidates(WindowsVideoAdapters.AdapterInventory());
-    // Keep the current live-setup identity unchanged across this source cleanup.
-    internal static string HardwareFingerprint()
+    // Assignments use a stable runtime identity; compatibility evidence still
+    // fingerprints the actual build and driver. The legacy marker preserves
+    // report keys created by releases through 12.2.36.
+    internal static string HardwareFingerprint(string? runtimeIdentity=null)
     {
         var drivers=new List<string>();
         if(OperatingSystem.IsWindows())try
@@ -50,7 +65,7 @@ internal static class VideoDecoderManager
             }
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Security.SecurityException){}
-        string runtime=string.Join("\n","live-v1",Environment.OSVersion.VersionString,NetworkFfmpegManager.InstalledVersion??"ffmpeg-missing",WindowsVideoAdapters.AdapterInventory());
+        string runtime=string.Join("\n","live-v1",Environment.OSVersion.VersionString,runtimeIdentity??NetworkFfmpegManager.InstalledBuild?.Identity??NetworkFfmpegManager.InstalledVersion??"ffmpeg-missing",WindowsVideoAdapters.AdapterInventory());
         string data=runtime+"\n"+Environment.ProcessorCount+"\n"+Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")+"\n"+string.Join("\n",drivers);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(data)));
     }

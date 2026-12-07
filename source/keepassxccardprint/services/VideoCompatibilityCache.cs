@@ -8,7 +8,7 @@ namespace KeePassXCCardPrint.Services;
 internal static class VideoCompatibilityCache
 {
     // Bump when interface semantics, required driver exports or probe policy change.
-    private const string Revision="compat-v2";
+    private const string Revision="compat-v5";
     private const int Limit=512;
     private static readonly TimeSpan Lifetime=TimeSpan.FromDays(7),RetryLifetime=TimeSpan.FromMinutes(5);
     private static readonly object Gate=new();
@@ -106,12 +106,17 @@ internal static class VideoCompatibilityCache
             }
             // Check registration once per decoder interface for this codec. Never
             // turn a runtime access/lease error into a permanent incompatibility.
+            if(source.Codec=="MJPEG"&&!NetworkFfmpegManager.IsReady)
+            {
+                foreach(var c in plans.Where(c=>c.Id!="skia-jpeg"&&!blocked.ContainsKey(c)))blocked[c]="compat-preflight / FFmpeg runtime unavailable";
+                return blocked;
+            }
             try
             {
                 using var runtime=FfmpegRuntime.OpenInstalled();
-                string codec=source.Codec=="H264"?"h264":"hevc";
+                string codec=source.Codec switch{"H264"=>"h264","MJPEG"=>"mjpeg",_=>"hevc"};
                 var issues=new Dictionary<string,string?>();
-                foreach(var c in plans.Where(c=>!blocked.ContainsKey(c)))
+                foreach(var c in plans.Where(c=>c.Id!="skia-jpeg"&&!blocked.ContainsKey(c)))
                 {
                     var entry=VideoHardwareRegistry.Find(c.Id);string id=entry?.Key??"cpu";
                     if(!issues.TryGetValue(id,out var issue))issues[id]=issue=runtime.CompatibilityIssue(codec,entry);

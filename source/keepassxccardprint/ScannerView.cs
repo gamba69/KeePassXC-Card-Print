@@ -977,7 +977,7 @@ public sealed class ScannerView : UserControl
             try
             {
                 VideoPreviewTarget.Current.Value=_videoPreviewTarget;
-                var setup=profile.UsesNativeVideoDecoder?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget):null;
+                var setup=profile.UsesNativeVideoDecoder||uri.Scheme is "http" or "https"?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget):null;
                 LiveVideoSetup.Current.Value=setup;
                 if(cancel.IsCancellationRequested)return;
                 Volatile.Write(ref _liveSetup,setup);
@@ -1060,7 +1060,7 @@ public sealed class ScannerView : UserControl
         _calibrationDialogOpen=true;UpdateControls();
         try
         {
-            await LiveVideoSetupDialog.Show(owner,key,profile.Fps,CurrentSetup,State,Start,Stop,profile.ProtocolLabel,profile.UsesNativeVideoDecoder,()=>Attached()&&NetworkLive&&!_networkEnded?_decoderStreamSample:null);
+            await LiveVideoSetupDialog.Show(owner,key,profile.Fps,CurrentSetup,State,Start,Stop,profile.ProtocolLabel,profile.UsesNativeVideoDecoder||profile.ProtocolLabel is "HTTP" or "HTTPS",()=>Attached()&&NetworkLive&&!_networkEnded?_decoderStreamSample:null);
         }
         catch{ToolTip.SetTip(_decoderDiagnostics,T("Не удалось открыть настройки декодирования","Не вдалося відкрити налаштування декодування","Could not open decoder setup"));}
         finally{_calibrationDialogOpen=false;UpdateControls();}
@@ -1082,6 +1082,7 @@ public sealed class ScannerView : UserControl
         string? detail=s?.Active is { } c?setup!.Label(c):jpeg?"SkiaSharp · JPEG / MJPEG":null;
         if(detail is not null&&s?.Running==true)detail+=" · "+T("Тестирование","Тестування","Testing");
         else if(detail is not null&&s?.OnReserve==true)detail+=" · "+T("Автоматическое переключение на CPU","Автоматичне перемикання на CPU","Automatic CPU fallback");
+        else if(detail is not null&&s is {Primary:null,Active:not null})detail+=" · "+T("Начальная конфигурация","Початкова конфігурація","Initial configuration");
         ToolTip.SetTip(_optimizationStatus,detail);
     }
     private void UpdateTransportSummary()
@@ -1128,13 +1129,15 @@ public sealed class ScannerView : UserControl
                 format=format[(prefix.Length+3)..];
         }
         var setup=Volatile.Read(ref _liveSetup);var actual=setup?.ReadState();
-        string codec=(actual?.Source?.Codec??CurrentStreamCodec) switch{"H264"=>"H.264","H265"=>"HEVC Main","Main10"=>"HEVC Main10","JPEG"=>"JPEG",_=>""};
+        string codec=(actual?.Source?.Codec??CurrentStreamCodec) switch{"H264"=>"H.264","H265"=>"HEVC Main","Main10"=>"HEVC Main10","JPEG"=>"JPEG","MJPEG"=>"MJPEG",_=>""};
         if(actual?.Active is { } active&&setup is not null)
         {
-            string decoder=active.Cpu is { } cpu?"FFmpeg / CPU":setup.Label(active);
-            string config=active.Cpu is { } plan
+            string decoder=active.Id=="skia-jpeg"?"SkiaSharp / CPU":active.Cpu is not null?"FFmpeg / CPU":setup.Label(active);
+            string config=active.Id=="skia-jpeg"||codec=="MJPEG"&&active.Cpu is not null
+                ?$"{active.JpegWorkers} {T("декод. кадров","декод. кадрів","frame decoders")}"+(active.Id=="libavcodec"&&active.Cpu is { } jpegPlan?$" / {jpegPlan.ColorWorkers} {T("пот. цвет","пот. колір","color threads")}":"")
+                :active.Cpu is { } plan
                 ?$"{plan.Workers} {T("пот. декод.","пот. декод.","decode threads")} / {plan.ColorWorkers} {T("пот. цвет","пот. колір","color threads")}"
-                :active.Readback=="staging"?T("Буфер GPU","Буфер GPU","GPU staging"):T("Передача FFmpeg","Передача FFmpeg","FFmpeg transfer");
+                :LiveVideoSetupDialog.ReadbackLabel(active.Readback);
             format=string.Join(" · ",new[]{codec,decoder,config}.Where(s=>s.Length>0));
         }
         else if(format.Contains("JPEG",StringComparison.OrdinalIgnoreCase))format="JPEG / MJPEG · SkiaSharp";

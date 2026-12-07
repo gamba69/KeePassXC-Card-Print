@@ -1,13 +1,12 @@
-# FFmpeg runtime licensing (12.2.6)
+# FFmpeg runtime licensing (12.2.37)
 
-Card Print source remains MIT. The optional runtime is the unmodified GPL Shared Windows x64 distribution of FFmpeg (commit `836df4e858`, release tag `autobuild-2026-11-26-12-56`). The user obtains it directly from the upstream build provider through the component installer. The installer verifies the published SHA-256 and preserves the provider's licensing notices plus `SOURCE.txt`. The existing LGPL component is replaced atomically, not installed alongside it.
+Card Print source remains MIT. The independently managed Windows x64 FFmpeg component is downloaded directly from FFmpeg-Builds. The recommended upstream distribution is LGPL Shared `n9.1-7-gb19b76de55` from the monthly release `autobuild-2026-11-30-12-45`; its exact archive digest is recorded in `FfmpegBuild.Recommended`. The user may explicitly select another compatible dated LGPL Shared stable-branch asset. There is no self-built FFmpeg, component mirror, or bundled FFmpeg in the application ZIP.
 
-- [Pinned upstream release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-26-12-56)
-- [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/836df4e858)
+- [Recommended upstream release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)
+- [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/b19b76de55)
 - [FFmpeg legal information](https://ffmpeg.org/legal.html)
-- [x264 source](https://code.videolan.org/videolan/x264)
-- [x265 source](https://bitbucket.org/multicoreware/x265_git)
+- [Provider source and build recipes](https://github.com/FFmpeg-Builds/FFmpeg-Builds)
 
-The MIT notice on Card Print's own code does not override GPL terms for a combined distribution. Anyone redistributing Card Print together with the GPL runtime must satisfy the applicable GPL requirements for that combined distribution, including the exact corresponding source (including enabled third-party libraries, modifications and build scripts), applicable license notices, and any required installation information. A link to a project homepage alone is not an exact corresponding-source bundle. Verify the provider's source availability and license terms before redistributing the binaries; do not describe the combined distribution as MIT-only. This patch does not add FFmpeg binaries to Card Print's release archive or change the original MIT copyright notice.
+The installer preserves provider license notices and records the exact archive URL, SHA-256 and build recipe location. Installed binary hashes are checked on startup. The installer validates the candidate in isolated processes before activation, and keeps the previous working version for rollback. Existing GPL Shared installations are not silently replaced; they remain subject to their GPL terms and can be explicitly migrated to LGPL Shared. No binaries are redistributed by this patch.
 
-The legacy RTSP/SRT executable engine remains available and uses the executable from the same pinned component. The benchmark generator uses only native DLL calls; it never starts that executable or an external one.
+MIT applies to Card Print's own code, not to FFmpeg or other dependencies. Anyone redistributing the component must comply with its applicable LGPL/GPL and third-party notices, corresponding source obligations, and library replacement/relinking requirements. A source homepage alone is not a corresponding-source bundle. The component is dynamically loaded from a separate directory, and can be removed or replaced with a compatible verified build. Upstream retention is finite: the latest monthly archives are long-lived, not guaranteed permanent. Daily assets may disappear sooner.

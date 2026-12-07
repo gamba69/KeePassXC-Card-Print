@@ -11,12 +11,16 @@ internal sealed record VideoHardwareInterface(string Key,string Label,string Dev
     internal bool Implemented=>CreateContext is not null&&EnumerateDevices is not null;
     internal string DecoderName(string baseName)=>baseName+DecoderSuffix;
     internal string Prefix=>"ffmpeg-"+Key+"-";
-    internal bool SupportsReadback(string? mode)=>Implemented&&(mode=="ffmpeg"||SupportsStaging&&mode=="staging");
+    // These pinned FFmpeg download paths accept a preallocated CPU AVFrame.
+    // Do not automatically enable pooling for future interfaces.
+    internal bool SupportsPooledReadback=>Implemented&&(Key is "d3d12va" or "dxva2" or "qsv" or "qsv9" or "cuda" or "cuvid" or "vulkan" or "amf");
+    internal bool SupportsReadback(string? mode)=>Implemented&&(mode=="ffmpeg"||SupportsStaging&&mode=="staging"||SupportsPooledReadback&&mode=="pooled");
     internal IEnumerable<string> Readbacks()
     {
         if(!Implemented)yield break;
         if(SupportsStaging)yield return "staging";
         yield return "ffmpeg";
+        if(SupportsPooledReadback)yield return "pooled";
     }
     internal bool CanTest(string mode)
     {
@@ -147,21 +151,20 @@ internal static class VideoHardwareRegistry
             items[7].Interface!=Qsv9||items[7].Adapter!=1||items[8].Interface!=Cuda||items[8].Adapter!=0||
             items[9].Interface!=Cuvid||items[9].Adapter!=0||items[10].Interface!=Vulkan||items[10].Adapter!=0||
             items[11].Interface!=Vulkan||items[11].Adapter!=1||items[12].Id!="libavcodec"||items.Any(x=>!x.IsAvCodec)||
-            !Vulkan.Readbacks().SequenceEqual(new[]{"ffmpeg"})||!Amf.Readbacks().SequenceEqual(new[]{"ffmpeg"})||
             Vulkan.DecoderName("hevc")!="hevc"||Amf.DecoderName("h264")!="h264_amf"||Amf.DecoderName("hevc")!="hevc_amf"||
             items.Any(x=>x.Interface==Amf)||!Candidates("0|1002-1234|driver|AMD").Any(x=>x.Interface==Amf&&x.Vendor==0x1002)||
-            !D3D12.Readbacks().SequenceEqual(new[]{"ffmpeg"})||!Dxva2.Readbacks().SequenceEqual(new[]{"ffmpeg"})||
             D3D12.DecoderName("hevc")!="hevc"||Dxva2.DecoderName("h264")!="h264"||
-            !D3D11.Readbacks().SequenceEqual(new[]{"staging","ffmpeg"})||D3D11.SupportsReadback("native")||
-            !Qsv.Readbacks().SequenceEqual(new[]{"ffmpeg"})||Qsv.SupportsReadback("staging")||
-            !Qsv9.Readbacks().SequenceEqual(new[]{"ffmpeg"})||Qsv9.DecoderName("h264")!="h264_qsv"||
+            !D3D11.Readbacks().SequenceEqual(new[]{"staging","ffmpeg"})||D3D11.SupportsReadback("native")||D3D11.SupportsReadback("pooled")||
+            Qsv9.DecoderName("h264")!="h264_qsv"||
             Cuda.DecoderName("hevc")!="hevc"||Cuvid.DecoderName("hevc")!="hevc_cuvid"||
-            !Cuda.Readbacks().SequenceEqual(new[]{"ffmpeg"})||!Cuvid.Readbacks().SequenceEqual(new[]{"ffmpeg"})||
             Candidates("0|10DE-1234|driver|NVIDIA").Any(x=>x.Interface?.DeviceType=="qsv")||
             Candidates("0|8086-1234|driver|Intel").Any(x=>x.Interface?.DeviceType=="cuda"))
             throw new InvalidDataException("Hardware candidate identity / readback registry");
+        foreach(var entry in new[]{D3D12,Dxva2,Qsv,Qsv9,Cuda,Cuvid,Vulkan,Amf})
+            if(!entry.Readbacks().SequenceEqual(new[]{"ffmpeg","pooled"})||!entry.CanTest("pooled")||entry.SupportsReadback("staging"))
+                throw new InvalidDataException("Pooled GPU readback registration");
         foreach(var entry in Entries.Where(x=>!x.Implemented))
-            if(VideoDecoderManager.ValidId(entry.Prefix+"0-test")||entry.Readbacks().Any()||entry.SupportsReadback("ffmpeg"))
+            if(VideoDecoderManager.ValidId(entry.Prefix+"0-test")||entry.Readbacks().Any()||entry.SupportsReadback("ffmpeg")||entry.SupportsReadback("pooled"))
                 throw new InvalidDataException("Unimplemented hardware path exposed as selectable");
     }
 }

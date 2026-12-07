@@ -16,7 +16,7 @@ internal static class LiveVideoSetupDialog
 {
     private static string T(string ru,string uk,string en)=>ScannerResultDialog.T(ru,uk,en);
     private static TextBlock Text(string value="")=>new(){Text=value,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
-    private static string Source(Setup.Source? s)=>s is {Valid:true}?$"{s.Codec switch{"H264"=>"H.264","H265"=>"HEVC Main",_=>"HEVC Main10"}} · {s.Width} × {s.Height} · {s.Bits} bit · {s.Fps:F1} FPS"+(s.Cap>0?$" → {s.Cap} FPS":" · "+T("авто FPS","авто FPS","auto FPS")):
+    private static string Source(Setup.Source? s)=>s is {Valid:true}?$"{s.Codec switch{"H264"=>"H.264","H265"=>"HEVC Main","MJPEG"=>"MJPEG",_=>"HEVC Main10"}} · {s.Width} × {s.Height} · {s.Bits} bit · {s.Fps:F1} FPS"+(s.Cap>0?$" → {s.Cap} FPS":" · "+T("авто FPS","авто FPS","auto FPS")):
         T("Параметры потока ещё не определены","Параметри потоку ще не визначено","Stream parameters not known yet");
     private static string Reason(string reason)=>reason switch
     {
@@ -60,9 +60,17 @@ internal static class LiveVideoSetupDialog
     {
         if(c is null)return T("Не назначен","Не призначено","Not assigned");
         var name=inventory.FirstOrDefault(x=>x.Id==c.Id)?.Label??c.Id;
+        if(c.Id=="skia-jpeg"||c.JpegParallel>0)return name+" · "+c.JpegWorkers+" "+T("декод. кадров","декод. кадрів","frame decoders")+
+            (c.Id=="libavcodec"&&c.Cpu is { } jpegPlan?" · "+T("цвет","колір","color")+" "+jpegPlan.ColorWorkers:"");
         if(c.Cpu is { } p)return name+" · "+(p.Mode==1?T("кадры","кадри","frame"):p.Mode==2?T("срезы","зрізи","slice"):T("кадры + срезы","кадри + зрізи","frame + slice"))+" · "+T("декод.","декод.","decode")+" "+p.Workers+" · "+T("цвет","колір","color")+" "+p.ColorWorkers;
-        return name+" · "+(c.Readback=="staging"?T("Буфер GPU","Буфер GPU","GPU staging"):T("Передача FFmpeg","Передача FFmpeg","FFmpeg transfer"));
+        return name+" · "+ReadbackLabel(c.Readback);
     }
+    internal static string ReadbackLabel(string mode)=>mode switch
+    {
+        "staging"=>T("Буфер GPU","Буфер GPU","GPU staging"),
+        "pooled"=>T("Пул CPU-буферов","Пул CPU-буферів","CPU buffer pool"),
+        _=>T("Передача FFmpeg","Передача FFmpeg","FFmpeg transfer")
+    };
     private static bool Measured(Setup.Result? r)=>r is not null&&(r.Seconds>0||r.Input>0);
     private static string Number(Setup.Result? r,double n,string format="F1")=>Measured(r)?n.ToString(format):"—";
     private static string Verdict(Setup.Configuration c,Setup.Result? r,Setup.Configuration? testing=null)
@@ -104,8 +112,8 @@ internal static class LiveVideoSetupDialog
         if(marked){border.Background=VideoDiagnosticsUi.Brush(owner,"KpRowMarkedBrush");border.BorderBrush=VideoDiagnosticsUi.Brush(owner,"KpAccentBrush");border.BorderThickness=new Thickness(2,0,0,0);border.Padding=new Thickness(5,4,7,4);}
         return border;
     }
-    private static Setup.Configuration[] AllConfigurations(VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration? active=null,Setup.Configuration? testing=null)
-        =>Setup.Configurations(inventory).Concat(rows.Select(r=>r.Config)).Concat(new[]{active,testing}.OfType<Setup.Configuration>()).Distinct().OrderBy(c=>Array.FindIndex(inventory,x=>x.Id==c.Id)).ToArray();
+    private static Setup.Configuration[] AllConfigurations(VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration? active=null,Setup.Configuration? testing=null,Setup.Source? source=null)
+        =>Setup.Configurations(inventory,source).Concat(rows.Select(r=>r.Config)).Concat(new[]{active,testing}.OfType<Setup.Configuration>()).Distinct().OrderBy(c=>Array.FindIndex(inventory,x=>x.Id==c.Id)).ToArray();
     private static bool Assignable(Setup.Configuration c,Setup.Result[] rows,VideoDecoderCandidate[] inventory)
         =>inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Working);
     private static string ShortResult(Setup.Result? r)=>r is null?T("Не проверен","Не перевірено","Not tested"):
@@ -213,7 +221,7 @@ internal static class LiveVideoSetupDialog
     internal static async Task Show(Window owner,string profile,int cap,Func<Setup.Session?> currentSession,Func<CaptureState> captureState,Func<Window,Task> startCapture,Func<Task> stopCapture,string protocol,bool nativeVideo,Func<NetworkCameraSample?> sample)
     {
         var live=currentSession();
-        var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return VideoDecoderManager.Candidates();});
+        var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return Setup.Inventory();});
         string key=live?.StoreKey??await Task.Run(()=>Setup.Key(profile,cap));
         var saved=Setup.Saved(key);Setup.Report? offline=saved.FirstOrDefault();
         var win=CreateWindow(owner,T("Настройка декодирования","Налаштування декодування","Decoder setup"),860,590);
@@ -321,7 +329,7 @@ internal static class LiveVideoSetupDialog
                 g.Children.Add(Text(label));var glyph=ActionIconVectors.Create(Icon.ChevronRight,14);Grid.SetColumn(glyph,1);g.Children.Add(glyph);b.Content=g;ToolTip.SetTip(b,label);
             }
             Caption(primary,chosenPrimary,true);Caption(reserve,chosenReserve,false);
-            impact.Text=jpegMode?T("Для JPEG/MJPEG сейчас используется фиксированный программный тракт SkiaSharp. Сравнение альтернатив ещё не реализовано.","Для JPEG/MJPEG наразі використовується фіксований програмний тракт SkiaSharp. Порівняння альтернатив ще не реалізовано.","JPEG/MJPEG currently uses a fixed SkiaSharp software path. Alternative optimization is not implemented yet."):
+            impact.Text=jpegMode?T("Одиночные JPEG-снимки: SkiaSharp, видеобенчмарк не требуется.","Окремі JPEG-знімки: SkiaSharp, відеобенчмарк не потрібен.","Individual JPEG snapshots: SkiaSharp; no video benchmark needed."):
                 T("Рабочих конфигураций: GPU ","Робочих конфігурацій: GPU ","Working configurations: GPU ")+gpuCount+" · CPU "+cpuCount+
                 (working.Any(r=>!r.Passed&&(r.Config==chosenPrimary||r.Config==chosenReserve))?"\n"+T("Выбрана ограниченно работоспособная конфигурация.","Обрано обмежено працездатну конфігурацію.","A degraded configuration is selected."):"");
         }
@@ -341,7 +349,8 @@ internal static class LiveVideoSetupDialog
             bool online=live is not null&&Ready();bool running=actual?.Running==true;
             bool currentKnown=actual?.Source is {Valid:true};
             snapshot=currentKnown||running?actual:retained;
-            var frame=sample();if(frame is not null)jpegMode=!nativeVideo||frame.Format.Contains("JPEG",StringComparison.OrdinalIgnoreCase);else if(currentKnown)jpegMode=false;
+            var frame=sample();
+            jpegMode=!nativeVideo||!currentKnown&&frame is not null&&frame.Format=="JPEG";
             selectedSource=jpegMode?null:snapshot?.Source??offline?.Source??actual?.Source;
             rows=jpegMode?[]:snapshot is not null?snapshot.Results:offline?.Results??[];
             var proposedPrimary=jpegMode?null:snapshot is not null?snapshot.Primary:offline?.Primary;var proposedReserve=jpegMode?null:snapshot is not null?snapshot.Reserve:offline?.Reserve;
@@ -353,7 +362,7 @@ internal static class LiveVideoSetupDialog
                 IsCapturing(captureState())?T("Ожидание видеопотока…","Очікування відеопотоку…","Waiting for stream…"):T("Для нового анализа запустите поток.","Для нового аналізу запустіть потік.","Start the stream to optimize.");
             streamPicker.IsVisible=!jpegMode&&live is null&&saved.Length>1&&!changingCapture;
             optimize.IsEnabled=CanRunTest();optimize.IsVisible=!jpegMode;
-            bool unfinished=!jpegMode&&Setup.Configurations(inventory).Any(c=>Setup.CanTest(c)&&Setup.NeedsMeasurement(ResultFor(c)));
+            bool unfinished=!jpegMode&&selectedSource is {Valid:true}&&Setup.Configurations(inventory,selectedSource).Any(c=>Setup.CanTest(c)&&Setup.NeedsMeasurement(ResultFor(c)));
             remaining.IsVisible=unfinished;remaining.IsEnabled=unfinished&&CanRunTest();
             cancel.IsVisible=running;cancel.IsEnabled=running&&!changingCapture;reset.IsEnabled=CanEdit()&&(proposedPrimary is not null||rows.Length>0);close.IsEnabled=!changingCapture;
             bars.IsVisible=running;SetBar(current,snapshot?.Progress??0);SetBar(overall,snapshot is {Total:>0} s?(s.Completed+s.Progress)/s.Total:0);
@@ -379,7 +388,7 @@ internal static class LiveVideoSetupDialog
             string stamp=proposal+"/"+snapshot?.Active+"/"+snapshot?.Testing+"/"+snapshot?.Stage+"/"+CanRunTest()+"/"+CanEdit();
             if(stamp!=last)
             {
-                last=stamp;configs=jpegMode?[]:AllConfigurations(inventory,rows,snapshot?.Active,snapshot?.Testing);UpdateApply();
+                last=stamp;configs=jpegMode?[]:AllConfigurations(inventory,rows,snapshot?.Active,snapshot?.Testing,selectedSource);UpdateApply();
             }
             else if(choosing)apply.IsEnabled=false;
         }

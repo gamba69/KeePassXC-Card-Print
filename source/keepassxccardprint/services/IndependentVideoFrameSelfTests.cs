@@ -36,5 +36,14 @@ internal static class IndependentVideoFrameSelfTests
             entered.Set();Require(produced.Wait(TimeSpan.FromSeconds(3)),"reader blocked by consumer");return true;
         },timeout.Token).GetAwaiter().GetResult();
         Require(all.Count==16&&all.All(f=>f.Releases==1),"all ownership released once");
+        var lone=new Frame(17);int reads=0,polls=0;bool waiting=false;
+        IndependentVideoPipeline.Run<Frame>(async ct=>
+        {
+            if(Interlocked.Increment(ref reads)==1)return lone;
+            await Task.Delay(Timeout.Infinite,ct).ConfigureAwait(false);
+            throw new InvalidOperationException("Unexpected second frame");
+        },_=>{waiting=true;return false;},timeout.Token,
+            pump:()=>waiting&&++polls>=3,pending:()=>waiting).GetAwaiter().GetResult();
+        Require(lone.Releases==1&&polls==3,"drain worker without additional ingress");
     }
 }

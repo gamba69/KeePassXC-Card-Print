@@ -203,7 +203,20 @@ internal static class NetworkCameraSource
                 string? boundary=response.Content.Headers.ContentType?.Parameters.FirstOrDefault(x=>string.Equals(x.Name,"boundary",StringComparison.OrdinalIgnoreCase))?.Value?.Trim('"');
                 if (string.IsNullOrWhiteSpace(boundary)||boundary.Length>100||boundary.Any(c=>c<33||c>126)) throw new NetworkCameraException(NetworkCameraState.Unsupported);
                 using var reader=new NetworkCameraReader(input);
-                long last=long.MinValue;
+                using var jpeg=new JpegLiveDecoder();
+                long last=-1,lastOffer=-1;
+                bool PublishJpeg()
+                {
+                    while(jpeg.TakeReady() is { } picture)
+                    {
+                        long now=Environment.TickCount64;
+                        if(!LiveVideoTiming.PreviewFresh(picture.At,now)){jpeg.Drop(picture);continue;}
+                        if(!LiveVideoTiming.OutputDue(p,last,now)||!jpeg.Delivered(picture)){ScannerPixels.ClearAndDispose(picture.Bitmap);continue;}
+                        last=now;
+                        if(emit(picture.Bitmap,picture.Bytes,"MJPEG / "+picture.Format,picture.ReceiveMs,picture.DecodeMs))return true;
+                    }
+                    return false;
+                }
                 await IndependentVideoPipeline.Run<JpegPacket>(async token=>
                 {
                     using var perFrame=Deadline(p,token);var readTimer=Stopwatch.StartNew();
@@ -212,11 +225,12 @@ internal static class NetworkCameraSource
                 },packet=>
                 {
                     long now=Environment.TickCount64;
-                    if(!LiveVideoTiming.PreviewFresh(packet.At,now)||p.Fps!=0&&last!=long.MinValue&&now-last<1000d/p.Fps)return false;
-                    last=now;var decodeTimer=Stopwatch.StartNew();
-                    var bitmap=DecodeJpeg(packet.Bytes);
-                    return emit(bitmap,packet.Bytes.Length,"MJPEG",packet.ReceiveMs,decodeTimer.Elapsed.TotalMilliseconds);
-                },ct,(received,dropped)=>diagnostic?.Invoke(FormattableString.Invariant($"MJPEG PIPE received {received} skipped {dropped}"))).ConfigureAwait(false);
+                    jpeg.QueueAge=Math.Max(0,now-packet.At);
+                    if(PublishJpeg())return true;
+                    if(!LiveVideoTiming.PreviewFresh(packet.At,now)||!LiveVideoTiming.OutputDue(p,lastOffer,now))return false;
+                    lastOffer=now;jpeg.Offer(packet.Bytes,packet.At,packet.ReceiveMs);
+                    return PublishJpeg();
+                },ct,(received,dropped)=>{jpeg.Observe(received,dropped,jpeg.QueueAge);diagnostic?.Invoke(FormattableString.Invariant($"MJPEG PIPE received {received} skipped {dropped}"));},PublishJpeg,()=>jpeg.HasPending).ConfigureAwait(false);
                 return;
             }
             if (media is not null && !string.Equals(media,"image/jpeg",StringComparison.OrdinalIgnoreCase) && !string.Equals(media,"image/jpg",StringComparison.OrdinalIgnoreCase) && !string.Equals(media,"application/octet-stream",StringComparison.OrdinalIgnoreCase))

@@ -32,7 +32,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     private delegate* unmanaged[Cdecl]<nint,int> _gpuWritable;
     private delegate* unmanaged[Cdecl]<nint,nint,int> _gpuFrameRef;
     private delegate* unmanaged[Cdecl]<nint,void> _gpuFlush;
-    private int _gpuNv12=-1,_gpuP010=-1,_gpuInFlight;
+    private int _gpuNv12=-1,_gpuP010=-1,_gpuYuv420=-1,_gpuYuv42010=-1,_gpuInFlight;
     private long _gpuDeviceCreates,_gpuDeviceTicks,_gpuOpenTicks,_gpuFlushes,_gpuFlushTicks;
     private long _gpuInputs,_gpuSurfaces,_gpuDecodeTicks,_gpuDrainDropped;
     private long _gpuReadbacks,_gpuReadbackTicks,_gpuQueueMs,_gpuPrepared,_gpuPrepareTicks;
@@ -45,6 +45,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         var pixelFormat=(delegate* unmanaged[Cdecl]<byte*,int>)Export(_util,"av_get_pix_fmt");
         fixed(byte* name="nv12\0"u8)_gpuNv12=pixelFormat(name);
         fixed(byte* name="p010le\0"u8)_gpuP010=pixelFormat(name);
+        fixed(byte* name="yuv420p\0"u8)_gpuYuv420=pixelFormat(name);
+        fixed(byte* name="yuv420p10le\0"u8)_gpuYuv42010=pixelFormat(name);
         _gpuReadbackPool=new nint[GpuReadbackSlots];
         if(_hardwareInterface is {SupportsStaging:true})InitializeStaging();
         else _readbackMode="ffmpeg";
@@ -59,6 +61,41 @@ internal sealed unsafe partial class AvCodecVideoDecoder
             ctx->Width<=0||ctx->Height<=0||(long)ctx->Width*ctx->Height>40_000_000)
             throw Fail("hardware frames context layout");
         return new(ctx->SoftwareFormat,ctx->Width,ctx->Height,src->Width,src->Height);
+    }
+    // Only layouts with known plane geometry enter the new pool. The first
+    // allocation is still made by FFmpeg, not by managed/native vendor code.
+    private static bool PoolGeometry(GpuBufferKey key,int nv12,int p010,int yuv420,int yuv42010,bool qsv)
+    {
+        if(key.Format<0||key.Width<=0||key.Height<=0||key.VisibleWidth<=0||key.VisibleHeight<=0||
+            key.VisibleWidth>key.Width||key.VisibleHeight>key.Height||(long)key.Width*key.Height>GpuReadbackMaxPixels||
+            (key.Width&1)!=0||(key.Height&1)!=0)return false;
+        bool semiplanar=key.Format==nv12||key.Format==p010;
+        // QSV requires padded surfaces. Avoid its realignment/child transfer
+        // path for a reused buffer whose geometry is not known to be suitable.
+        return qsv?semiplanar&&(key.Width&15)==0&&(key.Height&31)==0:
+            semiplanar||key.Format==yuv420||key.Format==yuv42010;
+    }
+    private static bool PoolLayout(FramePrefix* frame,GpuBufferKey key,int nv12,int p010,int yuv42010,bool qsv)
+    {
+        if(frame->Format!=key.Format||frame->HardwareFrames!=0||frame->Buffer0==0||frame->Data0==0||frame->Data1==0)return false;
+        bool semiplanar=key.Format==nv12||key.Format==p010;
+        int bytes=key.Format==p010||key.Format==yuv42010?2:1;
+        int luma=key.Width*bytes,chroma=semiplanar?luma:luma/2;
+        if(frame->Linesize[0]<luma||frame->Linesize[1]<chroma||
+            !semiplanar&&(frame->Data2==0||frame->Linesize[2]<chroma))return false;
+        return !qsv||frame->Linesize[0]==frame->Linesize[1]&&(frame->Linesize[0]&15)==0;
+    }
+    private void TransferGpuPixels(nint destination,nint source,MappedTexture* mapped,GpuBufferKey key,int codedHeight)
+    {
+        if(SerializeNative)
+        {
+            if(mapped!=null)throw Fail("non-D3D11 staging is not supported");
+            // Both fresh and pooled downloads must use the same native gate as
+            // send/receive. No CPU preview or QR work takes this lock.
+            lock(_qsvNativeGate)_hardware!.TransferPixels(destination,source);
+        }
+        else if(mapped==null)_hardware!.TransferPixels(destination,source);
+        else TransferStagedPixels(destination,key,mapped,codedHeight);
     }
     private void FreeGpuReadbackPool()
     {
@@ -79,9 +116,12 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         var pool=_gpuReadbackPool!;
         if(key!=_gpuBufferKey){FreeGpuReadbackPool();_gpuBufferKey=key;}
         nint slot=0;int slotIndex=-1;
-        // Non-D3D11 APIs own their transfer layout and alignment; use fresh CPU
-        // allocations until reusable allocations have been validated per API.
-        if(!SerializeNative&&(key.Format==_gpuNv12||key.Format==_gpuP010)&&(long)key.Width*key.Height<=GpuReadbackMaxPixels)
+        bool pooled=SerializeNative&&_readbackMode=="pooled";
+        if(pooled&&!PoolGeometry(key,_gpuNv12,_gpuP010,_gpuYuv420,_gpuYuv42010,IsQsv))
+            throw Fail("pooled readback unsupported surface geometry");
+        // Preserve both existing D3D11 paths exactly. For other APIs the
+        // ordinary FFmpeg mode remains unpooled; only the new candidate reuses.
+        if(pooled||(!SerializeNative&&(key.Format==_gpuNv12||key.Format==_gpuP010)&&(long)key.Width*key.Height<=GpuReadbackMaxPixels))
         {
             for(int i=0;i<pool.Length;i++)
                 if(pool[i]!=0&&_gpuWritable(pool[i])>0){slot=pool[i];slotIndex=i;break;}
@@ -99,11 +139,15 @@ internal sealed unsafe partial class AvCodecVideoDecoder
             {
                 // FFmpeg allocates using coded surface dimensions, then restores
                 // visible dimensions. The reusable allocation has that same size.
-                if(reuse){frame->Width=key.Width;frame->Height=key.Height;}
-                if(mapped==null)hw.TransferPixels(slot,source);
-                else TransferStagedPixels(slot,key,mapped,codedHeight);
+                if(reuse)
+                {
+                    if(pooled&&!PoolLayout(frame,key,_gpuNv12,_gpuP010,_gpuYuv42010,IsQsv))throw Fail("pooled readback buffer layout");
+                    frame->Width=key.Width;frame->Height=key.Height;
+                }
+                TransferGpuPixels(slot,source,mapped,key,codedHeight);
                 frame->Width=key.VisibleWidth;frame->Height=key.VisibleHeight;
                 if(frame->Format!=key.Format||frame->Buffer0==0||frame->Data0==0)throw Fail("readback pool format");
+                if(pooled&&!PoolLayout(frame,key,_gpuNv12,_gpuP010,_gpuYuv42010,IsQsv))throw Fail("pooled readback buffer layout");
                 int rc=_gpuFrameRef(destination,slot);if(rc<0)throw Fail("readback reference",rc);
                 if(reuse)Interlocked.Increment(ref _gpuPoolHits);else Interlocked.Increment(ref _gpuPoolAllocations);
             }
@@ -113,16 +157,10 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         {
             // Bounded pool, not an unbounded wait on UI/QR leases. The existing
             // original-frame byte limit bounds any retained transient allocation.
+            // A busy slot is never overwritten; a transient download is part
+            // of the pooled policy, not a hidden change of decoder configuration.
             Interlocked.Increment(ref _gpuPoolMisses);
-            if(SerializeNative)
-            {
-                if(mapped!=null)throw Fail("non-D3D11 staging is not supported");
-                // Serialize native decode and transfer calls for this device
-                // context, not the CPU preview/QR work or other devices.
-                lock(_qsvNativeGate)hw.TransferPixels(destination,source);
-            }
-            else if(mapped==null)hw.TransferPixels(destination,source);
-            else TransferStagedPixels(destination,key,mapped,codedHeight);
+            TransferGpuPixels(destination,source,mapped,key,codedHeight);
         }
         hw.CopyProperties(destination,source);
         var cpu=(FramePrefix*)destination;
@@ -174,6 +212,20 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         FramePrefix frame=default;frame.Format=71;frame.Width=1920;frame.Height=1080;frame.HardwareFrames=(nint)(&reference);
         var key=ReadbackKey(&frame);
         if(key!=new GpuBufferKey(23,1920,1088,1920,1080)||GpuReadbackSlots!=3)throw new InvalidDataException("GPU readback geometry");
+        if(!PoolGeometry(key,23,159,0,62,true)||!PoolGeometry(key with {Format=0},23,159,0,62,false)||
+            PoolGeometry(key with {Format=0},23,159,0,62,true)||PoolGeometry(key with {Height=1080},23,159,0,62,true)||
+            PoolGeometry(key with {Width=1919},23,159,0,62,false)||PoolGeometry(key with {Width=8192,Height=8192},23,159,0,62,false)||
+            PoolGeometry(key with {Format=-1},23,159,0,62,false))throw new InvalidDataException("Pooled readback surface admission");
+        FramePrefix cpu=default;cpu.Format=23;cpu.Buffer0=1;cpu.Data0=1;cpu.Data1=2;cpu.Linesize[0]=cpu.Linesize[1]=1920;
+        if(!PoolLayout(&cpu,key,23,159,62,true))throw new InvalidDataException("Pooled NV12 layout");
+        cpu.Linesize[1]=1919;
+        if(PoolLayout(&cpu,key,23,159,62,true))throw new InvalidDataException("Pooled short pitch accepted");
+        cpu.Linesize[1]=1920;cpu.HardwareFrames=1;
+        if(PoolLayout(&cpu,key,23,159,62,false))throw new InvalidDataException("GPU-backed pooled destination accepted");
+        cpu.HardwareFrames=0;cpu.Format=0;cpu.Linesize[1]=cpu.Linesize[2]=960;
+        if(PoolLayout(&cpu,key with {Format=0},23,159,62,false))throw new InvalidDataException("Pooled missing chroma plane accepted");
+        cpu.Data2=3;
+        if(!PoolLayout(&cpu,key with {Format=0},23,159,62,false))throw new InvalidDataException("Pooled planar layout");
         frame.Height=1100;
         try{ReadbackKey(&frame);}catch(NetworkCameraException){return;}
         throw new InvalidDataException("GPU readback accepted invalid geometry");

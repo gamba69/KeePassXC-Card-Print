@@ -31,6 +31,10 @@ internal static class Program
     public static void Main(string[] args)
     {
         InstallFailureDiagnostics();
+        if(args.Length>0&&args[0]=="--verify-ffmpeg-runtime")
+        {
+            Environment.ExitCode=FfmpegRuntimeProbe.Run(args);return;
+        }
         if (args.Length > 0 && args[0] == "--reset-settings-worker")
         {
             if (!OperatingSystem.IsWindows())

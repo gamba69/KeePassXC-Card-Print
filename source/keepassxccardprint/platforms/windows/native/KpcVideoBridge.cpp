@@ -8,6 +8,8 @@
 #include <mftransform.h>
 #include <mferror.h>
 #include <d3d11.h>
+#include <d3d12.h>
+#include <d3d12video.h>
 #include <d3d10.h>
 #include <d3d9.h>
 #include <dxgi.h>
@@ -430,4 +432,51 @@ extern "C" __declspec(dllexport) HRESULT __cdecl KpcVideoCapability(int adapterI
         if(SUCCEEDED(video->GetVideoDecoderConfigCount(&desc,&count))&&count)*at1080=1;
     }
     return supported?S_OK:S_FALSE;
+}
+// Driver-side D3D12 video diagnostics; never infer decode support from the
+// graphics feature level. A successful heap allocation is not a picture test.
+// Load the OS DLL explicitly so old Windows/driver combinations fail cleanly.
+extern "C" __declspec(dllexport) HRESULT __cdecl KpcVideoD3D12Capability(int adapterIndex,int codec,UINT32 profile,UINT32 width,UINT32 height,int* stage,UINT32* profiles,UINT32* tier) noexcept {
+    if(!stage||!profiles||!tier||adapterIndex<0||adapterIndex>=32||(codec!=264&&codec!=265)||!width||!height||(UINT64)width*height>MaxPixels)return E_INVALIDARG;
+    *stage=1;*profiles=0;*tier=0;
+    HMODULE module=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!module)return HRESULT_FROM_WIN32(GetLastError());
+    HRESULT result=E_FAIL;
+    try {result=[&]() -> HRESULT {
+        using Create12=HRESULT (WINAPI*)(IUnknown*,D3D_FEATURE_LEVEL,REFIID,void**);
+        auto create=reinterpret_cast<Create12>(GetProcAddress(module,"D3D12CreateDevice"));
+        if(!create)return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+        *stage=2;ComPtr<IDXGIFactory1> factory;HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));if(FAILED(hr))return hr;
+        ComPtr<IDXGIAdapter1> adapter;hr=factory->EnumAdapters1((UINT)adapterIndex,&adapter);if(FAILED(hr))return hr;
+        DXGI_ADAPTER_DESC1 adapterDesc{};hr=adapter->GetDesc1(&adapterDesc);if(FAILED(hr))return hr;
+        if(adapterDesc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)return E_INVALIDARG;
+        *stage=3;ComPtr<ID3D12Device> device;hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));if(FAILED(hr))return hr;
+        *stage=4;ComPtr<ID3D12VideoDevice> video;hr=device.As(&video);if(FAILED(hr))return hr;
+        *stage=5;D3D12_FEATURE_DATA_VIDEO_DECODE_PROFILE_COUNT count{};
+        hr=video->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_PROFILE_COUNT,&count,sizeof(count));if(FAILED(hr))return hr;
+        *profiles=count.ProfileCount;if(!count.ProfileCount)return S_FALSE;if(count.ProfileCount>256)return E_FAIL;
+        std::vector<GUID> ids(count.ProfileCount);D3D12_FEATURE_DATA_VIDEO_DECODE_PROFILES list{};
+        list.ProfileCount=count.ProfileCount;list.pProfiles=ids.data();
+        hr=video->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_PROFILES,&list,sizeof(list));if(FAILED(hr))return hr;
+        constexpr GUID h264{0x1b81be68,0xa0c7,0x11d3,{0xb9,0x84,0x00,0xc0,0x4f,0x2e,0x73,0xc5}};
+        constexpr GUID hevc{0x5b11d51b,0x2f4c,0x4452,{0xbc,0xc3,0x09,0xf2,0xa1,0x16,0x0c,0xc0}};
+        constexpr GUID hevc10{0x107af0e0,0xef1a,0x4d19,{0xab,0xa8,0x67,0xa1,0x63,0x07,0x3d,0x13}};
+        GUID wanted=codec==264?h264:profile==2?hevc10:hevc;
+        *stage=6;if(std::find(ids.begin(),ids.end(),wanted)==ids.end())return S_FALSE;
+        D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT support{};
+        support.Configuration.DecodeProfile=wanted;
+        support.Configuration.BitstreamEncryption=D3D12_BITSTREAM_ENCRYPTION_TYPE_NONE;
+        support.Configuration.InterlaceType=D3D12_VIDEO_FRAME_CODED_INTERLACE_TYPE_NONE;
+        support.Width=width;support.Height=height;support.DecodeFormat=codec==265&&profile==2?DXGI_FORMAT_P010:DXGI_FORMAT_NV12;
+        support.FrameRate={30,1};support.BitRate=0;
+        *stage=7;hr=video->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_SUPPORT,&support,sizeof(support));if(FAILED(hr))return hr;
+        *tier=(UINT32)support.DecodeTier;if(!(support.SupportFlags&D3D12_VIDEO_DECODE_SUPPORT_FLAG_SUPPORTED))return S_FALSE;
+        *stage=8;D3D12_VIDEO_DECODER_DESC desc{};desc.Configuration=support.Configuration;
+        ComPtr<ID3D12VideoDecoder> decoder;hr=video->CreateVideoDecoder(&desc,IID_PPV_ARGS(&decoder));if(FAILED(hr))return hr;
+        *stage=9;D3D12_VIDEO_DECODER_HEAP_DESC heap{};heap.Configuration=support.Configuration;heap.DecodeWidth=width;heap.DecodeHeight=height;
+        heap.Format=support.DecodeFormat;heap.FrameRate=support.FrameRate;heap.BitRate=support.BitRate;heap.MaxDecodePictureBufferCount=16;
+        ComPtr<ID3D12VideoDecoderHeap> buffers;hr=video->CreateVideoDecoderHeap(&heap,IID_PPV_ARGS(&buffers));if(FAILED(hr))return hr;
+        *stage=10;return S_OK;
+    }();}catch(...){result=E_OUTOFMEMORY;}
+    FreeLibrary(module);return result;
 }

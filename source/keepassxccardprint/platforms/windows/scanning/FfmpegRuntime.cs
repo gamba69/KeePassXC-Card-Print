@@ -37,11 +37,17 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     private static uint Version(nint library, string export) =>
         ((delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(library, export))();
 
-    internal static bool CompatibleVersion(uint version, int major) => version == ((uint)major << 16 | 1u << 8 | 103u);
+    // Same public FFmpeg ABI major with at least the original supported API.
+    // The installer probes actual field layout, native decode and color in a
+    // child process before making any candidate visible to the application.
+    internal static bool CompatibleVersion(uint version, int major) => (version >> 16)==(uint)major&&(version&0xffff)>=0x0167;
+    internal static string? ValidationDirectory { get; set; } // set only by the headless probe worker
+    internal static bool IsValidation=>ValidationDirectory is not null;
     internal static void Verify()
     {
-        if (!CompatibleVersion(0x3F0167, 63) || CompatibleVersion(0x3F0168, 63) || CompatibleVersion(0x3E0167, 63) || sizeof(HardwareConfig) != 12)
-            throw new InvalidDataException("FFmpeg pinned ABI / hardware configuration layout");
+        if (!CompatibleVersion(0x3F0167, 63) || !CompatibleVersion(0x3F1864, 63) || CompatibleVersion(0x3F0166, 63) || CompatibleVersion(0x3E0167, 63) || CompatibleVersion(0x400167,63) || sizeof(HardwareConfig) != 12)
+            throw new InvalidDataException("FFmpeg ABI / hardware configuration layout");
+        FfmpegBuild.Verify();
         string missing = Path.Combine(Path.GetTempPath(), "kpc-missing-ffmpeg-" + Guid.NewGuid().ToString("N"));
         if (HasLibraries(missing)) throw new InvalidDataException("FFmpeg missing DLL guard");
         try { Validate(missing); } catch (FileNotFoundException) { return; }
@@ -59,8 +65,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             _util = Load(directory, UtilDll);
             _utilVersion = Version(_util, "avutil_version");
             if (!CompatibleVersion(_utilVersion, 61)) throw new InvalidDataException("avutil ABI");
-            var info = (delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(_util, "av_version_info");
-            if (!Name(info()).Contains("836df4e858", StringComparison.Ordinal)) throw new InvalidDataException("FFmpeg build mismatch");
+            NativeLibrary.GetExport(_util,"av_version_info");
             _codec = Load(directory, CodecDll);
             _codecVersion = Version(_codec, "avcodec_version");
             if (!CompatibleVersion(_codecVersion, 63)) throw new InvalidDataException("avcodec ABI");
@@ -80,6 +85,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     // A lease prevents install/removal until every decoder and retained frame releases its runtime.
     internal static FfmpegRuntime OpenInstalled()
     {
+        if(ValidationDirectory is { } candidate)return new FfmpegRuntime(candidate);
         var lease = NetworkFfmpegManager.AcquireRuntime();
         try
         {
@@ -128,8 +134,8 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     internal static void Validate(string directory,CancellationToken ct=default)
     {
         using var runtime = new FfmpegRuntime(directory);
-        if (runtime.FindDecoder("h264") == 0 || runtime.FindDecoder("hevc") == 0)
-            throw new InvalidDataException("FFmpeg H.264 / HEVC decoder registration");
+        if (runtime.FindDecoder("h264") == 0 || runtime.FindDecoder("hevc") == 0 || runtime.FindDecoder("mjpeg")==0)
+            throw new InvalidDataException("FFmpeg H.264 / HEVC / MJPEG decoder registration");
         FfmpegDecoderSmoke.Verify(runtime,ct);
     }
 
@@ -191,7 +197,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
         }
         var getConfig = (delegate* unmanaged[Cdecl]<nint, int, HardwareConfig*>)NativeLibrary.GetExport(_codec, "avcodec_get_hw_config");
         // Named decoder registration is separate from AVHWDeviceType (e.g. CUVID).
-        foreach (var name in new[]{"h264", "hevc", "h264_qsv", "hevc_qsv", "h264_cuvid", "hevc_cuvid", "h264_amf", "hevc_amf"})
+        foreach (var name in new[]{"h264", "hevc", "h264_qsv", "hevc_qsv", "h264_cuvid", "hevc_cuvid", "h264_amf", "hevc_amf", "mjpeg", "mjpeg_qsv", "mjpeg_cuvid"})
         {
             ct.ThrowIfCancellationRequested();
             var decoder = FindDecoder(name);
@@ -216,6 +222,8 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
                 report.AppendLine("  D3D11VA: " + TestDevice(d3d11, ordinal));
             else report.AppendLine("  D3D11VA: N/A");
             ct.ThrowIfCancellationRequested();
+            foreach(var (codec,profile,label) in new[]{(264,0,"H.264"),(265,1,"HEVC Main"),(265,2,"HEVC Main10")})
+                report.AppendLine("  D3D12 driver / "+label+": "+WindowsVideoAdapters.D3D12Capability(ordinal,codec,profile));
             Probe(VideoHardwareRegistry.D3D12,()=>new AvCodecD3D12(this,ordinal));
             ct.ThrowIfCancellationRequested();
             Probe(VideoHardwareRegistry.Dxva2,()=>new AvCodecDxva2(this,ordinal));

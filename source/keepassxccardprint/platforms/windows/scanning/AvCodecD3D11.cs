@@ -131,7 +131,12 @@ internal unsafe class AvCodecHardwareDevice : IAvCodecHardwareContext
                     finally{free(&opts);}
                 }
                 else fixed(byte* p=ordinal)rc=_create(&device,_type,p,0,0);
-                if(rc<0||device==0)throw Init(primary?"primary_ctx device creation":"device creation",rc);
+                if(rc<0||device==0)
+                {
+                    string stage=primary?"primary_ctx device creation":"device creation";
+                    if(_label=="D3D12VA")stage+=" / "+WindowsVideoAdapters.D3D12Capability(_adapter,264,0)+" / "+WindowsVideoAdapters.D3D12Capability(_adapter,265,1)+" / "+WindowsVideoAdapters.D3D12Capability(_adapter,265,2);
+                    throw Init(stage,rc);
+                }
             }
             if(_vulkan)WindowsVulkanDeviceMap.VerifyCreated(_adapter,device,_type);
             nint result=device;device=0;return result;

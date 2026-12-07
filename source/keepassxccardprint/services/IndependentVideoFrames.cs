@@ -34,7 +34,7 @@ internal static class IndependentVideoPipeline
     // The producer is independent of CPU conversion. All work is joined before
     // the caller disposes its reader/stream. Successful emit transfers bitmap ownership.
     internal static async Task Run<T>(Func<CancellationToken,Task<T>> receive,Func<T,bool> consume,
-        CancellationToken ct,Action<long,long>? metrics=null) where T:class,IDisposable
+        CancellationToken ct,Action<long,long>? metrics=null,Func<bool>? pump=null,Func<bool>? pending=null) where T:class,IDisposable
     {
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var frames=new IndependentVideoFrames<T>();
@@ -48,16 +48,33 @@ internal static class IndependentVideoPipeline
         try
         {
             long next=0;
-            while(await frames.Wait(stop.Token).ConfigureAwait(false))
+            void Report()
             {
+                long now=Environment.TickCount64;
+                if(now>=next){next=now+1000;metrics?.Invoke(frames.Received,frames.Dropped);}
+            }
+            while(true)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                if(pump?.Invoke()==true)return;
+                // A worker can finish before the next network picture. Keep one
+                // outstanding channel wait; poll only while jobs are in flight.
+                var wait=frames.Wait(stop.Token).AsTask();
+                while(!wait.IsCompleted&&pending?.Invoke()==true)
+                {
+                    if(await Task.WhenAny(wait,Task.Delay(8,stop.Token)).ConfigureAwait(false)==wait)break;
+                    stop.Token.ThrowIfCancellationRequested();
+                    if(pump?.Invoke()==true)return;
+                    Report();
+                }
+                if(!await wait.ConfigureAwait(false))break;
                 if(!frames.TryTake(out var frame)||frame is null)continue;
                 using(frame)
                 {
                     stop.Token.ThrowIfCancellationRequested();
                     if(consume(frame))return;
                 }
-                long now=Environment.TickCount64;
-                if(now>=next){next=now+1000;metrics?.Invoke(frames.Received,frames.Dropped);}
+                Report();
             }
             await producer.ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();

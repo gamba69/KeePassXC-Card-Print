@@ -121,7 +121,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         {
             if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
             if((adapter>=0)!=(hardwareInterface is not null)||hardwareInterface is {Implemented:false})throw Init("unregistered hardware interface");
-            if(!NetworkFfmpegManager.IsReady)throw Init("install FFmpeg runtime");
+            if(!FfmpegRuntime.IsValidation&&!NetworkFfmpegManager.IsReady)throw Init("install FFmpeg runtime");
             _runtime=FfmpegRuntime.OpenInstalled();
             _util=_runtime.Util;_codec=_runtime.Codec;_scale=_runtime.Scale;
             if(hardwareInterface?.CreateContext is { } create)
@@ -190,8 +190,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     private bool IsQsv=>_hardwareInterface?.DeviceType=="qsv";
     private bool SurfaceInData3=>IsQsv||_hardwareInterface?.DeviceType=="dxva2";
-    // Until verified on real hardware, new APIs use serialized decode/transfer
-    // and fresh CPU readback allocations. Keep the established D3D11 path intact.
+    // Non-D3D11 decode and both download policies share a native gate.
+    // Allocation reuse is independent of native surface synchronization.
     private bool SerializeNative=>_hardwareInterface is not null&&_hardwareInterface!=VideoHardwareRegistry.D3D11;
     private readonly object _qsvNativeGate=new();
     private NetworkCameraException NativeError(NetworkCameraState state,string stage,int rc)=>
@@ -222,22 +222,25 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     {
         if(_openedCodec==codec)return;
         if(_openedCodec is not null)throw Fail("codec changed");
-        string baseName=codec=="H264"?"h264":codec=="H265"?"hevc":throw Init("unsupported codec");
+        string baseName=codec switch{"H264"=>"h264","H265"=>"hevc","MJPEG"=>"mjpeg",_=>throw Init("unsupported codec")};
         string decoderName=_hardwareInterface?.DecoderName(baseName)??baseName;
         var name=System.Text.Encoding.ASCII.GetBytes(decoderName+"\0");
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
         if(decoder==0)throw Init("codec unavailable: "+decoderName);
         _threadPlan=_hardware is null&&_fixedCpuPlan is { } plan?plan:AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
-        OpenContext(decoder);
+        OpenContext(decoder,codec=="MJPEG");
         _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {codec}";
     }
-    private void OpenContext(nint decoder)
+    private void OpenContext(nint decoder,bool jpeg)
     {
         _context=_allocContext(decoder);if(_context==0)throw Init("allocation");
         Option("threads\0"u8,_hardware is null?Workers:1);Option("thread_type\0"u8,_hardware is null?_threadPlan.Mode:0);
         // Named QSV decoder private option, AV_OPT_SEARCH_CHILDREN. A depth
         // of one avoids deliberate additional latency in the live scanner.
         if(IsQsv)Option("async_depth\0"u8,1,1);
+        // CUVID honors AV_CODEC_FLAG_LOW_DELAY by setting display delay to zero.
+        // Only apply this to independent JPEG, never alter predictive codecs.
+        if(jpeg&&_hardwareInterface?.Key=="cuvid")Option("flags\0"u8,1<<19);
         if(_hardware is not null)
         {
             long deviceStart=Stopwatch.GetTimestamp();

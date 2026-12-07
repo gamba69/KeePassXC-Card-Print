@@ -118,23 +118,37 @@ internal static class SharpNetworkCameraSource
             try{client.Connect(address,p.RtspUdp?RTPTransport.UDP:RTPTransport.TCP,p.User,p.Password,userCertificateSelectionCallback:validate,autoReconnect:false);}
             catch{throw new NetworkCameraException(Volatile.Read(ref tlsRejected)!=0?NetworkCameraState.Certificate:NetworkCameraState.Error);}
             using var decoder=new AdaptiveVideoDecoder(streamCodec);
+            using var jpeg=new JpegLiveDecoder();
             bool jpegReported=false;
-            long last=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
+            long last=-1,lastJpegOffer=-1;uint? origin=null;long epoch=-1,nextStats=0;var governor=new NativeVideoGovernor();
             var watch=Stopwatch.StartNew();long deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
+            bool PublishJpeg()
+            {
+                while(jpeg.TakeReady() is { } picture)
+                {
+                    long now=watch.ElapsedMilliseconds;
+                    if(!queue.IsCurrent(epoch)||!LiveVideoTiming.PreviewFresh(picture.At,Environment.TickCount64)){jpeg.Drop(picture);continue;}
+                    if(!LiveVideoTiming.OutputDue(p,last,now)||!jpeg.Delivered(picture)){ScannerPixels.ClearAndDispose(picture.Bitmap);continue;}
+                    double interval=last<0?now:now-last;last=now;deadline=now+p.TimeoutSeconds*1000L;
+                    governor.Observe(picture.DecodeMs,true);governor.Published(now,null);
+                    if(emit(picture.Bitmap,picture.Bytes,"SharpRTSP / MJPEG / "+picture.Format,interval,picture.DecodeMs))return true;
+                }
+                return false;
+            }
             while(true)
             {
                 if(stop.IsCancellationRequested)throw new OperationCanceledException(stop.Token);
                 if(watch.ElapsedMilliseconds>=deadline)
                 {
                     var timeoutStats=queue.Stats(Environment.TickCount64);
-                    if(decoder.RecoverLiveTestTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age,p.Fps))deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
+                    if(jpegReported?jpeg.RecoverTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age):decoder.RecoverLiveTestTimeout(timeoutStats.Ingress,timeoutStats.Skipped,timeoutStats.Age,p.Fps))deadline=watch.ElapsedMilliseconds+p.TimeoutSeconds*1000L;
                     else throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
                 }
                 int remaining=(int)Math.Clamp(deadline-watch.ElapsedMilliseconds,1,60_000);
                 if(watch.ElapsedMilliseconds>=nextStats)
                 {
                     nextStats=watch.ElapsedMilliseconds+1000;var stats=queue.Stats(Environment.TickCount64);
-                    decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
+                    if(jpegReported)jpeg.Observe(stats.Ingress,stats.Skipped,stats.Age);else decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
                     if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"RTSP PIPE queue age {stats.Age} ms / depth {stats.Count} / AU {stats.Ingress} / skipped {stats.Skipped} / disposable {stats.Disposable}")+queue.Structure()+governor.Report()+decoder.ColorReport);
                 }
                 if(decoder.TakeReadyColor() is { } ready)
@@ -149,9 +163,10 @@ internal static class SharpNetworkCameraSource
                     if(emit(ready,checked(ready.Width*ready.Height*4),"SharpRTSP / "+decoder.Format,interval,null))return;
                     continue;
                 }
-                using var unit=queue.Take(Math.Min(remaining,50),stop.Token);
+                if(jpegReported&&PublishJpeg())return;
+                using var unit=queue.Take(Math.Min(remaining,jpegReported&&jpeg.HasPending?8:50),stop.Token);
                 if(unit is null)continue;
-                if(unit.Epoch!=epoch){if(epoch>=0)decoder.RecoverAtRandomAccess();epoch=unit.Epoch;}
+                if(unit.Epoch!=epoch){if(epoch>=0){if(jpegReported){jpeg.Discontinuity();lastJpegOffer=-1;}else decoder.RecoverAtRandomAccess();}epoch=unit.Epoch;}
                 {
                     var now=watch.ElapsedMilliseconds;
                     long age=Math.Max(0,Environment.TickCount64-unit.At);
@@ -160,12 +175,15 @@ internal static class SharpNetworkCameraSource
                     SKBitmap? image;var decodeWatch=Stopwatch.StartNew();
                     if(IsJpeg(unit.Codec))
                     {
-                        if(!jpegReported){jpegReported=true;streamCodec?.Invoke("JPEG");}
-                        if(!due)continue;
-                        image=NetworkCameraSource.DecodeJpeg(unit.Bytes);
+                        if(!jpegReported){decoder.Dispose();jpegReported=true;streamCodec?.Invoke("MJPEG");}
+                        if(!LiveVideoTiming.CompressedFresh(unit.At,Environment.TickCount64)||!LiveVideoTiming.OutputDue(p,lastJpegOffer,now))continue;
+                        lastJpegOffer=now;jpeg.Offer(unit.Bytes,unit.At,0);
+                        if(PublishJpeg())return;
+                        continue;
                     }
                     else
                     {
+                        if(jpegReported){jpeg.Discontinuity();jpegReported=false;lastJpegOffer=-1;}
                         uint timestamp=unchecked((uint)(unit.Time??0));origin??=timestamp;
                         long time=(long)unchecked((int)(timestamp-origin.Value))*10_000_000L/90_000;
                         image=decoder.Decode(unit.Codec,unit.Bytes,time,due,governor.Pressure,p.Fps==0,queue.WakeConsumer);
@@ -177,7 +195,7 @@ internal static class SharpNetworkCameraSource
                     long complete=watch.ElapsedMilliseconds;
                     double elapsed=last<0?complete:complete-last;
                     last=complete;deadline=complete+p.TimeoutSeconds*1000L;
-                    if(emit(image,IsJpeg(unit.Codec)?unit.Bytes.Length:checked(image.Width*image.Height*4),"SharpRTSP / "+(IsJpeg(unit.Codec)?unit.Codec:decoder.Format),elapsed,decodeMs))return;
+                    if(emit(image,checked(image.Width*image.Height*4),"SharpRTSP / "+decoder.Format,elapsed,decodeMs))return;
                 }
                 if(watch.ElapsedMilliseconds>=deadline)throw new NetworkCameraException(NetworkCameraState.Timeout,decoder.LastFailure);
             }

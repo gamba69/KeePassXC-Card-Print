@@ -10,14 +10,17 @@ namespace KeePassXCCardPrint.Services;
 // No frames, endpoints, credentials or QR payloads enter the calibration store.
 internal static class LiveVideoSetup
 {
-    internal sealed record Configuration(string Id,AvCodecThreadTuning.Plan? Cpu,string Readback)
+    internal sealed record Configuration(string Id,AvCodecThreadTuning.Plan? Cpu,string Readback,int JpegParallel=0)
     {
-        internal bool Valid=>Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
-            Cpu is null&&VideoHardwareRegistry.Find(Id) is {Implemented:true} entry&&entry.SupportsReadback(Readback);
+        internal int JpegWorkers=>Math.Max(1,JpegParallel);
+        internal bool Valid=>(JpegParallel==0||JpegParallel is >=2 and <=4&&Cpu is {Workers:1,Mode:2}&&(Id is "skia-jpeg" or "libavcodec"))&&
+            (Id=="skia-jpeg"?Cpu==new AvCodecThreadTuning.Plan(1,2,1)&&Readback=="native":
+            Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
+            Cpu is null&&VideoHardwareRegistry.Find(Id) is {Implemented:true} entry&&entry.SupportsReadback(Readback));
     }
     internal sealed record Source(string Codec,int Width,int Height,int Bits,double Fps,int Cap)
     {
-        internal bool Valid=>Codec is "H264" or "H265" or "Main10"&&Width>0&&Height>0&&Bits is 8 or 10&&double.IsFinite(Fps)&&Fps is >=1 and <=120&&Cap is >=0 and <=30;
+        internal bool Valid=>(Codec is "H264" or "H265" or "Main10" or "MJPEG")&&Width>0&&Height>0&&(Bits is 8 or 10)&&(Codec!="MJPEG"||Bits==8)&&double.IsFinite(Fps)&&Fps is >=1 and <=120&&Cap is >=0 and <=30;
         internal bool SameShape(Source other)=>Codec==other.Codec&&Width==other.Width&&Height==other.Height&&Bits==other.Bits&&Cap==other.Cap;
         internal bool Matches(Source other)=>SameShape(other)&&Math.Abs(Fps-other.Fps)<=Math.Max(.6,Math.Min(Fps,other.Fps)*.05);
     }
@@ -41,11 +44,30 @@ internal static class LiveVideoSetup
         bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve);
     internal static readonly AsyncLocal<Session?> Current=new();
     internal static Configuration Default=>new("libavcodec",AvCodecThreadTuning.Baseline(Environment.ProcessorCount),"native");
-    // Enumerate every implemented live path, with only its own registered readbacks.
-    internal static Configuration[] Configurations(VideoDecoderCandidate[] inventory)=>new[]{Default}
-        .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
-        .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
-        .Distinct().ToArray();
+    internal static Configuration JpegDefault=>new("skia-jpeg",new AvCodecThreadTuning.Plan(1,2,1),"native");
+    internal static Configuration DefaultFor(Source? source)=>source?.Codec=="MJPEG"?JpegDefault:Default;
+    internal static VideoDecoderCandidate[] Inventory()=>VideoDecoderManager.Candidates().Append(new VideoDecoderCandidate("skia-jpeg","CPU / SkiaSharp",0,-1,false)).ToArray();
+    // Independent JPEG pictures use separate decoder contexts, not FFmpeg frame
+    // threading. Limit total in-flight picture geometry before allocating workers.
+    internal static bool JpegHardware(VideoHardwareInterface? entry)=>entry?.DeviceType is "cuda" or "qsv";
+    internal static bool JpegParallelFits(Source source,int workers)=>workers==1||
+        workers is >=2 and <=4&&source.Width>0&&source.Height>0&&(long)source.Width*source.Height<=40_000_000/workers;
+    internal static Configuration[] Configurations(VideoDecoderCandidate[] inventory,Source? source=null)
+    {
+        if(source?.Codec=="MJPEG")
+        {
+            var workers=Enumerable.Range(1,4).Where(n=>JpegParallelFits(source,n)).Select(n=>n==1?0:n).ToArray();
+            return workers.Select(n=>JpegDefault with {JpegParallel=n})
+                .Concat(workers.SelectMany(n=>Enumerable.Range(1,Math.Clamp(Environment.ProcessorCount/4,1,3))
+                    .Select(color=>new Configuration("libavcodec",new AvCodecThreadTuning.Plan(1,2,color),"native",n))))
+                .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec&&JpegHardware(c.Interface)).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
+                .Distinct().ToArray();
+        }
+        return new[]{Default}
+            .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
+            .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
+            .Distinct().ToArray();
+    }
     internal static bool CanTest(Configuration c)=>c.Valid&&(c.Cpu is not null||VideoHardwareRegistry.Find(c.Id)?.CanTest(c.Readback)==true);
     private static readonly object FileGate=new();
     // Unapplied results survive camera stop/start, but never silently become a
@@ -105,8 +127,26 @@ internal static class LiveVideoSetup
         RemoveRetiredArtifacts();
     }
     private static string PathName=>Path.Combine(SettingsLocation.AppDataRoot,"video-live-setup.json");
-    internal static string Key(string profile,int cap)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-        "live-setup-v1\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.HardwareFingerprint())));
+    private static string KeyWithRuntime(string profile,int cap,string runtimeIdentity)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        "live-setup-v1\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.HardwareFingerprint(runtimeIdentity))));
+    internal static string Key(string profile,int cap)
+    {
+        string stable=KeyWithRuntime(profile,cap,NetworkFfmpegManager.LegacyVersion);
+        string missing=KeyWithRuntime(profile,cap,"ffmpeg-missing");
+        // MJPEG profiles could previously be optimized with SkiaSharp alone.
+        // Migrate these old keys once; never overwrite newer stable assignments.
+        lock(FileGate)
+        {
+            var all=Read();var legacy=all.Where(r=>r.Key==missing).ToArray();
+            if(legacy.Length>0)
+            {
+                var moved=legacy.Where(r=>!all.Any(x=>x.Key==stable&&x.Source.Matches(r.Source))).Select(r=>r with {Key=stable});
+                try{Write(moved.Concat(all.Where(r=>r.Key!=missing)).OrderByDescending(r=>r.Date).ToArray());}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+        }
+        return stable;
+    }
     private static Report[] Read()
     {
         try
@@ -152,7 +192,13 @@ internal static class LiveVideoSetup
         var passing=results.Where(r=>r.Passed&&(r.Config.Cpu is null)==hardware).ToArray();if(passing.Length==0)return null;
         // Legacy results used an unspecified QR mode. Do not compare those counts.
         double qr=passing.All(r=>r.FastQr)?passing.Max(r=>r.Qr):0;
-        return passing.Where(r=>qr<.5||r.Qr>=qr*.85).OrderBy(r=>r.Cpu).ThenBy(r=>r.Gap).ThenBy(r=>r.QueuePeak).ThenByDescending(r=>r.Preview).First().Config;
+        var eligible=passing.Where(r=>qr<.5||r.Qr>=qr*.85).ToArray();
+        // Use comparable end-of-pipeline observations as tie breakers. Do not
+        // compare native copy-call P95 against asynchronous staging-map P95,
+        // which excludes GPU wait time, or treat missing legacy data as zero.
+        bool gaps=eligible.All(r=>r.Metrics?.GapP95 is not null),queues=eligible.All(r=>r.Metrics?.QueueP95 is not null);
+        return eligible.OrderBy(r=>r.Cpu).ThenBy(r=>gaps?r.Metrics!.GapP95:0d).ThenBy(r=>queues?r.Metrics!.QueueP95:0d)
+            .ThenBy(r=>r.Gap).ThenBy(r=>r.QueuePeak).ThenByDescending(r=>r.Preview).First().Config;
     }
     internal static (Configuration? Primary,Configuration? Reserve) Order(Configuration? gpu,Configuration? cpu,bool preferHardware)
         =>gpu is null?(cpu,null):cpu is null?(gpu,null):preferHardware?(gpu,cpu):(cpu,gpu);
@@ -219,20 +265,46 @@ internal static class LiveVideoSetup
         private Result? _before;
         internal Session(string profile,int cap,VideoPreviewTarget viewport)
         {
-            RemoveRetiredArtifacts();_key=Key(profile,cap);_cap=cap;_viewport=viewport;_inventory=VideoDecoderManager.Candidates();
+            RemoveRetiredArtifacts();_key=Key(profile,cap);_cap=cap;_viewport=viewport;_inventory=Inventory();
             _saved=Saved(_key);_desired=Default;_requested=Environment.TickCount64;
         }
         // The connection-check path uses the same decoder state machine, but
         // never imports or writes a calibration and never runs an optimization.
         internal Session()
         {
-            _key="";_cap=0;_viewport=new VideoPreviewTarget();_inventory=[new("libavcodec","CPU / FFmpeg",0,-1,false)];
+            _key="";_cap=0;_viewport=new VideoPreviewTarget();_inventory=[new("libavcodec","CPU / FFmpeg",0,-1,false),new("skia-jpeg","CPU / SkiaSharp",0,-1,false)];
             _saved=[];_desired=Default;_requested=Environment.TickCount64;
         }
         internal string StoreKey=>_key;
         internal VideoDecoderCandidate? Candidate(Configuration c)=>_inventory.FirstOrDefault(x=>x.Id==c.Id);
         internal string Label(Configuration c)=>Candidate(c)?.Label??c.Id;
-        internal bool Available(Configuration c)=>c.Valid&&Candidate(c) is not null;
+        internal bool Available(Configuration c)=>c.Valid&&Candidate(c) is not null&&
+            (c.Id=="skia-jpeg"||NetworkFfmpegManager.IsReady||FfmpegRuntime.IsValidation)&&
+            (_source?.Codec=="MJPEG"?Configurations(_inventory,_source).Contains(c):c.Id!="skia-jpeg"&&c.JpegParallel==0);
+        private Configuration SavedTarget()
+        {
+            if(_applied is { } saved)
+            {
+                if(Available(saved.Primary))return saved.Primary;
+                if(saved.Reserve is {Cpu:not null} reserve&&Available(reserve)){_onReserve=true;return reserve;}
+            }
+            return DefaultFor(_source);
+        }
+        private Configuration? NextBootstrap(Configuration current)
+        {
+            if(_running||_applied is not null||_source is not { } source||current.Cpu is null)return null;
+            Configuration[] plans=source.Codec=="MJPEG"?
+                Enumerable.Range(1,Math.Min(4,Math.Max(1,Environment.ProcessorCount))).Where(n=>JpegParallelFits(source,n)).Select(n=>JpegDefault with{JpegParallel=n==1?0:n}).ToArray():
+                AvCodecThreadTuning.BootstrapPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")).ToArray();
+            int index=Array.IndexOf(plans,current);return index>=0&&index+1<plans.Length?plans[index+1]:null;
+        }
+        // Worker completions from obsolete requests must not enter the next trial.
+        internal bool JpegCurrent(Configuration config,long revision)
+        {lock(_gate)return _source?.Codec=="MJPEG"&&_revision==revision&&_desired==config&&_active==config;}
+        internal bool JpegDecoded(Configuration config,long revision)
+        {lock(_gate){if(!JpegCurrent(config,revision))return false;_decoded++;return true;}}
+        internal bool JpegDelivered(Configuration config,long revision)
+        {lock(_gate){if(!JpegCurrent(config,revision))return false;Delivered();return true;}}
         internal Snapshot ReadState()
         {
             lock(_gate)
@@ -255,7 +327,7 @@ internal static class LiveVideoSetup
             _rows.Clear();_rows.AddRange(draft.Results);_before=draft.Before;_draft=true;
             _confirmPair=false;_confirmedPrimary=_confirmedBackup=null;
         }
-        private Configuration[] Plans()=>new[]{_active??_desired}.Concat(Configurations(_inventory)).Where(c=>Available(c)&&CanTest(c)).Distinct().Take(128).ToArray();
+        private Configuration[] Plans()=>new[]{_active??_desired}.Concat(Configurations(_inventory,_source)).Where(c=>Available(c)&&CanTest(c)).Distinct().Take(128).ToArray();
         internal bool Begin(Configuration? only=null,bool remaining=false)
         {
             lock(_gate)
@@ -290,11 +362,11 @@ internal static class LiveVideoSetup
         }
         private Configuration RestoreTarget(bool interrupted)
         {
-            var restore=_restore??_applied?.Primary??Default;
+            var restore=_restore??_applied?.Primary??DefaultFor(_source);
             // Do not leave an unassigned camera on a failed experimental path.
             // Saved pairs are never changed implicitly; this is session-local recovery.
             if(interrupted&&_applied is null&&_rows.Any(r=>r.Config==restore&&!r.Passed))
-                return RecommendAvailable(_rows,_inventory).Primary??Default;
+                return RecommendAvailable(_rows,_inventory).Primary??DefaultFor(_source);
             return restore;
         }
         internal void Cancel(string reason="canceled")
@@ -341,7 +413,7 @@ internal static class LiveVideoSetup
             lock(_gate)
             {
                 if(_key.Length==0||_running)return;Reset(_key,_source);_saved=Saved(_key);_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;_error="";
-                Request(Default,Environment.TickCount64);
+                Request(DefaultFor(_source),Environment.TickCount64);
             }
         }
         // Called on a complete random-access AU, before the old decoder is released.
@@ -359,9 +431,9 @@ internal static class LiveVideoSetup
                         _source=next;_sourceAt=-1;_rateChange=0;_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;
                         // Start a uniquely matching saved primary immediately; its rate
                         // is checked against the arriving stream before optimization.
-                        var matching=_saved.Where(r=>r.Source.SameShape(next)&&Available(r.Primary)&&(r.Reserve is null||Available(r.Reserve))).ToArray();
-                        if(matching.Length==1){_applied=matching[0];Request(_applied.Primary,Environment.TickCount64);}
-                        else if(changed)Request(Default,Environment.TickCount64);
+                        var matching=_saved.Where(r=>r.Source.SameShape(next)).ToArray();
+                        if(matching.Length==1){_applied=matching[0];Request(SavedTarget(),Environment.TickCount64);}
+                        else if(changed||!Available(_desired)||next.Codec=="MJPEG")Request(DefaultFor(next),Environment.TickCount64);
                     }
                 }
                 return (_desired,_revision);
@@ -450,7 +522,7 @@ internal static class LiveVideoSetup
             double cpu=Math.Clamp((ProcessCpu()-_cpuStart)/seconds/Math.Max(1,Environment.ProcessorCount)*100,0,100);
             long lost=Math.Max(0,_lastSkipped-_startSkipped);double expected=_cap>0?Math.Min(input,_cap):input;
             double gap=_lastOutput>=0?Math.Max(_gap,now-_lastOutput):_gap;
-            string reason=failure??Assessment(input,_source?.Fps??0,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch);
+            string reason=failure??Assessment(input,_source?.Fps??0,expected,_source?.Codec=="MJPEG"&&decode>=expected*.95?input:decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch);
             return new(_desired,reason.Length==0,input,decode,delivery,preview,qr,cpu,lost,_peak,gap,reason,seconds,_recoveries,_warmupDone,_warmupDone?_trialSamples.Snapshot():null);
         }
         private void Next(Result row,long now)
@@ -501,6 +573,10 @@ internal static class LiveVideoSetup
                 if(_running||config!=_desired)return true;
                 if(_applied is { } selected&&config==selected.Primary&&config.Cpu is null&&!_onReserve&&selected.Reserve is {Cpu:not null} backup&&Available(backup))
                 {_onReserve=true;Request(backup,now);_error="reserve";return true;}
+                var baseline=DefaultFor(_source);
+                if(_applied is not null&&config!=baseline&&Available(baseline))
+                {_onReserve=true;Request(baseline,now);_error="reserve";return true;}
+                if(reason=="overload"&&NextBootstrap(config) is { } next){Request(next,now);return true;}
                 _error=reason;return false;
             }
         }
@@ -517,13 +593,13 @@ internal static class LiveVideoSetup
             {
                 _source=_source with {Fps=nominal};RestoreDraft();
                 var previous=_applied;
-                _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source)&&Available(r.Primary)&&(r.Reserve is null||Available(r.Reserve)));
+                _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
                 if(_applied is not null)
                 {
                     // Do not return from a reserve that was selected during bootstrap.
-                    if(previous!=_applied){_onReserve=false;Request(_applied.Primary,now);}
+                    if(previous!=_applied){_onReserve=false;Request(SavedTarget(),now);}
                 }
-                else if(previous is not null){_onReserve=false;Request(Default,now);}
+                else if(previous is not null){_onReserve=false;Request(DefaultFor(_source),now);}
 
             }
             else if(Math.Abs(fps-_source.Fps)>Math.Max(.6,_source.Fps*.05))
@@ -532,8 +608,8 @@ internal static class LiveVideoSetup
                 {
                     if(_running)Cancel("source-changed");
                     _source=_source with {Fps=nominal};_rateChange=0;_rows.Clear();_draft=false;_before=null;_onReserve=false;RestoreDraft();
-                    _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source)&&Available(r.Primary)&&(r.Reserve is null||Available(r.Reserve)));
-                    Request(_applied?.Primary??Default,now);
+                    _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
+                    Request(SavedTarget(),now);
                 }
             }
             else _rateChange=0;
@@ -595,9 +671,11 @@ internal static class LiveVideoSetup
                     return;
                 }
                 if(_active is not { } c||c!=_desired||_opened==0||_source is not {Valid:true} source)return;
-                // Only the assigned hardware path may fall back to the assigned
-                // software path. Never switch between two CPU or GPU variants.
-                if(_applied?.Primary!=c||c.Cpu is not null||_onReserve||_applied.Reserve?.Cpu is null)return;
+                // Initial software escalation is bounded and session-local. A
+                // user-assigned CPU plan is never silently tuned; only an assigned
+                // GPU may fall back when it demonstrably cannot keep up.
+                bool bootstrap=_applied is null&&NextBootstrap(c) is not null;
+                if(!bootstrap&&(_applied?.Primary!=c||c.Cpu is not null||_onReserve))return;
                 if(_healthAt<0){_healthAt=now;_healthInput=ingress;_healthSkipped=skipped;_healthDecoded=_decoded;_healthDelivery=_delivered;_healthPeak=age;return;}
                 _healthPeak=Math.Max(_healthPeak,age);if(now-_healthAt<5000)return;
                 double elapsed=(now-_healthAt)/1000d,rate=(ingress-_healthInput)/elapsed;
@@ -674,11 +752,11 @@ internal static class LiveVideoSetup
         var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"staging");
         var qsv=new Configuration("ffmpeg-qsv-0-8086-1234",null,"ffmpeg");
         var intel=new VideoDecoderCandidate(qsv.Id,"Intel / QSV",0,0,true,0x8086);
-        if(!gpu.Valid||!(gpu with {Readback="ffmpeg"}).Valid||(gpu with {Readback="native"}).Valid||
-            !qsv.Valid||(qsv with {Readback="staging"}).Valid||(qsv with {Cpu=cpu.Cpu}).Valid||(gpu with {Cpu=cpu.Cpu}).Valid||
-            (gpu with {Id="ffmpeg-vaapi-0-test"}).Valid||
+        if(!gpu.Valid||!(gpu with {Readback="ffmpeg"}).Valid||(gpu with {Readback="native"}).Valid||(gpu with {Readback="pooled"}).Valid||
+            !qsv.Valid||!(qsv with {Readback="pooled"}).Valid||(qsv with {Readback="staging"}).Valid||(qsv with {Cpu=cpu.Cpu}).Valid||(gpu with {Cpu=cpu.Cpu}).Valid||
+            (gpu with {Id="ffmpeg-vaapi-0-test"}).Valid||(cpu with {Readback="pooled"}).Valid||
             Configurations([new VideoDecoderCandidate("ffmpeg-vaapi-0-test","Unimplemented",0,0,true)]).Any(c=>c.Id!="libavcodec")||
-            !Configurations([intel]).Where(c=>c.Id==qsv.Id).SequenceEqual(new[]{qsv}))
+            !Configurations([intel]).Where(c=>c.Id==qsv.Id).SequenceEqual(new[]{qsv,qsv with {Readback="pooled"}}))
             throw new InvalidDataException("Registered configuration validation");
         AvCodecVideoDecoder.VerifyQsvSurface();CudaDriverInspection.Verify();WindowsVulkanDeviceMap.Verify();
         Result R(Configuration c,bool pass,double cpuLoad,double qr=10)=>new(c,pass,24,24,24,24,qr,cpuLoad,0,0,45,pass?"":"slow",FastQr:true);
@@ -691,7 +769,16 @@ internal static class LiveVideoSetup
             new VideoDecoderCandidate(d3d12.Id,"NVIDIA / D3D12VA",0,1,true),new VideoDecoderCandidate(dxva2.Id,"Intel / DXVA2",0,0,true)};
         var extended=inventory.Concat(added).ToArray();
         foreach(var config in new[]{qsv9,cuda,cuvid,d3d12,dxva2})
-            if(!config.Valid||(config with {Readback="staging"}).Valid||!Configurations(extended).Contains(config))throw new InvalidDataException("New GPU configuration");
+            if(!config.Valid||(config with {Readback="staging"}).Valid||!Configurations(extended).Contains(config)||
+                !Configurations(extended).Contains(config with {Readback="pooled"}))throw new InvalidDataException("New GPU configuration");
+        var pooled=d3d12 with {Readback="pooled"};
+        if(Best(new[]{R(d3d12,true,20),R(pooled,true,10)},true)!=pooled||
+            Best(new[]{R(d3d12,true,20),R(pooled,false,10)},true)!=d3d12)
+            throw new InvalidDataException("Measured pooled readback selection");
+        var quick=R(pooled,true,20) with {Metrics=new VideoTrialMetrics(8,42,null,null,null,20,20,0,0),Gap=75};
+        var standard=R(d3d12,true,20) with {Metrics=new VideoTrialMetrics(12,50,null,null,null,20,20,0,0),Gap=60};
+        if(Best(new[]{standard,quick},true)!=pooled||Best(new[]{standard with {Metrics=null},quick},true)!=d3d12)
+            throw new InvalidDataException("Comparable P95 readback ranking");
         var nvBest=Recommend(new[]{R(cuda,true,5),R(cuvid,true,6),R(qsv9,true,10)},extended);
         if(nvBest.Primary!=cuda||nvBest.Reserve is not null)throw new InvalidDataException("GPU-only selection");
         var directBest=Recommend(new[]{R(d3d12,true,5),R(cuda,true,6),R(dxva2,true,10)},extended);
@@ -727,6 +814,18 @@ internal static class LiveVideoSetup
             throw new InvalidDataException("Live decoder result classification");
         var src=new Source("H265",3840,2160,8,24,0);
         if(!src.Matches(src with {Fps=24.1})||src.Matches(src with {Fps=30})||src.Matches(src with {Bits=10})||src.Matches(src with {Cap=12}))throw new InvalidDataException("Live decoder source identity");
+        var jpeg=src with {Codec="MJPEG"};var jpegPlans=Configurations(extended,jpeg);
+        if(!jpeg.Valid||(jpeg with {Bits=10}).Valid||jpeg.Matches(src)||!JpegDefault.Valid||DefaultFor(jpeg)!=JpegDefault||
+            !jpegPlans.Contains(JpegDefault)||jpegPlans.Any(c=>c.Cpu is null&&!JpegHardware(VideoHardwareRegistry.Find(c.Id)))||
+            jpegPlans.Any(c=>c.Id=="libavcodec"&&c.Cpu is {Workers:not 1})||Configurations(extended).Contains(JpegDefault))
+            throw new InvalidDataException("MJPEG independent decoder plans");
+        var small=jpeg with {Width=1280,Height=720};var parallel=Configurations(extended,small);
+        if(!parallel.Contains(qsv)||!parallel.Contains(qsv9)||!parallel.Contains(cuvid)||!parallel.Contains(cuda)||
+            parallel.Any(c=>c.Id==d3d12.Id||c.Id==dxva2.Id)||
+            !Enumerable.Range(1,4).All(n=>parallel.Any(c=>c.Id=="skia-jpeg"&&c.JpegWorkers==n)&&parallel.Any(c=>c.Id=="libavcodec"&&c.JpegWorkers==n))||
+            (gpu with {JpegParallel=2}).Valid||(JpegDefault with {JpegParallel=5}).Valid||JpegParallelFits(jpeg with {Width=8000,Height=4000},2)||
+            Configurations(extended).Any(c=>c.JpegParallel!=0))throw new InvalidDataException("MJPEG hardware and independent worker inventory");
+        JpegLiveDecoder.Verify();
     }
 }
 [JsonSerializable(typeof(LiveVideoSetup.Store))]

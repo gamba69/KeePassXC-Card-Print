@@ -25,7 +25,10 @@ public partial class App : Application
             desktop.MainWindow = mainWindow;
             // Helper windows never own the application-wide single-instance gate.
             if (UpdateHelperBootstrap.Arguments is null)
+            {
                 WindowsSingleInstance.Attach(mainWindow);
+                mainWindow.Opened+=async (_,_)=>await FfmpegComponentDialog.Startup(mainWindow);
+            }
         }
         base.OnFrameworkInitializationCompleted();
     }

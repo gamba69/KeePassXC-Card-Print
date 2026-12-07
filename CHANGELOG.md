@@ -1,5 +1,45 @@
 # Changelog
 
+## [12.2.40] - 2026-12-07
+
+- Use the shared themed button and camera ComboBox styling for manual FFmpeg build selection; remove the unthemed Expander surface.
+
+## [12.2.39] - 2026-12-07
+
+- Use the shared compact confirmation for FFmpeg notices and organize component actions by purpose.
+- Compare the installed and candidate runtimes with isolated tests; present added, lost, unchanged and unverified capabilities before manual activation.
+
+## [12.2.38] - 2026-12-07
+
+- Fix the FFmpeg diagnostic report font-family constructor to restore the Native AOT build.
+
+## [12.2.37] - 2026-12-06
+
+- Start predictive video with a bounded CPU slice-decoding baseline and JPEG with one SkiaSharp decoder; increase software capacity only during unassigned bootstrap if needed.
+- Move the recommended external component to the 2026-11-30 LGPL Shared upstream release. Check monthly availability without automatically replacing installed runtimes; allow explicit daily selection, repair, and rollback.
+- Validate candidate binaries in isolated workers (mandatory CPU/ABI/color tests, optional GPU/readback warnings), preserve exact archive provenance and local payload hashes, and recover interrupted directory activation.
+- Preserve live assignments across FFmpeg changes and fall back to the assigned CPU or baseline if the previous implementation is unavailable.
+- Add D3D12 video-device, profile, format, decoder and heap-stage HRESULT diagnostics; document hardware and soak acceptance checks.
+
+## [12.2.36] - 2026-12-06
+
+- Add registered QSV (D3D11/DXVA2) and CUVID MJPEG candidates, checked against the installed FFmpeg codec hardware configuration, with PTS-correct delayed output and bounded pending metadata.
+- Compare one to four independent SkiaSharp/FFmpeg picture decoders with bounded worker ownership, ordered output, memory-aware plan limits, per-worker color settings and revision-scoped live measurements.
+- Drain completed JPEG pictures independently of ingress on HTTP and RTSP; discard stale/obsolete frames, preserve output caps, and join workers on reconfiguration or stop.
+
+## [12.2.35] - 2026-12-06
+
+- Integrate HTTP/HTTPS multipart MJPEG and RTSP/RTSPS JPEG video with the live decoder selector, compatibility probes, per-format profiles and Fast QR / P95 measurements.
+- Compare SkiaSharp and FFmpeg software MJPEG decoding and eligible CUDA/NVDEC readbacks using complete independent JPEG pictures. Keep single HTTP JPEG snapshots on SkiaSharp without a benchmark.
+- Keep one decode operation in flight per stream in this revision; parallel independent-frame scheduling and additional hardware MJPEG implementations require separate validation.
+
+## [12.2.34] - 2026-12-06
+
+- Add a separately benchmarked FFmpeg CPU-buffer-pool readback candidate for D3D12VA, DXVA2, QSV (both routes), NVDEC, CUVID, AMF and Vulkan Video. Keep the original transfer and D3D11 staging modes.
+- Bound the pool, reject unsupported surface geometry and pitches, preserve frame ownership and native serialization, and use fresh buffers when outstanding CPU leases occupy all slots.
+- Expose the new mode in decoder selection and the source summary; rank comparable queue/output P95 as tie breakers and refresh compatibility evidence. Existing assigned configurations remain valid.
+- Keep vendor synchronization inside the pinned FFmpeg implementation. Custom asynchronous vendor readbacks require hardware measurements before adoption.
+
 ## [12.2.33] - 2026-12-06
 
 - Reduce the diagnostic card layout threshold to 803 logical pixels for eight cards; keep all eight visible in balanced rows at narrower widths. Update responsive layout regression checks for the new thresholds.
