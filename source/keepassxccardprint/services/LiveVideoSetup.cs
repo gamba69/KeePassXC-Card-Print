@@ -24,7 +24,7 @@ internal static class LiveVideoSetup
         internal bool SameShape(Source other)=>Codec==other.Codec&&Width==other.Width&&Height==other.Height&&Bits==other.Bits&&Cap==other.Cap;
         internal bool Matches(Source other)=>SameShape(other)&&Math.Abs(Fps-other.Fps)<=Math.Max(.6,Math.Min(Fps,other.Fps)*.05);
     }
-    internal const int CurrentMeasurementRevision=4;
+    internal const int CurrentMeasurementRevision=5;
     internal sealed record Result(Configuration Config,bool Passed,double Input,double Decode,double Delivery,double Preview,double Qr,double Cpu,long Skipped,long QueuePeak,double Gap,string Reason,double Seconds=0,int Recoveries=0,bool FastQr=false,VideoTrialMetrics? Metrics=null,int MeasurementRevision=0)
     {
         internal bool Valid=>Config is {Valid:true}&&new[]{Input,Decode,Delivery,Preview,Qr,Cpu,Gap}.All(x=>double.IsFinite(x)&&x>=0)&&Skipped>=0&&QueuePeak>=0&&double.IsFinite(Seconds)&&Seconds>=0&&Recoveries>=0&&(Metrics is null||Metrics.Valid);

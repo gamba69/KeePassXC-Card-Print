@@ -84,7 +84,7 @@ internal static class AvFormatNetworkCameraSource
     // Run in the existing isolated FFmpeg validation worker before accepting DLLs.
     internal static unsafe void VerifyRuntime(FfmpegRuntime runtime)
     {
-        VerifyLayout();nint f=runtime.Format;
+        VerifyLayout();PacketHeaders.Verify(runtime.Codec);nint f=runtime.Format;
         var alloc=(delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(f,"avformat_alloc_context");
         var free=(delegate* unmanaged[Cdecl]<nint,void>)NativeLibrary.GetExport(f,"avformat_free_context");
         var stream=(delegate* unmanaged[Cdecl]<nint,nint,nint>)NativeLibrary.GetExport(f,"avformat_new_stream");
@@ -124,12 +124,90 @@ internal static class AvFormatNetworkCameraSource
         internal long Epoch;
         public void Dispose(){nint value=Interlocked.Exchange(ref _packet,0);if(value!=0)free(value);}
     }
+    // Transfer the native reference (including side data) out of the demux
+    // header, instead of cloning it. Only EMPTY packet headers are pooled.
+    // The pool lives longer than both the reader and the queue.
+    private sealed unsafe class PacketHeaders:IDisposable
+    {
+        private readonly object _gate=new();
+        private readonly Stack<nint> _idle=new(50);
+        private readonly delegate* unmanaged[Cdecl]<nint> _alloc;
+        private readonly delegate* unmanaged[Cdecl]<nint,nint,void> _move;
+        private readonly delegate* unmanaged[Cdecl]<nint,void> _unref;
+        private readonly delegate* unmanaged[Cdecl]<nint*,void> _free;
+        private bool _closed;
+        internal readonly Action<nint> Release;
+        internal PacketHeaders(nint codec)
+        {
+            _alloc=(delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(codec,"av_packet_alloc");
+            _move=(delegate* unmanaged[Cdecl]<nint,nint,void>)NativeLibrary.GetExport(codec,"av_packet_move_ref");
+            _unref=(delegate* unmanaged[Cdecl]<nint,void>)NativeLibrary.GetExport(codec,"av_packet_unref");
+            _free=(delegate* unmanaged[Cdecl]<nint*,void>)NativeLibrary.GetExport(codec,"av_packet_free");
+            Release=Return;
+        }
+        internal nint MoveFrom(nint source)
+        {
+            nint header;
+            lock(_gate)
+            {
+                if(_closed)throw new ObjectDisposedException(nameof(PacketHeaders));
+                header=_idle.Count==0?0:_idle.Pop();
+            }
+            if(header==0){header=_alloc();if(header==0)throw new OutOfMemoryException();}
+            _move(header,source);return header;
+        }
+        private void Return(nint packet)
+        {
+            _unref(packet); // drop payload and side data before caching the header
+            lock(_gate)
+            {
+                if(!_closed&&_idle.Count<50){_idle.Push(packet);return;}
+            }
+            _free(&packet);
+        }
+        public void Dispose()
+        {
+            // Called after the reader has joined and the pipe is drained.
+            // No new renter is permitted; even a late Return frees its header.
+            lock(_gate)_closed=true;
+            while(true)
+            {
+                nint packet;
+                lock(_gate){if(_idle.Count==0)return;packet=_idle.Pop();}
+                _free(&packet);
+            }
+        }
+        internal static void Verify(nint codec)
+        {
+            using var pool=new PacketHeaders(codec);
+            var create=(delegate* unmanaged[Cdecl]<nint,int,int>)NativeLibrary.GetExport(codec,"av_new_packet");
+            nint source=pool._alloc();if(source==0)throw new OutOfMemoryException();
+            try
+            {
+                if(create(source,8)<0)throw new InvalidDataException("Packet move fixture allocation");
+                var input=(PacketPrefix*)source;var data=input->Data;input->Pts=123;input->Flags=1;
+                var header=pool.MoveFrom(source);
+                try
+                {
+                    var packet=(PacketPrefix*)header;
+                    if(input->Buffer!=0||input->Data!=0||input->Size!=0||packet->Data!=data||packet->Size!=8||packet->Pts!=123||packet->Flags!=1)
+                        throw new InvalidDataException("Packet move ownership");
+                }
+                finally{pool.Return(header);}
+                if(create(source,4)<0)throw new InvalidDataException("Packet reuse fixture allocation");
+                var reused=pool.MoveFrom(source);
+                try{if(reused!=header||((PacketPrefix*)reused)->Size!=4)throw new InvalidDataException("Packet header reuse");}
+                finally{pool.Return(reused);}
+            }
+            finally{pool._free(&source);}
+        }
+    }
     private sealed class PacketPipe:IDisposable
     {
         private const int CountLimit=48;
         private const long ByteLimit=32L*1024*1024,AgeLimit=750;
         private readonly object _gate=new();
-        private readonly Queue<PacketItem> _items=new();
+        private Queue<PacketItem> _items=new(CountLimit);
         private readonly DirectVideoClock _clock=new();
         private long _bytes,_epoch,_ingress,_skipped,_lastAt;
         private bool _waitingKey=true,_complete;
@@ -138,34 +216,56 @@ internal static class AvFormatNetworkCameraSource
         {
             lock(_gate)return new(_ingress,_skipped,_lastAt,_items.TryPeek(out var item)?Math.Max(0,now-item.At):0,_items.Count,_clock.RelativeLag,_clock.SourceFps,_clock.HasTimeline,_epoch);
         }
-        private void Drop(PacketItem item){_skipped++;item.Dispose();}
-        private void Reset()
+        // Detach a whole queue under the monitor, then release native AVBuffer
+        // references outside it. Neither producer nor decoder waits for another
+        // owner's packet destruction while acquiring the queue lock.
+        private Queue<PacketItem>? ResetLocked()
         {
-            while(_items.TryDequeue(out var item))Drop(item);
-            _bytes=0;_epoch++;_waitingKey=true;
+            Queue<PacketItem>? retired=null;
+            if(_items.Count!=0)
+            {
+                var replacement=new Queue<PacketItem>(CountLimit);
+                retired=_items;_items=replacement;_skipped+=retired.Count;
+            }
+            _bytes=0;_epoch++;_waitingKey=true;return retired;
+        }
+        private static void Release(Queue<PacketItem>? retired)
+        {
+            if(retired is null)return;
+            while(retired.TryDequeue(out var item))item.Dispose();
         }
         internal void Corrupt(long now,long time)
         {
-            lock(_gate){_ingress++;_lastAt=now;_clock.Observe(time,now);_skipped++;Reset();Monitor.PulseAll(_gate);}
+            Queue<PacketItem>? retired;
+            lock(_gate){_ingress++;_lastAt=now;_clock.Observe(time,now);_skipped++;retired=ResetLocked();Monitor.PulseAll(_gate);}
+            Release(retired);
         }
         internal void Offer(PacketItem item,long time)
         {
-            lock(_gate)
+            Queue<PacketItem>? retired=null;bool accepted=false;
+            try
             {
-                _ingress++;_lastAt=item.At;_clock.Observe(time,item.At);
-                if(_complete){Drop(item);return;}
-                bool pressure=_items.Count>=CountLimit||_bytes+item.Size>ByteLimit||
-                    _items.TryPeek(out var oldest)&&item.At-oldest.At>AgeLimit;
-                if(pressure)
+                lock(_gate)
                 {
-                    // A demuxer-proven disposable packet cannot affect references.
-                    // Otherwise discard the whole dependency chain, never decode
-                    // a partial GOP. The next random-access packet starts a new epoch.
-                    if(item.Disposable&&!item.Key){Drop(item);return;}
-                    Reset();
+                    _ingress++;_lastAt=item.At;_clock.Observe(time,item.At);
+                    if(_complete){_skipped++;return;}
+                    bool pressure=_items.Count>=CountLimit||_bytes+item.Size>ByteLimit||
+                        _items.TryPeek(out var oldest)&&item.At-oldest.At>AgeLimit;
+                    if(pressure)
+                    {
+                        // Only a demuxer-proven disposable packet can be dropped
+                        // without breaking the reference chain.
+                        if(item.Disposable&&!item.Key){_skipped++;return;}
+                        retired=ResetLocked();
+                    }
+                    if(item.Size>ByteLimit||_waitingKey&&!item.Key){_skipped++;return;}
+                    _waitingKey=false;item.Epoch=_epoch;_items.Enqueue(item);_bytes+=item.Size;accepted=true;Monitor.Pulse(_gate);
                 }
-                if(item.Size>ByteLimit||_waitingKey&&!item.Key){Drop(item);return;}
-                _waitingKey=false;item.Epoch=_epoch;_items.Enqueue(item);_bytes+=item.Size;Monitor.Pulse(_gate);
+            }
+            finally
+            {
+                try{Release(retired);}
+                finally{if(!accepted)item.Dispose();}
             }
         }
         internal PacketItem? Take(CancellationToken ct)
@@ -180,20 +280,32 @@ internal static class AvFormatNetworkCameraSource
             }
         }
         internal bool Current(long epoch){lock(_gate)return epoch==_epoch;}
+        internal bool HasBacklog(int count){lock(_gate)return _items.Count>=count;}
         internal void Discard(PacketItem item,bool gap)
         {
+            Queue<PacketItem>? retired=null;
             lock(_gate)
             {
                 _skipped++;
-                if(gap&&item.Epoch==_epoch)Reset();
+                if(gap&&item.Epoch==_epoch)retired=ResetLocked();
             }
+            Release(retired);
         }
         internal void Complete(){lock(_gate){_complete=true;Monitor.PulseAll(_gate);}}
-        public void Dispose(){lock(_gate){_complete=true;Reset();Monitor.PulseAll(_gate);}}
+        public void Dispose()
+        {
+            Queue<PacketItem>? retired;
+            lock(_gate){_complete=true;retired=ResetLocked();Monitor.PulseAll(_gate);}
+            Release(retired);
+        }
         internal static void Verify()
         {
             using var pipe=new PacketPipe();int freed=0;
-            PacketItem Item(int id,bool key,long at,bool disposable=false)=>new((nint)id,1024,key,disposable,at,0,_=>freed++);
+            PacketItem Item(int id,bool key,long at,bool disposable=false)=>new((nint)id,1024,key,disposable,at,0,_=>
+            {
+                if(Monitor.IsEntered(pipe._gate))throw new InvalidDataException("Packet release under queue monitor");
+                freed++;
+            });
             pipe.Offer(Item(1,false,0),0);
             pipe.Offer(Item(2,true,1),10000);
             using(var first=pipe.Take(CancellationToken.None)??throw new InvalidDataException("Packet queue initial key"))
@@ -414,11 +526,8 @@ internal static class AvFormatNetworkCameraSource
             }
             throw Fail(NetworkCameraState.Unsupported,"no supported video stream");
         }
-        private void ReadPackets(PacketPipe pipe,int index,string codec,int timeNum,int timeDen)
+        private void ReadPackets(PacketPipe pipe,PacketHeaders headers,int index,string codec,int timeNum,int timeDen)
         {
-            var clone=(delegate* unmanaged[Cdecl]<nint,nint>)Get(_runtime.Codec,"av_packet_clone");
-            void Free(nint packet)=>_freePacket(&packet);
-            Action<nint> release=Free;
             long lastVideo=Environment.TickCount64;
             try
             {
@@ -441,13 +550,14 @@ internal static class AvFormatNetworkCameraSource
                         long stamp=packet->Dts!=long.MinValue?packet->Dts:codec=="MJPEG"?packet->Pts:long.MinValue;
                         long time=Timestamp(stamp,timeNum,timeDen,long.MinValue);
                         if((packet->Flags&2)!=0){pipe.Corrupt(now,time);continue;}
-                        nint reference=clone(_packet);if(reference==0)throw new OutOfMemoryException();
-                        // av_read_frame returns ref-counted data. av_packet_clone adds
-                        // a reference (including packet side data), not a managed copy.
+                        // av_packet_move_ref empties the source. Read all metadata
+                        // from the transferred packet, not the old demux header.
+                        nint reference=headers.MoveFrom(_packet);
+                        var moved=(PacketPrefix*)reference;
                         PacketItem item;
-                        try{item=new PacketItem(reference,packet->Size,codec=="MJPEG"||(packet->Flags&1)!=0,(packet->Flags&16)!=0,now,readMs,release);}
-                        catch{Free(reference);throw;}
-                        try{pipe.Offer(item,time);}catch{item.Dispose();throw;}
+                        try{item=new PacketItem(reference,moved->Size,codec=="MJPEG"||(moved->Flags&1)!=0,(moved->Flags&16)!=0,now,readMs,headers.Release);}
+                        catch{headers.Release(reference);throw;}
+                        pipe.Offer(item,time); // transfers ownership at entry, including rejection
                     }
                     finally{_unref(_packet);}
                 }
@@ -483,6 +593,9 @@ internal static class AvFormatNetworkCameraSource
             long nextReport=reuseSnapshot?polling.NextReport:0,lastVideo=Environment.TickCount64,lastPicture=lastVideo;
             bool waitingForKey=codec!="MJPEG";
             var pacer=new DirectVideoClock.Pacer(_p.Fps);
+            // Dispose in reverse order: queue (all outstanding packet leases),
+            // then the empty-header pool, then the owning input/runtime.
+            using var headers=reuseSnapshot?null:new PacketHeaders(_runtime.Codec);
             using var pipe=reuseSnapshot?null:new PacketPipe();
             Task? reader=null;long epoch=-1,lastPressureOutput=-1;
             nint parameters=stream->Parameters,ownedParameters=0;
@@ -515,7 +628,7 @@ internal static class AvFormatNetworkCameraSource
                     var copy=(delegate* unmanaged[Cdecl]<nint,nint,int>)Get(_runtime.Codec,"avcodec_parameters_copy");
                     ownedParameters=alloc();if(ownedParameters==0||copy(ownedParameters,parameters)<0)throw Fail(NetworkCameraState.VideoInitializationFailed,"parameter copy");
                     parameters=ownedParameters;int num=stream->TimeNum,den=stream->TimeDen;
-                    reader=CameraNativeActivity.Start(()=>ReadPackets(pipe,index,codec,num,den));
+                    reader=CameraNativeActivity.Start(()=>ReadPackets(pipe,headers!,index,codec,num,den));
                 }
                 while(true)
                 {
@@ -599,13 +712,15 @@ internal static class AvFormatNetworkCameraSource
                         _ct.ThrowIfCancellationRequested();
                         SKBitmap? bitmap=null;
                         long start=Stopwatch.GetTimestamp();
+                        now=Environment.TickCount64; // decoder creation may have consumed a GOP
                         try
                         {
+                            if(item is not null&&!pipe!.Current(item.Epoch)){pipe.Discard(item,false);continue;}
                             // Do not materialize old images while recovering; preserve reference decode.
                             bool fresh=item is null||now-item.At<=LiveVideoTiming.PreviewMaxAgeMs;
                             // Reserve the decode budget for reference pictures while
                             // catching up; expensive download/scale at most 10 Hz.
-                            bool pressure=item is not null&&now-item.At>=100&&pipe!.Stats(now).Count>=3;
+                            bool pressure=item is not null&&now-item.At>=100&&pipe!.HasBacklog(3);
                             bool due=fresh&&pacer.Due(now)&&(!pressure||lastPressureOutput<0||now-lastPressureOutput>=100);
                             bitmap=decoder.DecodeNativePacket(codec,nativePacket,parameters,reuseSnapshot||due,_ct);
                         }

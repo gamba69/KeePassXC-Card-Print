@@ -171,9 +171,9 @@ internal static unsafe class ScannerVideoLuma
         }
         return GC.AllocateUninitializedArray<byte>(size);
     }
-    private static void Return(byte[] data)
+    private static void Return(byte[] data,bool alreadyCleared=false)
     {
-        CryptographicOperations.ZeroMemory(data);
+        if(!alreadyCleared)CryptographicOperations.ZeroMemory(data);
         lock(CacheGate)
         {
             if(data.Length<=CacheLimit)
@@ -202,6 +202,18 @@ internal static unsafe class ScannerVideoLuma
         private readonly object _gate=new();
         internal bool BitmapOwns=>bitmapOwns;
         private byte[]? _raw=bytes,_normalized;
+        private bool _rawCleared;
+        // Called only on the final pixel lease. Keep immediate wiping even if
+        // Skia defers its release callback; do not wipe the same plane twice.
+        internal bool WipeOwnedPixels()
+        {
+            lock(_gate)
+            {
+                if(!BitmapOwns||_raw is not { } raw)return false;
+                if(!_rawCleared){CryptographicOperations.ZeroMemory(raw);_rawCleared=true;}
+                return true;
+            }
+        }
         internal View? Read()
         {
             lock(_gate)return _raw is { } raw?new View(raw,width,bits,full,shift):null;
@@ -236,7 +248,7 @@ internal static unsafe class ScannerVideoLuma
         {
             lock(_gate)
             {
-                if(_raw is { } raw){_raw=null;Return(raw);}
+                if(_raw is { } raw){_raw=null;Return(raw,_rawCleared);}
                 if(_normalized is { } normalized){_normalized=null;Return(normalized);}
             }
             GC.SuppressFinalize(this);
@@ -308,5 +320,11 @@ internal static unsafe class ScannerVideoLuma
     internal static void Clear(SKBitmap bitmap)
     {
         if(Planes.TryGetValue(bitmap,out var entry)&&Planes.Remove(bitmap)&&!entry.BitmapOwns)entry.Dispose();
+    }
+    internal static bool ClearForDisposal(SKBitmap bitmap)
+    {
+        if(!Planes.TryGetValue(bitmap,out var entry)||!Planes.Remove(bitmap))return false;
+        if(entry.BitmapOwns)return entry.WipeOwnedPixels();
+        entry.Dispose();return false;
     }
 }

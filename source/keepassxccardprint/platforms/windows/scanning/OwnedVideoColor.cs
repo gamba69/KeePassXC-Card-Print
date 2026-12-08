@@ -10,6 +10,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     // does not need a full-size BGRA image every time. Only owned CPU bytes
     // cross the decoder boundary. No AVFrame, codec, GPU device, swscale context
     // or decoder delegate is retained by the snapshot.
+    private OwnedScalerPool? _directColorPool;
+    private void CloseDirectColorPool(){var pool=_directColorPool;_directColorPool=null;pool?.Dispose();}
     private SKBitmap CreateDirectPicture(nint picture)
     {
         var src=(FramePrefix*)picture;
@@ -26,8 +28,11 @@ internal sealed unsafe partial class AvCodecVideoDecoder
             // AVFrame. The existing latest-frame presentation worker performs
             // scaling concurrently with the next decode. QR can start immediately.
             int colorWorkers=ColorWorkers;
-            DeferredVideoPicture.Attach(carrier,fullColor=>fullColor?snapshot.RenderFull(colorWorkers):
-                snapshot.RenderPreview(size.Item1,size.Item2,colorWorkers),snapshot.Dispose);
+            // A validation runtime may unload its DLLs; do not retain any of its
+            // function pointers or contexts. Installed modules are process-owned.
+            var pool=FfmpegRuntime.IsValidation?null:(_directColorPool??=new OwnedScalerPool());
+            DeferredVideoPicture.Attach(carrier,fullColor=>fullColor?snapshot.RenderFull(colorWorkers,pool):
+                snapshot.RenderPreview(size.Item1,size.Item2,colorWorkers,pool),snapshot.Dispose);
             var output=carrier;carrier=null;return output;
         }
         catch
@@ -45,9 +50,26 @@ internal sealed unsafe partial class AvCodecVideoDecoder
     private static void VerifyOwnedColorSnapshot(FfmpegRuntime runtime)
     {
         OwnedColorSnapshot.VerifyPool();
+        using(var pool=new OwnedScalerPool())
+        {
+            var key=new ScalerKey(4,4,0,1,1,1,1,1,2,2,1);
+            var first=pool.Rent(runtime,key);pool.Return(first,true);
+            var second=pool.Rent(runtime,key);
+            if(!ReferenceEquals(first,second)){second.Dispose();throw new InvalidDataException("Scaler workspace reuse");}
+            var concurrent=pool.Rent(runtime,key);
+            try
+            {
+                if(ReferenceEquals(second,concurrent))throw new InvalidDataException("Scaler concurrent ownership");
+                pool.Dispose(); // must not wait for checked-out CPU workspaces
+                if(second.Context==0||concurrent.Context==0)throw new InvalidDataException("Scaler closed active workspace");
+            }
+            finally{pool.Return(second,true);pool.Return(concurrent,true);}
+            if(second.Context!=0||concurrent.Context!=0)throw new InvalidDataException("Scaler close-on-return");
+        }
         // Deliberately overwrite the source after copying: the reconstructed
         // full image must not depend on the decoder, input frame or source memory.
         var fmt=(delegate* unmanaged[Cdecl]<byte*,int>)Export(runtime.Util,"av_get_pix_fmt");
+        using var renderPool=new OwnedScalerPool();
         foreach(int bits in new[]{8,10})
         {
             int format;byte[] name=System.Text.Encoding.ASCII.GetBytes((bits==8?"yuv420p":"yuv420p10le")+"\0");
@@ -67,10 +89,13 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                 frame.Linesize[0]=4*bytes;frame.Linesize[1]=frame.Linesize[2]=2*bytes;
                 using var snapshot=OwnedColorSnapshot.TryCopy(runtime,&frame)??throw new InvalidDataException("Owned color fixture copy");
                 Array.Clear(y);Array.Clear(u);Array.Clear(v);
-                var preview=snapshot.RenderPreview(2,2,1);
-                try{if(preview.Width!=2||preview.Height!=2)throw new InvalidDataException("Owned preview dimensions");}
-                finally{ScannerPixels.ClearAndDispose(preview);}
-                var result=snapshot.RenderFull();
+                for(int pass=0;pass<3;pass++)
+                {
+                    var preview=snapshot.RenderPreview(2,2,1,renderPool);
+                    try{if(preview.Width!=2||preview.Height!=2||preview.GetPixel(0,0).Alpha!=255)throw new InvalidDataException("Owned preview dimensions");}
+                    finally{ScannerPixels.ClearAndDispose(preview);}
+                }
+                var result=snapshot.RenderFull(1,renderPool);
                 try
                 {
                     var black=result.GetPixel(0,1);var white=result.GetPixel(3,1);
@@ -82,6 +107,91 @@ internal sealed unsafe partial class AvCodecVideoDecoder
         }
     }
 
+    private readonly record struct ScalerKey(int SourceWidth,int SourceHeight,int Format,int Range,int Primaries,int Transfer,int Space,int Chroma,int Width,int Height,int Workers);
+    // A lease has exactly one active CPU owner; a short monitor protects only
+    // idle slots. Closing never waits for a checked-out conversion. Native
+    // workspaces are freed outside the monitor, and never contain GPU objects.
+    private sealed class OwnedScalerPool:IDisposable
+    {
+        private readonly object _gate=new();
+        private readonly List<ScalerWorkspace> _idle=new(2);
+        private bool _closed;
+        internal ScalerWorkspace Rent(FfmpegRuntime runtime,ScalerKey key)
+        {
+            ScalerWorkspace? retired=null;
+            lock(_gate)
+            {
+                if(!_closed)
+                {
+                    for(int i=0;i<_idle.Count;i++)if(_idle[i].Key==key)
+                    {var hit=_idle[i];_idle.RemoveAt(i);return hit;}
+                    if(_idle.Count==2){retired=_idle[0];_idle.RemoveAt(0);}
+                }
+            }
+            retired?.Dispose();return new ScalerWorkspace(runtime,key);
+        }
+        internal void Return(ScalerWorkspace workspace,bool reusable)
+        {
+            if(reusable)
+            {
+                lock(_gate)
+                {
+                    if(!_closed&&_idle.Count<2){_idle.Add(workspace);return;}
+                }
+            }
+            workspace.Dispose();
+        }
+        public void Dispose()
+        {
+            ScalerWorkspace? first=null,second=null;
+            lock(_gate)
+            {
+                if(_closed)return;_closed=true;
+                if(_idle.Count>0)first=_idle[0];if(_idle.Count>1)second=_idle[1];_idle.Clear();
+            }
+            try{first?.Dispose();}finally{second?.Dispose();}
+        }
+    }
+    private sealed class ScalerWorkspace:IDisposable
+    {
+        internal readonly ScalerKey Key;
+        internal nint Source,Destination,Context;
+        internal readonly int Bgra;
+        internal readonly delegate* unmanaged[Cdecl]<nint*,int*,byte*,int,int,int,int,int> Fill;
+        internal readonly delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint> Wrap;
+        internal readonly delegate* unmanaged[Cdecl]<nint,nint,nint,int> Scale;
+        private readonly delegate* unmanaged[Cdecl]<nint*,void> _free;
+        private readonly delegate* unmanaged[Cdecl]<nint,void> _unref,_freeScaler;
+        internal ScalerWorkspace(FfmpegRuntime runtime,ScalerKey key)
+        {
+            Key=key;nint u=runtime.Util,s=runtime.Scale;
+            var allocate=(delegate* unmanaged[Cdecl]<nint>)Export(u,"av_frame_alloc");
+            _free=(delegate* unmanaged[Cdecl]<nint*,void>)Export(u,"av_frame_free");
+            _unref=(delegate* unmanaged[Cdecl]<nint,void>)Export(u,"av_frame_unref");
+            Fill=(delegate* unmanaged[Cdecl]<nint*,int*,byte*,int,int,int,int,int>)Export(u,"av_image_fill_arrays");
+            Wrap=(delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint>)Export(u,"av_buffer_create");
+            var format=(delegate* unmanaged[Cdecl]<byte*,int>)Export(u,"av_get_pix_fmt");
+            var scaler=(delegate* unmanaged[Cdecl]<nint>)Export(s,"sws_alloc_context");
+            Scale=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(s,"sws_scale_frame");
+            _freeScaler=(delegate* unmanaged[Cdecl]<nint,void>)Export(s,"sws_freeContext");
+            var option=(delegate* unmanaged[Cdecl]<nint,byte*,long,int,int>)Export(u,"av_opt_set_int");
+            fixed(byte* name="bgra\0"u8)Bgra=format(name);
+            try
+            {
+                Source=allocate();Destination=allocate();Context=scaler();
+                if(Source==0||Destination==0||Context==0||Bgra<0)throw Fail("owned color allocation");
+                fixed(byte* name="threads\0"u8)if(option(Context,name,key.Workers,0)<0)throw Fail("owned color threads");
+            }
+            catch{Dispose();throw;}
+        }
+        internal void ClearFrames(){_unref(Destination);_unref(Source);}
+        public void Dispose()
+        {
+            if(Context!=0){_freeScaler(Context);Context=0;}
+            if(Destination!=0){nint p=Destination;Destination=0;_free(&p);}
+            if(Source!=0){nint p=Source;Source=0;_free(&p);}
+        }
+    }
     private sealed class OwnedColorSnapshot:IDisposable
     {
         private const long Budget=128L*1024*1024;
@@ -178,58 +288,50 @@ internal sealed unsafe partial class AvCodecVideoDecoder
                 if(pixels!=0)Return(pixels,allocation);
             }
         }
-        internal SKBitmap RenderFull(int workers=1)=>Render(_width,_height,workers);
-        internal SKBitmap RenderPreview(int width,int height,int workers)
+        internal SKBitmap RenderFull(int workers=1,OwnedScalerPool? pool=null)=>Render(_width,_height,workers,pool);
+        internal SKBitmap RenderPreview(int width,int height,int workers,OwnedScalerPool? pool=null)
         {
-            try{return Render(width,height,workers);}
-            catch(NetworkCameraException) when(width!=_width||height!=_height){return RenderFull(workers);}
+            try{return Render(width,height,workers,pool);}
+            catch(NetworkCameraException) when(width!=_width||height!=_height){return RenderFull(workers,pool);}
         }
-        private SKBitmap Render(int width,int height,int workers)
+        private SKBitmap Render(int width,int height,int workers,OwnedScalerPool? pool)
         {
-            // DeferredVideoPicture serializes rendering/release of THIS snapshot.
-            // This worker has its own software-only AVFrames and scaler; all
-            // temporary references die before returning, independent of camera stop.
+            // Snapshot lease protects its bytes. Workspaces hold no frame or
+            // bitmap references when idle. The dynamic swscale API caches its
+            // graph across matching frames and reconfigures on a format change.
             nint pixels=_pixels;if(pixels==0)throw new ObjectDisposedException(nameof(OwnedColorSnapshot));
             using var runtime=FfmpegRuntime.OpenInstalled();
-            nint u=runtime.Util,s=runtime.Scale;
-            var allocate=(delegate* unmanaged[Cdecl]<nint>)Export(u,"av_frame_alloc");
-            var free=(delegate* unmanaged[Cdecl]<nint*,void>)Export(u,"av_frame_free");
-            var fill=(delegate* unmanaged[Cdecl]<nint*,int*,byte*,int,int,int,int,int>)Export(u,"av_image_fill_arrays");
-            var wrap=(delegate* unmanaged[Cdecl]<byte*,nuint,delegate* unmanaged[Cdecl]<nint,byte*,void>,nint,int,nint>)Export(u,"av_buffer_create");
-            var format=(delegate* unmanaged[Cdecl]<byte*,int>)Export(u,"av_get_pix_fmt");
-            var scaler=(delegate* unmanaged[Cdecl]<nint>)Export(s,"sws_alloc_context");
-            var scale=(delegate* unmanaged[Cdecl]<nint,nint,nint,int>)Export(s,"sws_scale_frame");
-            var freeScaler=(delegate* unmanaged[Cdecl]<nint,void>)Export(s,"sws_freeContext");
-            nint source=0,destination=0,context=0;SKBitmap? bitmap=null;bool success=false;
+            var key=new ScalerKey(_width,_height,_format,_range,_primaries,_transfer,_space,_chroma,width,height,Math.Max(1,workers));
+            var workspace=pool?.Rent(runtime,key)??new ScalerWorkspace(runtime,key);
+            SKBitmap? bitmap=null;bool success=false;
             try
             {
-                source=allocate();destination=allocate();context=scaler();
-                if(source==0||destination==0||context==0)throw Fail("owned color allocation");
-                var option=(delegate* unmanaged[Cdecl]<nint,byte*,long,int,int>)Export(u,"av_opt_set_int");
-                fixed(byte* key="threads\0"u8)if(option(context,key,Math.Max(1,workers),0)<0)throw Fail("owned color threads");
-                var src=(FramePrefix*)source;var dst=(FramePrefix*)destination;
-                src->Width=_width;src->Height=_height;src->Format=_format;src->ExtendedData=source;
+                var src=(FramePrefix*)workspace.Source;var dst=(FramePrefix*)workspace.Destination;
+                src->Width=_width;src->Height=_height;src->Format=_format;src->ExtendedData=workspace.Source;
                 src->ColorRange=_range;src->ColorPrimaries=_primaries;src->ColorTransfer=_transfer;src->ColorSpace=_space;src->ChromaLocation=_chroma;
-                if(fill(&src->Data0,src->Linesize,(byte*)pixels,_format,_width,_height,64)!=_size)throw Fail("owned color layout");
-                // A single read-only buffer covers all planes. No FFmpeg allocator
-                // owns the snapshot; the no-op release callback cannot free it.
-                src->Buffer0=wrap((byte*)pixels,(nuint)_allocation,&BorrowedPixels,0,1);
+                if(workspace.Fill(&src->Data0,src->Linesize,(byte*)pixels,_format,_width,_height,64)!=_size)throw Fail("owned color layout");
+                src->Buffer0=workspace.Wrap((byte*)pixels,(nuint)_allocation,&BorrowedPixels,0,1);
                 if(src->Buffer0==0)throw Fail("owned color reference");
                 bitmap=VideoBitmapBuffer.Create(width,height);
-                dst->Width=width;dst->Height=height;fixed(byte* name="bgra\0"u8)dst->Format=format(name);
-                dst->Data0=bitmap.GetPixels();dst->Linesize[0]=bitmap.RowBytes;dst->ExtendedData=destination;
-                dst->Buffer0=wrap((byte*)dst->Data0,checked((nuint)((long)bitmap.RowBytes*height+64)),&BorrowedPixels,0,0);
-                if(dst->Buffer0==0||dst->Format<0)throw Fail("owned output reference");
-                int rc=scale(context,destination,source);if(rc<0)throw Fail("owned color conversion",rc);
+                dst->Width=width;dst->Height=height;dst->Format=workspace.Bgra;
+                dst->Data0=bitmap.GetPixels();dst->Linesize[0]=bitmap.RowBytes;dst->ExtendedData=workspace.Destination;
+                dst->Buffer0=workspace.Wrap((byte*)dst->Data0,checked((nuint)((long)bitmap.RowBytes*height+64)),&BorrowedPixels,0,0);
+                if(dst->Buffer0==0)throw Fail("owned output reference");
+                int rc=workspace.Scale(workspace.Context,workspace.Destination,workspace.Source);if(rc<0)throw Fail("owned color conversion",rc);
                 if(dst->Data0!=bitmap.GetPixels()||dst->Width!=width||dst->Height!=height||dst->Linesize[0]!=bitmap.RowBytes)throw Fail("owned output layout");
                 success=true;return bitmap;
             }
             finally
             {
-                try{if(context!=0)freeScaler(context);}
+                try
+                {
+                    // Unref before making the workspace reusable, and before
+                    // either Skia or the snapshot can reclaim its backing storage.
+                    workspace.ClearFrames();
+                    if(pool is null)workspace.Dispose();else pool.Return(workspace,success);
+                }
                 finally
                 {
-                    if(destination!=0)free(&destination);if(source!=0)free(&source);
                     if(!success&&bitmap is not null)ScannerPixels.ClearAndDispose(bitmap);
                     GC.KeepAlive(bitmap);GC.KeepAlive(this);
                 }

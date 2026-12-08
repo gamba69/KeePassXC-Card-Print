@@ -45,8 +45,8 @@ internal sealed class ScannerPixels : IDisposable
         {
             try
             {
-                ScannerVideoLuma.Clear(bitmap);
-                if(!VideoBitmapBuffer.TryClear(bitmap)&&bitmap.GetPixels()!=IntPtr.Zero)
+                bool carrierCleared=ScannerVideoLuma.ClearForDisposal(bitmap);
+                if(!carrierCleared&&!VideoBitmapBuffer.TryClear(bitmap)&&bitmap.GetPixels()!=IntPtr.Zero)
                     System.Security.Cryptography.CryptographicOperations.ZeroMemory(new Span<byte>((void*)bitmap.GetPixels(),bitmap.ByteCount));
             }
             finally{bitmap.Dispose();}

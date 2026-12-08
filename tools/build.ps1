@@ -1309,10 +1309,16 @@ if ($runTests) {
 # Catch runtime self-test failures BEFORE the expensive Native AOT link.
 # Build a normal self-contained Windows executable from the same sources and
 # run the same deterministic synthetic layout contracts. No vault is opened.
-Write-Host 'Pre-AOT managed layout smoke test ...'
-& dotnet build $project -c Release -r win-x64 --self-contained true --no-restore '-p:PublishAot=false' '-p:PublishTrimmed=false'
+# Keep the managed smoke graph separate from the verified AOT restore and
+# its obj/ intermediates. The SDK decides which inputs require rebuilding.
+$managedArtifacts = Join-Path $cacheRoot 'managed-smoke'
+$managedDir = Join-Path $root 'source\keepassxccardprint\bin\managed-smoke'
+$managedBuildWatch = [Diagnostics.Stopwatch]::StartNew()
+Write-Host 'Managed application smoke: building ...' -ForegroundColor Cyan
+& dotnet build $project -c Release -r win-x64 --self-contained true --artifacts-path $managedArtifacts -o $managedDir '-p:PublishAot=false' '-p:PublishTrimmed=false'
 if ($LASTEXITCODE -ne 0) { throw 'Pre-AOT managed build failed.' }
-$managedDir = Join-Path $root 'source\keepassxccardprint\bin\Release\net10.0\win-x64'
+Add-KpcTiming 'Managed application smoke build' 'BUILT' $managedBuildWatch
+$managedTestWatch = [Diagnostics.Stopwatch]::StartNew()
 $managedExe = Join-Path $managedDir 'KeePassXCCardPrint.exe'
 if (-not (Test-Path -LiteralPath $managedExe)) { throw 'Pre-AOT managed executable was not produced.' }
 $managedFonts = Join-Path $managedDir 'fonts'
@@ -1333,6 +1339,7 @@ if ($pretest.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pretestLog)) {
 Remove-Item -LiteralPath $pretestLog -Force
 Write-Host '[PASS] Pre-AOT managed layout self-tests passed.' -ForegroundColor Green
 $managedUpdateTestLog = Join-Path $managedDir 'updates-pre-aot-selftest.txt'
+if (Test-Path -LiteralPath $managedUpdateTestLog) { Remove-Item -LiteralPath $managedUpdateTestLog -Force }
 $managedUpdateArgs = '--self-test-updates "' + $managedUpdateTestLog + '"'
 $managedUpdate = Start-Process -FilePath $managedExe -ArgumentList $managedUpdateArgs -PassThru -Wait
 if (Test-Path -LiteralPath $managedUpdateTestLog) {
@@ -1343,18 +1350,19 @@ if ($managedUpdate.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $managedUpdat
 }
 Remove-Item -LiteralPath $managedUpdateTestLog -Force
 Write-Host '[PASS] Pre-AOT updater self-tests passed.' -ForegroundColor Green
+Add-KpcTiming 'Managed application smoke tests' 'PASS' $managedTestWatch
 # Independent headless regression hosts; the interactive Workbench is never built by CI.
 # This parent already holds the checkout build lock.
 & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'tests\regression\run.ps1') -Mode both -ParentBuildLockHeld
-if ($LASTEXITCODE -ne 0) { throw 'Stage 0 managed / Native AOT regression failed.' }
-Add-KpcTiming 'Managed build and tests' 'PASS' $phase
+if ($LASTEXITCODE -ne 0) { throw 'Pre-publish regression tests failed (Managed / Native AOT).' }
+Add-KpcTiming 'Pre-publish smoke tests and regressions (Managed / Native AOT)' 'PASS' $phase
 } else {
-    Write-Host '[SKIP] Managed build and tests (fast build).'
-    Add-KpcTiming 'Managed build and tests' 'SKIPPED' $phase
+    Write-Host '[SKIP] Pre-publish smoke tests and regressions (fast build).'
+    Add-KpcTiming 'Pre-publish smoke tests and regressions (Managed / Native AOT)' 'SKIPPED' $phase
 }
 $phase = [Diagnostics.Stopwatch]::StartNew()
 
-Write-Host "Native AOT publish: $publish"
+Write-Host "Application Native AOT publish: $publish"
 & dotnet publish $project -c Release -r win-x64 --self-contained true '-p:PublishAot=true' --no-restore -o $publish
 if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed.' }
 Add-KpcTiming 'Native AOT publish' 'BUILT' $phase

@@ -647,7 +647,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             if(_selected!=0){nint v=_selected;_selected=0;_freeFrame(&v);}
             CameraNativeActivity.Current.Value?.SetDecoder("avcodec_free_context");
             if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
-            ReleaseRuntime();return;
+            // CPU scaling leases are independent of this codec; never wait for a
+            // checked-out workspace during GPU teardown.
+            try{CloseDirectColorPool();}finally{ReleaseRuntime();}return;
         }
         CameraNativeActivity.Current.Value?.SetDecoder("stop color worker");
         StopColor();

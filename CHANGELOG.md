@@ -1,5 +1,18 @@
 # Changelog
 
+## [12.2.59] - 2026-12-08
+
+- Reuse detached CPU scaling graphs and frame headers with exclusive bounded leases; close idle workspaces on decoder teardown and release checked-out workspaces without waiting.
+- Move native packet references into pooled empty AVPacket headers without cloning side data; release retired packets outside the queue monitor, avoid redundant pressure statistics and recheck epoch and age after decoder initialization.
+- Avoid double wiping owned grayscale planes, reject out-of-order pending previews and mark new calibration measurements without dropping saved choices.
+- Add regression checks for packet release outside the monitor, CPU scaler reuse, exclusive ownership and close-on-return.
+
+## [12.2.58] - 2026-12-08
+
+- Consolidate Managed and Native AOT regression output into one per-test comparison, show explicit build/run stages and preserve complete reports and fail-fast diagnostics.
+- Clarify pre-publish test and application publish stage labels; retain both test executions and all validation checks.
+- Isolate Managed smoke build intermediates and restore graph from the product Native AOT build to preserve incremental compilation across repeated builds; report compilation and test execution times separately.
+
 ## [12.2.57] - 2026-12-08
 
 - Restore independent native packet reception and bounded reference-counted AVPacket buffering; recover at random access under pressure without crossing codec or GPU ownership.

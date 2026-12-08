@@ -1179,7 +1179,7 @@ public sealed class ScannerView : UserControl
         }
         _networkStatus.Text=T("Декодер","Декодер","Decoder")+": "+format;
         bool retrying=_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying;
-        ToolTip.SetTip(_networkStatus,protection+"\n"+_networkFormat+(_networkDecodeMs is { } ms?"\n"+T("Декодирование и BGRA","Декодування та BGRA","Decoding and BGRA")+$": {ms:F1} ms":"")+
+        ToolTip.SetTip(_networkStatus,protection+"\n"+_networkFormat+(_networkDecodeMs is { } ms?"\n"+T("Декодирование и подготовка кадра","Декодування та підготовка кадру","Decode and frame preparation")+$": {ms:F1} ms":"")+
             (retrying&&_networkDetail.Length>0?"\n"+_networkDetail:""));
         // Reserve the counter row from the start. Retry details must not resize the panel.
         _networkTechnical.Text=T("Переподключений","Перепідключень","Reconnects")+$": {_networkRetries}";
@@ -1263,7 +1263,7 @@ public sealed class ScannerView : UserControl
         PendingDisplay? obsolete;bool start=false,direct=false;
         var original=input.Pixels.AnalysisBitmap;
         var prepared=input.Pixels.PreparedPresentationBitmap;
-        // A direct decoder snapshot has already scaled its preview on the owner.
+        // Detached snapshots are converted by the presentation worker.
         bool needsScale=NetworkLive&&!input.Pixels.HasDeferred&&_videoPreviewTarget.Choose(original.Width,original.Height)!=(original.Width,original.Height);
         lock(_previewGate)
         {
@@ -1374,7 +1374,7 @@ public sealed class ScannerView : UserControl
         PendingDisplay? obsolete;bool post=false;
         lock(_previewGate)
         {
-            if(!Current(input.Generation,input.Epoch)){obsolete=input;}
+            if(!Current(input.Generation,input.Epoch)||_waitingDisplay is { } waiting&&waiting.ReceivedAt>input.ReceivedAt){obsolete=input;}
             else
             {
                 obsolete=_waitingDisplay;_waitingDisplay=input;
