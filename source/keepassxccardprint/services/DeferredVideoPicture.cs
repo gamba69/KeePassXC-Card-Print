@@ -76,6 +76,9 @@ internal sealed class DeferredVideoPicture:IDisposable
     internal static bool Has(SKBitmap carrier)=>Frames.TryGetValue(carrier,out _);
     internal static SKBitmap Preview(SKBitmap carrier)=>Frames.TryGetValue(carrier,out var picture)?picture.Get(false):carrier;
     internal static SKBitmap Full(SKBitmap carrier)=>Frames.TryGetValue(carrier,out var picture)?picture.Get(true):carrier;
+    // The caller holds a live lease, so a published bitmap cannot be disposed.
+    internal static SKBitmap? PreparedPreview(SKBitmap carrier)=>Frames.TryGetValue(carrier,out var picture)
+        ?Volatile.Read(ref picture._preview)??Volatile.Read(ref picture._full):carrier;
     internal static void Clear(SKBitmap carrier)
     {if(Frames.TryGetValue(carrier,out var picture)&&Frames.Remove(carrier))picture.Dispose();}
     private void ReleaseSource()
@@ -93,10 +96,10 @@ internal sealed class DeferredVideoPicture:IDisposable
             var image=(_render??throw new InvalidOperationException("Video source released"))(full);
             if(image.Width==_width&&image.Height==_height)
             {
-                _full=image;if(!full)_preview=image;ReleaseSource();return image;
+                Volatile.Write(ref _full,image);if(!full)Volatile.Write(ref _preview,image);ReleaseSource();return image;
             }
             if(full){ScannerPixels.ClearAndDispose(image);throw new InvalidOperationException("Full video geometry mismatch");}
-            _preview=image;return image;
+            Volatile.Write(ref _preview,image);return image;
         }
     }
     public void Dispose()
@@ -123,7 +126,9 @@ internal sealed class DeferredVideoPicture:IDisposable
         using(var share=owner.Share())
         {
             if(!owner.HasDeferred||owner.AnalysisBitmap.Width!=8||rendered!=0)throw new InvalidDataException("Deferred analysis geometry");
+            if(owner.PreparedPresentationBitmap is not null||rendered!=0)throw new InvalidDataException("Prepared preview must not render");
             if(share.PresentationBitmap.Width!=4||rendered!=1||released!=0)throw new InvalidDataException("Deferred preview");
+            if(owner.PreparedPresentationBitmap?.Width!=4||rendered!=1)throw new InvalidDataException("Prepared preview cache");
             if(owner.Bitmap.Width!=8||rendered!=2||released!=1)throw new InvalidDataException("Deferred full color");
             if(!ReferenceEquals(owner.Bitmap,share.Bitmap)||rendered!=2)throw new InvalidDataException("Deferred color cache");
         }

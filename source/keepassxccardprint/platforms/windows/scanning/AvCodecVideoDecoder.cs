@@ -202,11 +202,13 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         new(state,$"libavcodec {_hardwareInterface?.Label??"CPU"} / {stage} / {_runtime?.Error(rc)??rc.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
     private int SendPacket()
     {
+        CameraNativeActivity.Current.Value?.SetDecoder("avcodec_send_packet");
         if(!SerializeNative)return _send(_context,_packet);
         lock(_qsvNativeGate)return _send(_context,_packet);
     }
     private int ReceivePicture()
     {
+        CameraNativeActivity.Current.Value?.SetDecoder("avcodec_receive_frame");
         if(!SerializeNative)return _receive(_context,_frame);
         lock(_qsvNativeGate)return _receive(_context,_frame);
     }
@@ -301,6 +303,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         if(!deferredColor)Volatile.Write(ref _lastColorMs,0);
         var metricToken=useInputMetricToken?inputMetricToken:_metricSession?.MetricToken(_metricRevision);
         long start=Stopwatch.GetTimestamp();
+        CameraNativeActivity.Current.Value?.SetDecoder("open codec and hardware device");
         Open(codec,deferredColor);
         long gpuDecodeStart=_hardware is null?0:Stopwatch.GetTimestamp();
         try
@@ -335,14 +338,17 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             OutputTime=FrameTime(_selected);var metadata=PacketMetadata(OutputTime);OutputBytes=metadata.Bytes;OutputMetricToken=metadata.MetricToken;
             if(_hardware is null)
             {
+                CameraNativeActivity.Current.Value?.SetDecoder("CPU color conversion");
                 try{return ConvertPicture(_selected);}finally{Volatile.Write(ref _lastColorMs,Stopwatch.GetElapsedTime(color).TotalMilliseconds);}
             }
-            // Synchronous diagnostic probes still verify every emitted picture.
-            // All live transports pass a wake callback and use the deferred path.
+            // The live input and diagnostic probes use the same serial native
+            // decode/readback path; no GPU surface survives in a published frame.
             nint downloaded=_allocFrame();if(downloaded==0)throw Fail("readback frame allocation");
             try
             {
+                CameraNativeActivity.Current.Value?.SetDecoder("GPU frame transfer");
                 DownloadGpuPicture(downloaded,_selected,metricToken:OutputMetricToken);
+                CameraNativeActivity.Current.Value?.SetDecoder("GPU frame color conversion");
                 color=Stopwatch.GetTimestamp();
                 Format=$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {_openedCodec} / {_hardware.PixelName(((FramePrefix*)downloaded)->Format)}";
                 return ConvertPicture(downloaded);
@@ -624,12 +630,15 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     public void Dispose()
     {
+        CameraNativeActivity.Current.Value?.SetDecoder("stop color worker");
         StopColor();
         lock(_originalGate)
         {
             if(_decoderDisposed)return;
             _decoderDisposed=true;
+            CameraNativeActivity.Current.Value?.SetDecoder("avcodec_free_context");
             if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
+            CameraNativeActivity.Current.Value?.SetDecoder("free decoder frames and surfaces");
             if(_packet!=0){nint v=_packet;_packet=0;_freePacket(&v);}
             if(_frame!=0){nint v=_frame;_frame=0;_freeFrame(&v);}
             if(_selected!=0){nint v=_selected;_selected=0;_freeFrame(&v);}
@@ -645,6 +654,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         if(_rgb!=0){nint v=_rgb;_rgb=0;_freeFrame(&v);}
         if(_sws!=0){_freeSws(_sws);_sws=0;}
         _scale=_codec=_util=0;
+        CameraNativeActivity.Current.Value?.SetDecoder("release decoder DLL lease");
         _runtime?.Dispose();_runtime=null;
     }
     internal static void VerifyLayout()

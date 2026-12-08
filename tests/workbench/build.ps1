@@ -40,19 +40,13 @@ try {
         param($work,$payload)
         Invoke-KpcMsvcBridge $vcvars (Join-Path $sourceRoot 'platforms\windows\native\KpcVideoBridge.cpp') (Join-Path $payload 'KpcVideoBridge.dll') $work 'ole32.lib mfplat.lib mf.lib mfuuid.lib uuid.lib d3d11.lib dxgi.lib'
     }
-    $srtInputs = @('tools/build-srt.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'platforms\windows\native\srt') -File -Recurse | ForEach-Object {
-        $_.FullName.Substring($root.Length + 1).Replace('\','/')
-    })
-    Invoke-KpcNativeComponent @componentArgs -Name 'srt-openssl' -Inputs $srtInputs -Outputs @('KpcSrtBridge.dll','KpcSrtBridgeSmoke.exe','srt-notices.txt') -Build {
-        param($work,$payload)
-        & (Join-Path $tools 'build-srt.ps1') -BuildDirectory $work -PublishDirectory $payload -VsInstall $vsInstall -SourceRoot $sourceRoot -VcpkgCacheDirectory (Join-Path $cacheRoot 'vcpkg')
-        Copy-Item -LiteralPath (Join-Path $work 'srt-notices.txt') -Destination $payload
-        Copy-Item -LiteralPath (Join-Path $work 'srt\bridge\Release\KpcSrtBridgeSmoke.exe') -Destination $payload
-    }
     Publish-KpcTestHost -Project $project -Publish $publish -Artifacts $artifacts
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Workbench executable missing.' }
-    foreach ($name in @('KpcVideoBridge.dll','KpcSrtBridge.dll','srt-notices.txt')) {
-        Copy-Item -LiteralPath (Join-Path $nativeBuildDir $name) -Destination (Join-Path $publish $name) -Force
+    Copy-Item -LiteralPath (Join-Path $nativeBuildDir 'KpcVideoBridge.dll') -Destination (Join-Path $publish 'KpcVideoBridge.dll') -Force
+    # Remove only retired generated files from this isolated test output.
+    foreach ($name in @('KpcSrtBridge.dll','srt-notices.txt')) {
+        $retired=Join-Path $publish $name
+        if (Test-Path -LiteralPath $retired -PathType Leaf) { Remove-Item -LiteralPath $retired -Force }
     }
     Write-Host "[PASS] Workbench: $exe" -ForegroundColor Green
     Write-Host "Results: $(Join-Path $publish 'results') (created on first run)"

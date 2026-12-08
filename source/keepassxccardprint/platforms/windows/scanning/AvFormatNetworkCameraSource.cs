@@ -12,14 +12,21 @@ namespace KeePassXCCardPrint.Services;
 // allocations belong to their allocating libraries. No executable, subprocess pipe, or PATH lookup.
 internal static class AvFormatNetworkCameraSource
 {
-    internal static async Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic)
+    internal static Task Run(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic)
+        =>CameraNativeActivity.Start(()=>RunOwned(p,uri,emit,ct,streamCodec,diagnostic));
+
+    // The decode owner is a dedicated worker, not the UI or a pool worker.
+    // Open, decode, GPU transfer and codec destruction stay on this owner.
+    private static void RunOwned(NetworkCameraProfile p,Uri uri,Func<SKBitmap,int,string,double,double?,bool> emit,CancellationToken ct,Action<string>? streamCodec,Action<string>? diagnostic)
     {
         if(!p.UsesFfmpeg||!p.Validate(out _))throw new NetworkCameraException(NetworkCameraState.Unsupported);
         // A legacy fingerprint is not a CA. Require explicit migration in the camera editor.
         if(p.Pin.Length!=0)throw new NetworkCameraException(NetworkCameraState.Certificate,"Confirm the camera certificate again as local PEM trust (legacy fingerprint).");
         if(!NetworkFfmpegManager.IsReady)throw new NetworkCameraException(NetworkCameraState.DecoderMissing);
+        ct.ThrowIfCancellationRequested();
+        using var activity=new CameraNativeActivity(ct);
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var queue=new SrtAccessUnitQueue();
+        using var queue=new VideoAccessUnitQueue();
         var producer=Task.Factory.StartNew(()=>
         {
             try
@@ -27,7 +34,7 @@ internal static class AvFormatNetworkCameraSource
                 while(true)
                 {
                     stop.Token.ThrowIfCancellationRequested();
-                    using(var input=new Input(p,uri,stop.Token))
+                    using(var input=new Input(p,uri,stop.Token,activity))
                     {
                         input.Receive(queue,diagnostic);
                         if(!input.IsSnapshot)break;
@@ -36,42 +43,23 @@ internal static class AvFormatNetworkCameraSource
                     if(stop.Token.WaitHandle.WaitOne(Math.Max(1,1000/p.OutputFps(10))))break;
                 }
             }
-            finally{queue.Complete();}
+            finally{activity.SetInput("producer complete");queue.Complete();}
         },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        AdaptiveVideoDecoder? ownedDecoder=null;
         try
         {
-            using var decoder=new AdaptiveVideoDecoder(streamCodec);
-            using var jpeg=new JpegLiveDecoder();
+            activity.SetDecoder("adaptive decoder creation");
+            var decoder=ownedDecoder=new AdaptiveVideoDecoder(streamCodec);
             var governor=new NativeVideoGovernor();
-            long last=-1,lastOffer=-1,epoch=-1,deadline=Environment.TickCount64+p.TimeoutSeconds*1000L,nextReport=0;
-            bool isJpeg=false;int recoveries=0;long received=0,decoded=0;
+            long last=-1,epoch=-1,deadline=Environment.TickCount64+p.TimeoutSeconds*1000L,nextReport=0;
+            int recoveries=0;long received=0,decoded=0;
             string label="libavformat / "+p.ProtocolLabel;
             bool Publish(SKBitmap bitmap,int bytes,string format,double? decodeMs)
             {
                 long now=Environment.TickCount64;
-                if(!queue.IsCurrent(epoch)||!LiveVideoTiming.OutputDue(p,last,now)){ScannerPixels.ClearAndDispose(bitmap);return false;}
+                if(ct.IsCancellationRequested||!queue.IsCurrent(epoch)||!LiveVideoTiming.OutputDue(p,last,now)){ScannerPixels.ClearAndDispose(bitmap);return false;}
                 double elapsed=last<0?0:now-last;last=now;deadline=now+p.TimeoutSeconds*1000L;recoveries=0;
                 return emit(bitmap,bytes,label+" / "+format,elapsed,decodeMs);
-            }
-            bool Ready()
-            {
-                if(isJpeg)
-                {
-                    while(jpeg.TakeReady() is { } picture)
-                    {
-                        long now=Environment.TickCount64;
-                        if(!queue.IsCurrent(epoch)||!LiveVideoTiming.PreviewFresh(picture.At,now)||!LiveVideoTiming.OutputDue(p,last,now)||!jpeg.Delivered(picture)){jpeg.Drop(picture);continue;}
-                        if(Publish(picture.Bitmap,picture.Bytes,picture.Format,picture.DecodeMs))return true;
-                    }
-                }
-                else if(decoder.TakeReadyColor() is { } image)
-                {
-                    long now=Environment.TickCount64;
-                    if(!queue.IsCurrent(epoch)||!LiveVideoTiming.OutputDue(p,last,now)){ScannerPixels.ClearAndDispose(image);return false;}
-                    governor.Published(now,decoder.OutputTime);decoder.Published(image);
-                    if(Publish(image,decoder.OutputBytes,decoder.Format,null))return true;
-                }
-                return false;
             }
             while(true)
             {
@@ -81,7 +69,8 @@ internal static class AvFormatNetworkCameraSource
                 if(now>=deadline)
                 {
                     var stats=queue.Stats(now);
-                    if(isJpeg?jpeg.RecoverTimeout(stats.Ingress,stats.Skipped,stats.Age):decoder.RecoverLiveTestTimeout(stats.Ingress,stats.Skipped,stats.Age,p.Fps))recoveries=0;
+                    activity.SetDecoder("decoder timeout recovery");
+                    if(decoder.RecoverLiveTestTimeout(stats.Ingress,stats.Skipped,stats.Age,p.Fps))recoveries=0;
                     else if(recoveries++!=0||stats.Ingress==0)throw new NetworkCameraException(NetworkCameraState.Timeout,"FFmpeg: no delivered picture");
                     else queue.Gap();
                     deadline=now+p.TimeoutSeconds*1000L;
@@ -89,38 +78,48 @@ internal static class AvFormatNetworkCameraSource
                 if(now>=nextReport)
                 {
                     nextReport=now+1000;var stats=queue.Stats(now);
-                    if(isJpeg)jpeg.Observe(stats.Ingress,stats.Skipped,stats.Age);else decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
+                    decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
                     if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"AVFORMAT PIPE ingress {stats.Ingress} / skipped {stats.Skipped} / queue {stats.Count} / age {stats.Age} ms · submitted {received} / decoded {decoded}")+queue.Structure()+governor.Report()+decoder.ColorReport);
                 }
-                if(Ready())return;
-                using var unit=queue.Take(isJpeg&&jpeg.HasPending?8:30,ct);
+                activity.SetDecoder("compressed queue wait");
+                using var unit=queue.Take(30,ct);
+                ct.ThrowIfCancellationRequested();
                 if(unit is null)
                 {
-                    if(producer.IsCompleted){producer.GetAwaiter().GetResult();if(!isJpeg||!jpeg.HasPending)throw new NetworkCameraException(NetworkCameraState.Error,"FFmpeg: stream ended");}
+                    if(producer.IsCompleted){producer.GetAwaiter().GetResult();throw new NetworkCameraException(NetworkCameraState.Error,"FFmpeg: stream ended");}
                     continue;
                 }
                 if(unit.Epoch!=epoch)
                 {
-                    if(epoch>=0){if(isJpeg)jpeg.Discontinuity();else decoder.RecoverAtRandomAccess();}
-                    epoch=unit.Epoch;lastOffer=-1;
+                    if(epoch>=0)
+                    {
+                        activity.SetDecoder("random access recovery");
+                        decoder.RecoverAtRandomAccess();
+                    }
+                    epoch=unit.Epoch;
                 }
                 now=Environment.TickCount64;long age=Math.Max(0,now-unit.At);received++;
-                if(unit.Codec=="MJPEG")
-                {
-                    if(!isJpeg){decoder.Dispose();isJpeg=true;streamCodec?.Invoke("MJPEG");}
-                    jpeg.QueueAge=age;
-                    if(!LiveVideoTiming.PreviewFresh(unit.At,now)){jpeg.DiscardInput();continue;}
-                    if(!LiveVideoTiming.OutputDue(p,lastOffer,now))continue;
-                    lastOffer=now;jpeg.Offer(unit.Bytes,unit.At,0);
-                    if(Ready())return;
-                    continue;
-                }
-                if(isJpeg){jpeg.Discontinuity();isJpeg=false;}
+                bool independent=unit.Codec=="MJPEG";
                 if(age>=250&&unit.Disposable){queue.MarkConsumerDiscard();continue;}
-                bool due=governor.Due(p,now,age,unit.Key)&&(unit.Key||LiveVideoTiming.CompressedFresh(unit.At,now));
+                bool due=governor.Due(p,now,age,unit.Key,independent)&&(independent?LiveVideoTiming.PreviewFresh(unit.At,now):unit.Key||LiveVideoTiming.CompressedFresh(unit.At,now));
+                if(independent&&!due){queue.MarkConsumerDiscard();continue;}
+                ct.ThrowIfCancellationRequested();
+                activity.SetDecoder("decode and synchronous readback");
                 long start=Stopwatch.GetTimestamp();
-                var bitmap=decoder.Decode(unit.Codec,unit.Bytes,unit.Time??now*10000,due,governor.Pressure,p.Fps==0,queue.WakeConsumer);
+                // Do not concurrently submit compressed packets and download GPU
+                // surfaces. A decoder may wait for a surface while its download
+                // worker waits for the same native gate. The synchronous path
+                // yields independent CPU pixels; no deferred AVFrame crosses
+                // the session boundary into preview/recognition ownership.
+                var bitmap=decoder.Decode(unit.Codec,unit.Bytes,unit.Time??now*10000,due,governor.Pressure,
+                    deferredColor:false,colorReady:null,demuxShape:unit.Shape);
                 double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if(ct.IsCancellationRequested)
+                {
+                    if(bitmap is not null)ScannerPixels.ClearAndDispose(bitmap);
+                    ct.ThrowIfCancellationRequested();
+                }
+                activity.SetDecoder("deliver decoded picture");
                 governor.Observe(ms,due?bitmap is null?(bool?)null:true:false);decoded+=decoder.DecodedPictures??(bitmap is null?0:1);
                 if(bitmap is null)continue;
                 now=Environment.TickCount64;
@@ -131,8 +130,17 @@ internal static class AvFormatNetworkCameraSource
         }
         finally
         {
-            stop.Cancel();
-            try{await producer.ConfigureAwait(false);}catch when(producer.IsFaulted||producer.IsCanceled){}
+            activity.BeginStop();
+            // Transport and decoder own separate native contexts and runtime
+            // leases. Cancel input first, release the codec on its owner, and
+            // join the producer before disposing its queue/token. A stalled
+            // avformat_close_input must not keep the codec alive unnecessarily.
+            CameraNativeActivity.Finish(stop.Cancel,()=>
+            {
+                activity.SetDecoder("decoder release begin");
+                ownedDecoder?.Dispose();
+                activity.SetDecoder("decoder release complete");
+            },producer,activity);
         }
     }
 
@@ -151,7 +159,7 @@ internal static class AvFormatNetworkCameraSource
     [StructLayout(LayoutKind.Sequential)]
     private struct StreamPrefix {public nint Class;public int Index,Id;public nint Parameters,Private;public int TimeNum,TimeDen;}
     [StructLayout(LayoutKind.Sequential)]
-    private struct ParametersPrefix {public int Type,Codec;public uint Tag;public nint Extra;public int ExtraSize;public nint CodedSideData;public int CodedSideDataCount,Format;public long BitRate;public int BitsCoded,BitsRaw;}
+    private struct ParametersPrefix {public int Type,Codec;public uint Tag;public nint Extra;public int ExtraSize;public nint CodedSideData;public int CodedSideDataCount,Format;public long BitRate;public int BitsCoded,BitsRaw,Profile,Level,Width,Height;}
     [StructLayout(LayoutKind.Sequential)]
     private struct PacketPrefix {public nint Buffer;public long Pts,Dts;public nint Data;public int Size,Stream,Flags;}
     private const int Exit=-1414092869, Again=-11;
@@ -166,7 +174,7 @@ internal static class AvFormatNetworkCameraSource
     {
         if(IntPtr.Size!=8||sizeof(FormatPrefix)!=232||Marshal.OffsetOf<FormatPrefix>(nameof(FormatPrefix.Streams)).ToInt64()!=48||
             Marshal.OffsetOf<FormatPrefix>(nameof(FormatPrefix.ProbeSize)).ToInt64()!=136||Marshal.OffsetOf<FormatPrefix>(nameof(FormatPrefix.Interrupt)).ToInt64()!=216||
-            sizeof(StreamPrefix)!=40||sizeof(ParametersPrefix)!=64||Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Stream)).ToInt64()!=36)
+            sizeof(StreamPrefix)!=40||sizeof(ParametersPrefix)!=80||Marshal.OffsetOf<ParametersPrefix>(nameof(ParametersPrefix.Width)).ToInt64()!=72||Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Stream)).ToInt64()!=36)
             throw new InvalidDataException("FFmpeg format ABI layout");
         if(Timestamp(90000,1,90000,0)!=10_000_000||Timestamp(long.MinValue,1,90000,123)!=123||Timestamp(long.MaxValue,int.MaxValue,1,42)!=42)
             throw new InvalidDataException("FFmpeg demux timestamp");
@@ -205,6 +213,7 @@ internal static class AvFormatNetworkCameraSource
     {
         private readonly FfmpegRuntime _runtime;
         private readonly NetworkCameraProfile _p;
+        private readonly CameraNativeActivity _activity;
         private readonly bool _tls,_rtsp;
         private byte[]? _expectedUrl;
         private bool _redirected;
@@ -218,9 +227,11 @@ internal static class AvFormatNetworkCameraSource
         private readonly delegate* unmanaged[Cdecl]<nint,nint,int> _read;
         private readonly delegate* unmanaged[Cdecl]<nint*,byte*,byte*,int,int> _dictSet;
         private static nint Get(nint lib,string name)=>NativeLibrary.GetExport(lib,name);
-        internal Input(NetworkCameraProfile p,Uri uri,CancellationToken ct)
+        internal Input(NetworkCameraProfile p,Uri uri,CancellationToken ct,CameraNativeActivity activity)
         {
-            _p=p;_ct=ct;_tls=uri.Scheme is "https" or "rtsps";_rtsp=uri.Scheme is "rtsp" or "rtsps";
+            _p=p;_ct=ct;_activity=activity;_tls=uri.Scheme is "https" or "rtsps";_rtsp=uri.Scheme is "rtsp" or "rtsps";
+            _ct.ThrowIfCancellationRequested();
+            _activity.SetInput("load input runtime");
             _runtime=FfmpegRuntime.OpenInstalled();
             try
             {
@@ -248,7 +259,7 @@ internal static class AvFormatNetworkCameraSource
                 if(p.Srt)
                 {
                     Set("protocol_whitelist","srt");
-                    url=FormattableString.Invariant($"srt://{uri.Authority}?mode=caller&transtype=live&enforced_encryption=1&latency={p.SrtLatencyMs*1000L}&connect_timeout={p.TimeoutSeconds*1000L}&timeout={p.TimeoutSeconds*1000000L}");
+                    url=FormattableString.Invariant($"srt://{uri.Authority}?mode=caller&transtype=live&enforced_encryption=1&linger=0&latency={p.SrtLatencyMs*1000L}&connect_timeout={p.TimeoutSeconds*1000L}&timeout={p.TimeoutSeconds*1000000L}");
                     if(p.SrtEncrypted)Set("passphrase",p.SrtPassphrase);
                 }
                 else
@@ -295,7 +306,11 @@ internal static class AvFormatNetworkCameraSource
                 // RTSP redirects update AVFormatContext.url. Interrupt network operations
                 // on a changed URL and check again before accepting any packets.
                 if(_rtsp)_expectedUrl=(byte[])utf8.Clone();
-                try{ResetDeadline();fixed(byte* addr=utf8)fixed(nint* ctx=&_ctx,opts=&_options)rc=open(ctx,addr,format,opts);}
+                try
+                {
+                    _ct.ThrowIfCancellationRequested();_activity.SetInput("avformat_open_input");
+                    ResetDeadline();fixed(byte* addr=utf8)fixed(nint* ctx=&_ctx,opts=&_options)rc=open(ctx,addr,format,opts);
+                }
                 finally{CryptographicOperations.ZeroMemory(utf8);}
                 _opened=rc>=0;
                 if(_opened&&_rtsp&&!SameRtspUrl())_redirected=true;
@@ -317,6 +332,7 @@ internal static class AvFormatNetworkCameraSource
                 // probe to discover PAT/PMT; retain the packets from probing.
                 if(p.Srt)
                 {
+                    _ct.ThrowIfCancellationRequested();_activity.SetInput("avformat_find_stream_info");
                     ResetDeadline();rc=((delegate* unmanaged[Cdecl]<nint,nint,int>)Get(f,"avformat_find_stream_info"))(_ctx,0);
                     Check(rc,"stream info");
                 }
@@ -378,8 +394,10 @@ internal static class AvFormatNetworkCameraSource
             }
             throw Fail(NetworkCameraState.Unsupported,"no supported video stream");
         }
-        internal void Receive(SrtAccessUnitQueue queue,Action<string>? diagnostic)
+        internal void Receive(VideoAccessUnitQueue queue,Action<string>? diagnostic)
         {
+            _activity.SetInput("select video stream");
+            _ct.ThrowIfCancellationRequested();
             var stream=SelectStream(out string codec);int index=stream->Index,timeNum=stream->TimeNum,timeDen=stream->TimeDen;
             byte[][] headers=[];bool hevc=codec=="H265",jpeg=codec=="MJPEG";
             try
@@ -389,7 +407,7 @@ internal static class AvFormatNetworkCameraSource
                 {
                     if(par->Extra==0||par->ExtraSize>65536)throw Fail(NetworkCameraState.Unsupported,"codec parameters");
                     byte[] extra=new ReadOnlySpan<byte>((void*)par->Extra,par->ExtraSize).ToArray();
-                    try{SharpNetworkCameraSource.UpdateHeaders(codec,AnnexBUnits.Split(extra).ToArray(),ref headers);}
+                    try{VideoNalUnits.UpdateHeaders(codec,AnnexBUnits.Split(extra).ToArray(),ref headers);}
                     finally{CryptographicOperations.ZeroMemory(extra);}
                 }
                 diagnostic?.Invoke("AVFORMAT connected / "+codec+FormattableString.Invariant($" / source format {par->Format} / raw bits {par->BitsRaw}"));
@@ -398,7 +416,9 @@ internal static class AvFormatNetworkCameraSource
                 {
                     _ct.ThrowIfCancellationRequested();
                     if(Environment.TickCount64-lastVideo>=_p.TimeoutSeconds*1000L)throw Fail(NetworkCameraState.Timeout,"no video packets");
+                    _activity.SetInput("av_read_frame");
                     ResetDeadline();int rc=_read(_ctx,_packet);
+                    _activity.SetInput("process compressed packet");
                     try
                     {
                         if(rc==-541478725){Check(0,"read");return;}
@@ -417,22 +437,23 @@ internal static class AvFormatNetworkCameraSource
                             if(!jpeg)
                             {
                                 var nals=AnnexBUnits.Split(bytes).ToArray();
-                                if(nals.Length==0||nals.Any(n=>SharpNetworkCameraSource.NalType(n,hevc)<0)){queue.Gap();continue;}
-                                SharpNetworkCameraSource.UpdateHeaders(codec,nals,ref headers);
-                                key=nals.Any(n=>SharpNetworkCameraSource.RandomAccess(SharpNetworkCameraSource.NalType(n,hevc),hevc));
+                                if(nals.Length==0||nals.Any(n=>VideoNalUnits.NalType(n,hevc)<0)){queue.Gap();continue;}
+                                VideoNalUnits.UpdateHeaders(codec,nals,ref headers);
+                                key=nals.Any(n=>VideoNalUnits.RandomAccess(VideoNalUnits.NalType(n,hevc),hevc));
                                 if(key)
                                 {
-                                    var types=nals.Select(n=>SharpNetworkCameraSource.NalType(n,hevc)).ToHashSet();
-                                    if(headers.Any(h=>!types.Contains(SharpNetworkCameraSource.NalType(h,hevc))))
+                                    var types=nals.Select(n=>VideoNalUnits.NalType(n,hevc)).ToHashSet();
+                                    if(headers.Any(h=>!types.Contains(VideoNalUnits.NalType(h,hevc))))
                                     {
-                                        var complete=SharpNetworkCameraSource.Assemble(codec,nals,headers);
+                                        var complete=VideoNalUnits.Assemble(codec,nals,headers);
                                         CryptographicOperations.ZeroMemory(bytes);bytes=complete;
                                     }
                                 }
                             }
                             long ticks=Timestamp(packet->Pts==long.MinValue?packet->Dts:packet->Pts,timeNum,timeDen,now*10000);
+                            _ct.ThrowIfCancellationRequested();
                             var owned=bytes;bytes=null;
-                            string? recovery=queue.Offer(codec,owned,ticks,now,key,takeOwnership:true);
+                            string? recovery=queue.Offer(codec,owned,ticks,now,key,takeOwnership:true,shape:(par->Width,par->Height,jpeg?8:par->BitsRaw));
                             if(recovery is not null)diagnostic?.Invoke("AVFORMAT RECOVERY "+recovery);
                         }
                         finally{if(bytes is not null)CryptographicOperations.ZeroMemory(bytes);}
@@ -446,10 +467,16 @@ internal static class AvFormatNetworkCameraSource
         {
             // Never let RTSP teardown wait for a network timeout after cancellation.
             Volatile.Write(ref _deadline,0);
+            _activity.SetInput("av_packet_free");
             if(_packet!=0)fixed(nint* p=&_packet)_freePacket(p);
+            // The callback handle and runtime must outlive native close. SRT
+            // cleanup can block inside libsrt even after the interrupt fires.
+            _activity.SetInput(_opened?"avformat_close_input":"avformat_free_context");
             if(_ctx!=0){if(_opened)fixed(nint* p=&_ctx)_close(p);else{_freeContext(_ctx);_ctx=0;}}
+            _activity.SetInput("free input options and callback");
             if(_options!=0)fixed(nint* p=&_options)_freeDict(p);
-            if(_handle.IsAllocated)_handle.Free();if(_expectedUrl is not null)CryptographicOperations.ZeroMemory(_expectedUrl);_runtime.Dispose();
+            if(_handle.IsAllocated)_handle.Free();if(_expectedUrl is not null)CryptographicOperations.ZeroMemory(_expectedUrl);
+            _activity.SetInput("release input DLL lease");_runtime.Dispose();_activity.SetInput("input closed");
         }
     }
 }

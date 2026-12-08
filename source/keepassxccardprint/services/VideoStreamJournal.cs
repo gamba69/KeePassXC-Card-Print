@@ -173,13 +173,13 @@ internal sealed class VideoStreamJournal
                     Count("DROP",ref _owner._lastDropped,ref _owner._srtDropped);
                     _owner.Add(this,"TRANSPORT",safe);
                 }
-                else if(detail.StartsWith("SRT PIPE ",StringComparison.Ordinal)||detail.StartsWith("FFmpeg PIPE ",StringComparison.Ordinal)||detail.StartsWith("MJPEG PIPE ",StringComparison.Ordinal)||detail.StartsWith("RTSP PIPE ",StringComparison.Ordinal)||detail.StartsWith("WebRTC PIPE ",StringComparison.Ordinal))
+                else if(detail.StartsWith("SRT PIPE ",StringComparison.Ordinal)||detail.StartsWith("FFmpeg PIPE ",StringComparison.Ordinal)||detail.StartsWith("MJPEG PIPE ",StringComparison.Ordinal)||detail.StartsWith("RTSP PIPE ",StringComparison.Ordinal)||detail.StartsWith("AVFORMAT PIPE ",StringComparison.Ordinal))
                 {_owner._pipeline=safe;_owner.Add(this,"PIPELINE",safe);}
                 else if(detail.StartsWith("FFmpeg CLOCK ",StringComparison.Ordinal))
                 {_owner.Add(this,"CLOCK",safe);}
                 else if(detail.StartsWith("FFmpeg PROGRESS ",StringComparison.Ordinal))
                 {_owner._progress=safe;_owner.Add(this,"PROGRESS",safe);}
-                else if(detail.StartsWith("SRT RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("FFmpeg RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("RTSP RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("WebRTC RECOVERY ",StringComparison.Ordinal))
+                else if(detail.StartsWith("SRT RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("FFmpeg RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("RTSP RECOVERY ",StringComparison.Ordinal)||detail.StartsWith("AVFORMAT RECOVERY ",StringComparison.Ordinal))
                 {_owner._recoveries++;_owner.Add(this,"RECOVERY",safe);}
                 else _owner.Add(this,"STAGE",SafeDetail(detail,false));
             }

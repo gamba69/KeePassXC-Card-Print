@@ -5,10 +5,10 @@ namespace KeePassXCCardPrint.Services;
 // Complete predictive access units only. Dropping an arbitrary TS batch used to
 // discard PSI/PES state and repeatedly restart the decoder. Here the demuxer
 // stays current; an overloaded decoder resumes at the next complete keyframe.
-internal sealed class SrtAccessUnitQueue : IDisposable
+internal sealed class VideoAccessUnitQueue : IDisposable
 {
     internal const int MaxUnits=64,MaxBytes=32*1024*1024,KeyRefreshAgeMs=500;
-    internal sealed record Unit(string Codec,byte[] Bytes,long? Time,long At,long Epoch,bool Key,bool Disposable=false):IDisposable
+    internal sealed record Unit(string Codec,byte[] Bytes,long? Time,long At,long Epoch,bool Key,bool Disposable=false,(int Width,int Height,int Bits) Shape=default):IDisposable
     {public void Dispose()=>CryptographicOperations.ZeroMemory(Bytes);}
     private readonly object _gate=new();
     private readonly Queue<Unit> _queue=new();
@@ -21,13 +21,13 @@ internal sealed class SrtAccessUnitQueue : IDisposable
     }
     // All state changes and copies are atomic with respect to the consumer.
     // Returned reason is a fixed internal token, never remote data.
-    internal string? Offer(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership=false)
+    internal string? Offer(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership=false,(int Width,int Height,int Bits) shape=default)
     {
         bool retained=false;
-        try{return OfferCore(codec,bytes,pts,at,key,takeOwnership,ref retained);}
+        try{return OfferCore(codec,bytes,pts,at,key,takeOwnership,ref retained,shape);}
         finally{if(takeOwnership&&!retained)CryptographicOperations.ZeroMemory(bytes);}
     }
-    private string? OfferCore(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership,ref bool retained)
+    private string? OfferCore(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership,ref bool retained,(int Width,int Height,int Bits) shape)
     {
         bool disposable=!key&&LiveVideoTiming.CanDiscard(codec,bytes);
         int temporalMask=VideoAccessUnitInfo.TemporalMask(codec,bytes);
@@ -85,7 +85,7 @@ internal sealed class SrtAccessUnitQueue : IDisposable
             }
             if(bytes.Length>MaxBytes||_waiting&&!key){_skipped++;return reason;}
             _waiting=false;
-            var unit=new Unit(codec,takeOwnership?bytes:(byte[])bytes.Clone(),pts,at,_epoch,key,disposable);
+            var unit=new Unit(codec,takeOwnership?bytes:(byte[])bytes.Clone(),pts,at,_epoch,key,disposable,shape);
             _queue.Enqueue(unit);retained=true;_bytes+=bytes.Length;Monitor.PulseAll(_gate);return reason;
         }
     }

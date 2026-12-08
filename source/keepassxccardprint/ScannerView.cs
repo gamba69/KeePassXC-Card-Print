@@ -69,6 +69,7 @@ public sealed class ScannerView : UserControl
     private bool NetworkFailed=>Workspace==ScannerWorkspaceState.NetworkFailed;
     private CancellationTokenSource? _networkCancel;
     private Task? _networkTask;
+    private readonly CameraShutdown _cameraShutdown=new();
     private LiveVideoSetup.Session? _liveSetup;
     private string _networkDetail="";
     private NetworkCameraState _networkState=NetworkCameraState.Stopped;
@@ -672,8 +673,7 @@ public sealed class ScannerView : UserControl
         if(choice.Profile is null&&_settings.ScannerCameraName!=choice.Key){_settings.ScannerCameraName=choice.Key;_preferencesChanged?.Invoke();}
     }
     private VideoCharacteristics[] Characteristics()=>LocalIndex>=0&&LocalIndex<_descriptors.Length?_descriptors[LocalIndex].Characteristics:[];
-    private bool UsesSharpRtsp=>SelectedProfile?.UsesNativeVideoDecoder==true;
-    private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine+"\n"+p.WebRtc+"\n"+p.WebRtcCodec+"\n"+p.WebRtcSignalingMode;
+    private static string CodecKey(NetworkCameraProfile p)=>p.Id+"\n"+p.Address+"\n"+p.Engine;
     private string? CurrentStreamCodec=>SelectedProfile is { } p&&_codecProfileKey==CodecKey(p)?_streamCodec:null;
     private async Task StopCameraIfLive(){if(_cameraLive||NetworkLive)await ClearSource();}
     private async Task ManageCameras()
@@ -896,9 +896,42 @@ public sealed class ScannerView : UserControl
     }
     private async Task ClearSource()
     {
+        int stoppingGeneration=Interlocked.Increment(ref _generation)-1; _cameraLive = false; _frozen = false; Interlocked.Increment(ref _freezeEpoch);
+        var cancel=_networkCancel;var networkTask=_networkTask;_networkCancel=null;_networkTask=null;
+        var capture=_capture;_capture=null;
+        var setup=Interlocked.Exchange(ref _liveSetup,null);
+        // CancelAsync marks the token canceled before returning; don't wait for
+        // a pool worker before interrupting the native input. Calibration
+        // cleanup must not contend with a still-running decoder.
+        var cancellation=cancel?.CancelAsync()??Task.CompletedTask;
+        void StopStage(string stage)=>CameraLifecycleLog.Mark("camera "+stoppingGeneration+" / "+stage);
+        // CameraShutdown runs this on a dedicated teardown owner. Do not wait
+        // for an async continuation on the UI or on a saturated ThreadPool.
+        _cameraShutdown.Begin(()=>
+        {
+            try
+            {
+                try{StopStage("cancel callbacks wait");cancellation.GetAwaiter().GetResult();}
+                finally
+                {
+                    try{if(networkTask is not null){StopStage("network owner wait");networkTask.GetAwaiter().GetResult();}}
+                    finally{if(setup is not null){StopStage("calibration cancel");setup.Cancel();}}
+                }
+            }
+            finally
+            {
+                cancel?.Dispose();
+                if(capture is not null)
+                {
+                    try{StopStage("USB capture stop");capture.StopAsync().GetAwaiter().GetResult();}
+                    finally{StopStage("USB capture dispose");capture.Dispose();}
+                }
+                StopStage("teardown owner complete");
+            }
+            return Task.CompletedTask;
+        },cancel is not null||networkTask is not null||capture is not null||setup is not null);
         FlushCameraPreview();_cameraPreviewProfile=null;
         _videoRatesTimer.Stop();Interlocked.Exchange(ref _videoSession,null)?.End();
-        Interlocked.Increment(ref _generation); _cameraLive = false; _frozen = false; Interlocked.Increment(ref _freezeEpoch);
         CancelRegionGesture();
         _previewZoomAnchor=null;
         var panPointer=_previewPanPointer;_previewPanPointer=null;
@@ -907,23 +940,16 @@ public sealed class ScannerView : UserControl
         ResetSamples(); _quality = _analyzedQuality = null; _selectedBurstCount = 0;
         _searchRegion=null;_dashboard.Clear();
         _cameraIdentity = null; _focusControl = _exposureControl = null; _hardwareProbed = _hardwareError = false;
-        var cancel=_networkCancel;var networkTask=_networkTask;_networkCancel=null;_networkTask=null;
-        Volatile.Read(ref _liveSetup)?.Cancel();Volatile.Write(ref _liveSetup,null);
-        cancel?.Cancel();_networkState=NetworkCameraState.Stopped;_networkProtocol=_networkEngine=_networkFormat="";_networkTls=false;_networkRetries=0;
-        var capture = _capture; _capture = null;
+        _networkState=NetworkCameraState.Stopped;_networkProtocol=_networkEngine=_networkFormat="";_networkTls=false;_networkRetries=0;
         DropImage(); _pdf?.Dispose(); _pdf = null; _page = _rotation = 0; _zoom = 1;
         _networkEnded=false;_networkDecodeMs=null;_networkWidth=_networkHeight=0;_decoderStreamSample=null;_staticSource=_sourceError=_networkDetail="";
         _lastSeen.Clear(); _suppressed.Clear(); RenderSurface(); Localize(); UpdateControls();
-        if(networkTask is not null){try{await networkTask;}catch{}}cancel?.Dispose();
-        // A worker may have published its setup just as cancellation was requested.
-        // Clear that last publication after joining it, but never clear a newer capture.
-        if(_networkCancel is null)Volatile.Write(ref _liveSetup,null);
-        if (capture is not null)
+        if(!await _cameraShutdown.WaitAsync())
         {
-            try { await capture.StopAsync(); }
-            catch { }
-            finally { try { capture.Dispose(); } catch { } }
+            _sourceError=T("Остановка камеры не завершилась. Если ошибка сохраняется, перезапустите приложение. Журнал: camera-lifecycle.log.","Зупинка камери не завершилася. Якщо помилка зберігається, перезапустіть застосунок. Журнал: camera-lifecycle.log.","Camera shutdown did not complete. If the error persists, restart the application. Log: camera-lifecycle.log.");
+            UpdateStatus();UpdateControls();
         }
+        else if(_networkCancel is null)Volatile.Write(ref _liveSetup,null);
     }
     private async Task ToggleSelectedCamera()
     {
@@ -939,7 +965,7 @@ public sealed class ScannerView : UserControl
         var descriptor = _descriptors[selected]; var modes = descriptor.Characteristics;
         int mode = _modes.SelectedIndex;
         var characteristic = mode > 0 && mode <= modes.Length ? modes[mode - 1] : modes.OrderBy(c => Math.Abs((long)c.Width*c.Height - 1920L*1080)).First();
-        int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
+        int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected||_cameraShutdown.Pending)return;
         int generation = _generation; _cameraLive = true; _lastPreview = 0; _scanSequence = 0;
         var session=_videoJournal.Begin("USB / Media Foundation",generation);_videoSession=session;_videoRatesTimer.Start();
         try
@@ -961,33 +987,44 @@ public sealed class ScannerView : UserControl
             if((dialogOwner??Owner) is not { } owner)return;
             await FfmpegComponentDialog.Show(owner);if(!NetworkFfmpegManager.IsReady||!_active)return;
         }
-        int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected)return;
+        int expected=_generation+1;await ClearSource();if(!_active||_generation!=expected||_cameraShutdown.Pending)return;
         int generation=_generation;_cameraLive=true;_lastPreview=0;_scanSequence=0;RememberCamera();
         _cameraPreviewProfile=profile;
         _rotation=Math.Clamp(profile.PreviewRotation,0,3);
         _zoom=double.IsFinite(profile.PreviewZoom)?Math.Clamp(profile.PreviewZoom,.25,8):1;
         RenderSurface();
-        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"SIPSorcery":"libavformat";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
+        _networkDetail="";_networkProtocol=uri.Scheme.ToUpperInvariant();_networkEngine="libavformat";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var session=_videoJournal.Begin(_networkProtocol+" / "+_networkEngine,generation);_videoSession=session;_videoRatesTimer.Start();
         session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null);
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
         Localize();UpdateControls();
-        _networkTask=Task.Run(async ()=>
+        void StartStage(string stage)=>CameraLifecycleLog.Mark("camera "+generation+" / "+stage);
+        StartStage("start queued");
+        _networkTask=CameraNativeActivity.Start(()=>
         {
             try
             {
+                StartStage("network owner entered");
+                cancel.Token.ThrowIfCancellationRequested();
+                if(generation!=Volatile.Read(ref _generation))return;
                 VideoPreviewTarget.Current.Value=_videoPreviewTarget;
-                var setup=profile.UsesNativeVideoDecoder||uri.Scheme is "http" or "https"?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget):null;
+                var setup=profile.UsesNativeVideoDecoder||uri.Scheme is "http" or "https"?new LiveVideoSetup.Session(CodecKey(profile),profile.Fps,_videoPreviewTarget,cancel.Token,StartStage):null;
                 LiveVideoSetup.Current.Value=setup;
-                if(cancel.IsCancellationRequested)return;
+                if(cancel.IsCancellationRequested||generation!=Volatile.Read(ref _generation))return;
                 Volatile.Write(ref _liveSetup,setup);
-                await NetworkCameraSource.Run(profile,(bytes,sample)=>OnNetworkFrame(bytes,sample,generation),
+                if(cancel.IsCancellationRequested||generation!=Volatile.Read(ref _generation))
+                {Interlocked.CompareExchange(ref _liveSetup,null,setup);return;}
+                StartStage("network run enter");
+                NetworkCameraSource.Run(profile,(bytes,sample)=>OnNetworkFrame(bytes,sample,generation),
                     (state,retries)=>Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,state,retries)),cancel.Token,diagnostic:detail=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive){_networkDetail=detail;ShowNetworkState();}}),
-                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);UpdateControls();}}),journal:session);
+                    streamCodec:codec=>Dispatcher.UIThread.Post(()=>{if(generation==_generation&&NetworkLive&&(_streamCodec!=codec||_codecProfileKey!=CodecKey(profile))){_streamCodec=codec;_codecProfileKey=CodecKey(profile);UpdateControls();}}),journal:session).GetAwaiter().GetResult();
+                StartStage("network run returned");
             }
-            catch(Exception ex){session.Failure(NetworkCameraState.Error,NetworkCameraSource.SafeFailure(ex));Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,NetworkCameraState.Error,_networkRetries));}
+            catch(OperationCanceledException) when(cancel.IsCancellationRequested){StartStage("startup or network canceled");}
+            catch(Exception ex){StartStage("network owner failed");session.Failure(NetworkCameraState.Error,NetworkCameraSource.SafeFailure(ex));Dispatcher.UIThread.Post(()=>NetworkStateChanged(generation,NetworkCameraState.Error,_networkRetries));}
             finally
             {
+                StartStage("network owner exit");
                 Dispatcher.UIThread.Post(()=>
                 {
                     if(generation!=_generation||!NetworkLive||_networkEnded)return;
@@ -1026,7 +1063,6 @@ public sealed class ScannerView : UserControl
             if(SelectedProfile is { } profile)
                 engine=profile.ProtocolLabel switch
                 {
-                    "WebRTC"=>"SIPSorcery",
                     "SRT" or "RTSP" or "RTSPS" or "HTTP" or "HTTPS"=>"libavformat",
                     _=>""
                 };
@@ -1034,8 +1070,6 @@ public sealed class ScannerView : UserControl
         }
         _engineInfo.IsVisible=engine.Length>0;
         string text=engine.Length==0?"":T("Транспорт","Транспорт","Transport")+": "+engine;
-        if(_inputKind==ScannerInputKind.Camera&&SelectedProfile is { WebRtc:true } web)
-            text+="\n"+T("Сигнализация","Сигналізація","Signaling")+": WebRTC + "+web.WebRtcSignalingLabel;
         if(_engineInfo.Text!=text)_engineInfo.Text=text;
     }
     private async Task OpenLiveSetup()
@@ -1094,7 +1128,7 @@ public sealed class ScannerView : UserControl
         bool plain=(protocol is "HTTP" or "RTSP")||protocol=="SRT"&&!profile.SrtEncrypted;
         bool unverified=protocol=="RTSPS"&&profile.Engine=="ffmpeg";
         bool verified=!plain&&!unverified&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
-        string configured=protocol=="WebRTC"?"HTTPS + DTLS-SRTP":protocol=="SRT"?"SRT / AES":"TLS";
+        string configured=protocol=="SRT"?"SRT / AES":"TLS";
         string message=plain?T("Небезопасно","Небезпечно","Unsafe"):
             verified?T("Безопасно","Безпечно","Secure"):T("Неизв.","Невід.","Unknown");
         string detail=plain?T("Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Frames and credentials can be intercepted. Demo cards only."):
@@ -1130,15 +1164,12 @@ public sealed class ScannerView : UserControl
         string codec=(actual?.Source?.Codec??CurrentStreamCodec) switch{"H264"=>"H.264","H265"=>"HEVC Main","Main10"=>"HEVC Main10","JPEG"=>"JPEG","MJPEG"=>"MJPEG",_=>""};
         if(actual?.Active is { } active&&setup is not null)
         {
-            string decoder=active.Id=="skia-jpeg"?"SkiaSharp / CPU":active.Cpu is not null?"FFmpeg / CPU":setup.Label(active);
-            string config=active.Id=="skia-jpeg"||codec=="MJPEG"&&active.Cpu is not null
-                ?$"{active.JpegWorkers} {T("декод. кадров","декод. кадрів","frame decoders")}"+(active.Id=="libavcodec"&&active.Cpu is { } jpegPlan?$" / {jpegPlan.ColorWorkers} {T("пот. цвет","пот. колір","color threads")}":"")
-                :active.Cpu is { } plan
+            string decoder=active.Cpu is not null?"FFmpeg / CPU":setup.Label(active);
+            string config=active.Cpu is { } plan
                 ?$"{plan.Workers} {T("пот. декод.","пот. декод.","decode threads")} / {plan.ColorWorkers} {T("пот. цвет","пот. колір","color threads")}"
                 :LiveVideoSetupDialog.ReadbackLabel(active.Readback);
             format=string.Join(" · ",new[]{codec,decoder,config}.Where(s=>s.Length>0));
         }
-        else if(format.Contains("JPEG",StringComparison.OrdinalIgnoreCase))format="JPEG / MJPEG · SkiaSharp";
         _networkStatus.Text=T("Декодер","Декодер","Decoder")+": "+format;
         bool retrying=_networkState is NetworkCameraState.Connecting or NetworkCameraState.Retrying;
         ToolTip.SetTip(_networkStatus,protection+"\n"+_networkFormat+(_networkDecodeMs is { } ms?"\n"+T("Декодирование и BGRA","Декодування та BGRA","Decoding and BGRA")+$": {ms:F1} ms":"")+
@@ -1166,7 +1197,7 @@ public sealed class ScannerView : UserControl
         // wall-clock admission gate rejects valid 30 fps pictures under jitter.
         // The bounded latest-frame mailboxes handle UI/recognition overload.
         if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview)){ScannerPixels.ClearAndDispose(bitmap);return;}
-        QueuePreview(new PendingPreview(new ScannerPixels(bitmap),null,generation,epoch,now));
+        QueuePreview(new PendingPreview(new ScannerPixels(bitmap,releaseOnDispatcher:true),null,generation,epoch,now));
     }
     private bool ReservePreview(int generation,int epoch,long now)
     {
@@ -1343,7 +1374,8 @@ public sealed class ScannerView : UserControl
             bool first=_bitmap is null;
             if(_hits.Count>0)return;
             UpdateVideoPreviewTarget();
-            var bitmap=input.Pixels.PresentationBitmap;
+            var bitmap=input.Pixels.PreparedPresentationBitmap;
+            if(bitmap is null)return; // stale or not yet materialized; never wait on native rendering here
             bool reuse=false;
             if(_bitmap is WriteableBitmap existing&&existing.PixelSize.Width==bitmap.Width&&existing.PixelSize.Height==bitmap.Height)
             {CopyPreview(bitmap,existing);reuse=true;}
@@ -1381,15 +1413,16 @@ public sealed class ScannerView : UserControl
         }
         obsolete?.Dispose();oldDisplay?.Dispose();oldQuality?.Dispose();oldPresentation?.Dispose();
         Volatile.Write(ref _qualityReport,null);_shownQualityReport=null;
+        ScannerPixels? best,latest;
         lock (_sampleGate)
         {
-            _bestPixels?.Dispose();
-            _latestPixels?.Dispose();
+            best=_bestPixels;latest=_latestPixels;
             CryptographicOperations.ZeroMemory(_thumbnail);
             _bestPixels = _latestPixels = null; _bestQuality = _latestQuality = null;
             _thumbnail = []; _sampleCount = 0; _burstStarted = _latestSampleAt = _bestSampleAt = 0;
             Interlocked.Exchange(ref _lastRecognitionCompletedAt,0);
         }
+        best?.Dispose();latest?.Dispose();
     }
     private bool Current(int generation,int epoch) => _active && _cameraLive && !_frozen && generation == Volatile.Read(ref _generation) && epoch == Volatile.Read(ref _freezeEpoch);
     private void OnCameraFrame(PixelBufferScope scope, int generation)
@@ -1401,6 +1434,7 @@ public sealed class ScannerView : UserControl
     }
     private void SampleCamera(ScannerPixels pixels,int generation,int epoch,long receivedAt)
     {
+        ScannerPixels? retiredLatest=null,retiredBest=null,retiredBurst=null;
         ScannerPixels? selected=null;ScannerImageQuality? selectedQuality=null;int burst=0;
         try
         {
@@ -1424,20 +1458,20 @@ public sealed class ScannerView : UserControl
                 {CryptographicOperations.ZeroMemory(thumb);return;}
                 CryptographicOperations.ZeroMemory(_thumbnail); _thumbnail=thumb;
                 Volatile.Write(ref _qualityReport,new QualityReport(q,generation,epoch,receivedAt));
-                _latestPixels?.Dispose();_latestPixels=pixels.Share();_latestQuality=q;
+                retiredLatest=_latestPixels;_latestPixels=pixels.Share();_latestQuality=q;
                 long now=Environment.TickCount64;
                 bool sparse=_latestSampleAt!=0&&receivedAt-_latestSampleAt>=LiveVideoTiming.ScanIntervalMs;
                 _latestSampleAt=receivedAt;
                 // Retain only the best frame of a short, current burst, including while QR is busy.
                 if(_sampleCount>0&&(!LiveVideoTiming.ScanFresh(_burstStarted,now)||!LiveVideoTiming.ScanFresh(_bestSampleAt,now)))
-                {_bestPixels?.Dispose();_bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;}
+                {retiredBurst=_bestPixels;_bestPixels=null;_bestQuality=null;_sampleCount=0;_bestSampleAt=0;}
                 if(LiveVideoTiming.ScanFresh(receivedAt,now))
                 {
                     if(_sampleCount==0)_burstStarted=receivedAt;
                     // Prefer the newer frame when scores tie.
                     if(_bestQuality is null||q.Score>=_bestQuality.Score)
                     {
-                        _bestPixels?.Dispose();_bestPixels=pixels.Share();_bestQuality=q;_bestSampleAt=receivedAt;
+                        retiredBest=_bestPixels;_bestPixels=pixels.Share();_bestQuality=q;_bestSampleAt=receivedAt;
                     }
                     _sampleCount++;
                     if((LiveVideoTiming.ScanReady(_sampleCount,_burstStarted,now,sparse)||Interlocked.Read(ref _lastRecognitionCompletedAt)>=_burstStarted)&&!_busy&&
@@ -1458,7 +1492,7 @@ public sealed class ScannerView : UserControl
             }
         }
         catch{if(selected is not null){selected.Dispose();Interlocked.Exchange(ref _pending,0);}}
-        finally{pixels.Dispose();}
+        finally{retiredLatest?.Dispose();retiredBest?.Dispose();retiredBurst?.Dispose();pixels.Dispose();}
     }
     private void AnalyzeCamera(ScannerPixels pixels,int generation,int epoch,ScannerSensitivity mode,int sequence,ScannerImageQuality quality,int burst,LiveVideoSetup.Session? benchmark,long? trialRevision)
     {
@@ -1584,9 +1618,11 @@ public sealed class ScannerView : UserControl
         int gen=_generation; _quality=_analyzedQuality=quality; _selectedBurstCount=0;
         try
         {
-            // Display and deeply scan the same owned pixels; no encode/decode.
+            // Materialize full color off the dispatcher, including any FFmpeg lock.
             if(!_active||gen!=_generation||!_frozen)return;
-            var preview=CreatePreview(pixels.Bitmap);
+            var prepared=await Task.Run(()=>pixels.Bitmap);
+            if(!_active||gen!=_generation||!_frozen)return;
+            var preview=CreatePreview(prepared);
             DropImage();_bitmap=preview;_displayPixels=pixels.Share();RenderSurface();
             ResetPreviewStatusScope();_previewScanInProgress=true;UpdatePreviewStatus();
             using var result=await Task.Run(()=>DecodeBitmap(pixels.Bitmap,ScannerSensitivity.Maximum,false,0,Progress(gen,false),_searchRegion,pixels));

@@ -23,11 +23,9 @@ internal sealed class NetworkCameraProfile
     internal int OutputFps(int automatic=30)=>Fps==0?automatic:Fps;
     public int TimeoutSeconds { get; set; } = 10;
     public bool Reconnect { get; set; } = true;
-    public string Engine { get; set; } = "sharp";
+    public string Engine { get; set; } = "avformat";
+    // Serialized legacy marker: never reinterpret an old signaling endpoint as media.
     public bool WebRtc { get; set; }
-    public string WebRtcSignaling { get; set; } = "";
-    public string WebRtcCodec { get; set; } = "auto";
-    public string WebRtcCaCertificate { get; set; } = ""; // verified CA DER, base64; inside the device-local DPAPI profile
     public bool RtspUdp { get; set; } // plaintext RTSP only; never available for RTSPS
     public string SrtPassphrase { get; set; } = ""; // separate DPAPI-protected field, never part of the saved URL
     public int SrtLatencyMs { get; set; } = 500;
@@ -35,7 +33,7 @@ internal sealed class NetworkCameraProfile
     internal bool SrtEncrypted => Srt&&SrtPassphrase.Length>0;
     // Legacy engine identifiers remain readable; protocol now selects the sole transport.
     internal bool UsesFfmpeg => !WebRtc&&Engine is ("sharp" or "srt" or "avformat")&&Uri.TryCreate(Address,UriKind.Absolute,out var uri)&&(uri.Scheme is "http" or "https" or "rtsp" or "rtsps" or "srt");
-    internal bool UsesNativeVideoDecoder => WebRtc||UsesFfmpeg;
+    internal bool UsesNativeVideoDecoder => UsesFfmpeg;
     internal const int SrtMinPassphraseBytes=10, SrtMaxPassphraseBytes=80;
     internal enum SrtPassphraseIssue { None, TooShort, TooLong, InvalidCharacters }
     // SRTO_PASSPHRASE takes an explicit byte length; count UTF-8, not UTF-16 chars.
@@ -56,10 +54,7 @@ internal sealed class NetworkCameraProfile
         uri.Port is >=1 and <=65535&&uri.UserInfo.Length==0&&uri.Fragment.Length==0&&
         uri.Query.Length==0&&uri.AbsolutePath is "" or "/";
 
-    internal string ProtocolLabel => WebRtc ? "WebRTC" : Uri.TryCreate(Address,UriKind.Absolute,out var uri) ? uri.Scheme.ToUpperInvariant() : "?";
-    internal static bool IsGuardianEyeViewer(Uri uri) => uri.AbsolutePath.EndsWith("/ge/webrtc/",StringComparison.Ordinal);
-    internal string WebRtcSignalingMode => WebRtcSignaling=="guardian-eye"?"guardian-eye":"whep";
-    internal string WebRtcSignalingLabel => WebRtcSignalingMode=="guardian-eye"?"Guardian Eye (JSON ICE)":"WHEP";
+    internal string ProtocolLabel => WebRtc ? "WebRTC (retired)" : Uri.TryCreate(Address,UriKind.Absolute,out var uri) ? uri.Scheme.ToUpperInvariant() : "?";
 
     // Names are labels, never identities. Disambiguate only colliding display names.
     internal string DisplayName(IReadOnlyList<NetworkCameraProfile> profiles)
@@ -69,13 +64,7 @@ internal sealed class NetworkCameraProfile
         if(peers.Length<2)return Name;
         int index=Array.FindIndex(peers,p=>p.Id==Id);
         if(index<0)return Name;
-        string codec=WebRtc?(WebRtcCodec switch{"h264"=>" · H.264","h265"=>" · H.265",_=>""}):"";
-        return $"{Name}{codec} · #{index+1}";
-    }
-
-    internal NetworkCameraProfile WithWebRtcCodec(string codec)
-    {
-        var copy=(NetworkCameraProfile)MemberwiseClone();copy.WebRtcCodec=codec;return copy;
+        return $"{Name} · #{index+1}";
     }
 
     // Consent is scoped to the endpoint and the transport's security class,
@@ -95,28 +84,22 @@ internal sealed class NetworkCameraProfile
             parsed.HostNameType == UriHostNameType.Unknown || parsed.Port == 0 || Fps is < 0 or > 30 || TimeoutSeconds is < 3 or > 60 ||
             User.Any(char.IsControl) || Password.Any(char.IsControl) || (User.Length == 0 && Password.Length > 0) ||
             User.Contains(':') || (parsed.Scheme is "http" or "rtsp") && !AllowPlaintext) return false;
-        if (Engine is not ("sharp" or "srt" or "avformat")) return false;
+        if (WebRtc||Engine is not ("sharp" or "srt" or "avformat")) return false;
         if (parsed.Scheme=="srt")
         {
             // Only a caller endpoint; never allow URI options to override encryption or mode.
-            if(WebRtc||Engine is not ("srt" or "avformat")||!ValidSrtEndpoint(parsed)||
+            if(Engine is not ("srt" or "avformat")||!ValidSrtEndpoint(parsed)||
                 User.Length!=0||Password.Length!=0||RtspUdp||
-                Pin.Length!=0||CaFile.Length!=0||WebRtcCaCertificate.Length!=0||
+                Pin.Length!=0||CaFile.Length!=0||
                 SrtLatencyMs is <20 or >10000||!ValidSrtPassphrase(SrtPassphrase))return false;
         }
         else if(SrtPassphrase.Length!=0||Engine=="srt")return false;
-        if (WebRtcCodec is not ("auto" or "h264" or "h265")) return false;
-        if (WebRtcSignaling is not ("" or "whep" or "guardian-eye")) return false;
-        if (WebRtc && WebRtcSignaling.Length==0) return false;
-        if (WebRtc && WebRtcSignalingMode=="guardian-eye" && !IsGuardianEyeViewer(parsed)) return false;
-        if (WebRtc && (parsed.Scheme != "https" || AllowPlaintext || RtspUdp || Engine != "sharp")) return false;
-        if (WebRtcCaCertificate.Length != 0 && (!WebRtc || !WebRtcNetworkCameraSource.ValidStoredCa(WebRtcCaCertificate,Pin))) return false;
         if (RtspUdp && parsed.Scheme != "rtsp") return false;
         // Preserve a legacy fingerprint for explicit re-enrollment. The native
         // input refuses it until converted to a confirmed trust anchor.
         if (Pin.Length != 0 && (parsed.Scheme is not ("https" or "rtsps") || Pin.Length != 64 || !Pin.All(Uri.IsHexDigit))) return false;
         if (Pin.Length != 0 && CaFile.Length != 0) return false;
-        if (CaFile.Length != 0 && (WebRtc||parsed.Scheme is not ("https" or "rtsps") || !Path.IsPathFullyQualified(CaFile) || !File.Exists(CaFile))) return false;
+        if (CaFile.Length != 0 && (parsed.Scheme is not ("https" or "rtsps") || !Path.IsPathFullyQualified(CaFile) || !File.Exists(CaFile))) return false;
         uri = parsed;
         return true;
     }

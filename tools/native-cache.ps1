@@ -116,34 +116,12 @@ function Clear-KpcBuildTree([string]$Root) {
 
 function Add-KpcTiming([string]$Name, [string]$Status, [System.Diagnostics.Stopwatch]$Watch) {
     $Watch.Stop()
-    $script:kpcTimings.Add([pscustomobject]@{Stage=$Name; Status=$Status; Seconds=[Math]::Round($Watch.Elapsed.TotalSeconds,2)})
+    Write-Host ('[{0}] {1} ({2:N1} s)' -f $Status, $Name, $Watch.Elapsed.TotalSeconds)
 }
 
 function Show-KpcTimings([System.Diagnostics.Stopwatch]$Total) {
     $Total.Stop()
-    Write-Host ''
-    Write-Host 'BUILD PERFORMANCE' -ForegroundColor Cyan
-    $script:kpcTimings | Format-Table Stage, Status, Seconds -AutoSize | Out-Host
-    $hits = @($script:kpcTimings | Where-Object { $_.Status -eq 'CACHED' }).Count
-    $built = @($script:kpcTimings | Where-Object { $_.Status -eq 'BUILT' -and $_.Stage -ne 'Native AOT publish' }).Count
-    Write-Host "NATIVE CACHE: $hits hit(s), $built built component(s)"
-    Write-Host ('TOTAL WALL CLOCK: {0:N1} s (overlapping stage times are not additive)' -f $Total.Elapsed.TotalSeconds) -ForegroundColor Cyan
-}
-
-function Get-KpcCompileBudget {
-    $n = 0
-    if ([int]::TryParse($env:KPC_WORKER_THREADS, [ref]$n) -and $n -gt 0) { return $n }
-    return [Math]::Max(1, [Environment]::ProcessorCount)
-}
-
-function Invoke-KpcCmakeCompile([string]$Cmake, [string]$Build, [string[]]$Targets) {
-    # One MSBuild project at a time; MSVC MultiToolTask schedules source files.
-    # Do not multiply project-level /m by compiler-level /MP.
-    $n = Get-KpcCompileBudget
-    & $Cmake --build $Build --config Release --target @Targets --parallel 1 -- `
-        /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true `
-        "/p:MultiProcMaxCount=$n" "/p:CL_MPCount=$n" /nodeReuse:false
-    if ($LASTEXITCODE -ne 0) { throw "CMake Release build failed: $($Targets -join ', ')" }
+    Write-Host ('Total elapsed: {0:N1} s' -f $Total.Elapsed.TotalSeconds)
 }
 
 function Get-KpcVerifiedDownload([string]$Url, [string]$Path, [string]$Sha256) {
@@ -200,17 +178,13 @@ exit /b 0
     $instances = @(& $VsWhere -all -products '*' -format json | Out-String | ConvertFrom-Json)
     $instance = $instances | Where-Object { $_.installationPath -eq $VsInstall } | Select-Object -First 1
     if ($null -eq $instance) { throw 'Cannot determine Visual Studio installation version.' }
-    $cmake = Join-Path $VsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-    if (-not (Test-Path -LiteralPath $cmake)) { $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source }
-    $cmakeVersion = (& $cmake --version | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine CMake version.' }
-    $parts = @('win-x64', [string]$instance.installationVersion, $values['VCTOOLS'], $values['SDK'], $values['UCRT'], $cmakeVersion)
+    $parts = @('win-x64', [string]$instance.installationVersion, $values['VCTOOLS'], $values['SDK'], $values['UCRT'])
     foreach ($tool in @('cl.exe','link.exe','lib.exe')) {
         $path = Join-Path $values['VCDIR'] ('bin\Hostx64\x64\' + $tool)
         $parts += (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
     # Do not reuse artifacts if extra compiler/linker flags change.
-    foreach ($name in @('CL','_CL_','LINK','_LINK_','CFLAGS','CXXFLAGS','LDFLAGS','CMAKE_TOOLCHAIN_FILE','VCPKG_FEATURE_FLAGS')) {
+    foreach ($name in @('CL','_CL_','LINK','_LINK_','CFLAGS','CXXFLAGS','LDFLAGS')) {
         $parts += $name + '=' + [Environment]::GetEnvironmentVariable($name)
     }
     return (Get-KpcTextHash ($parts -join "`n"))

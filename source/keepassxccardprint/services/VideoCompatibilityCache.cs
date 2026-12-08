@@ -106,9 +106,9 @@ internal static class VideoCompatibilityCache
             }
             // Check registration once per decoder interface for this codec. Never
             // turn a runtime access/lease error into a permanent incompatibility.
-            if(source.Codec=="MJPEG"&&!NetworkFfmpegManager.IsReady)
+            if(!NetworkFfmpegManager.IsReady&&!FfmpegRuntime.IsValidation)
             {
-                foreach(var c in plans.Where(c=>c.Id!="skia-jpeg"&&!blocked.ContainsKey(c)))blocked[c]="compat-preflight / FFmpeg runtime unavailable";
+                foreach(var c in plans.Where(c=>!blocked.ContainsKey(c)))blocked[c]="compat-preflight / FFmpeg runtime unavailable";
                 return blocked;
             }
             try
@@ -116,7 +116,7 @@ internal static class VideoCompatibilityCache
                 using var runtime=FfmpegRuntime.OpenInstalled();
                 string codec=source.Codec switch{"H264"=>"h264","MJPEG"=>"mjpeg",_=>"hevc"};
                 var issues=new Dictionary<string,string?>();
-                foreach(var c in plans.Where(c=>c.Id!="skia-jpeg"&&!blocked.ContainsKey(c)))
+                foreach(var c in plans.Where(c=>!blocked.ContainsKey(c)))
                 {
                     var entry=VideoHardwareRegistry.Find(c.Id);string id=entry?.Key??"cpu";
                     if(!issues.TryGetValue(id,out var issue))issues[id]=issue=runtime.CompatibilityIssue(codec,entry);

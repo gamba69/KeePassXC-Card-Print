@@ -120,8 +120,9 @@ and their OFL licenses are included in this repository; no font downloads occur.
 
 A local `build.bat` publishes the runnable application to `publish/` and the
 verified portable ZIP plus SHA-256 to `dist/` (both excluded from Git).
-It uses Native AOT and reuses unchanged native libraries, skipping functional
-self-tests. Use `build.bat release` for all tests, `build.bat clean` to rebuild
+It uses Native AOT, runs all tests by default, and streams the ordinary compiler
+and test logs to the console. Use `build.bat fast` to skip functional tests,
+`build.bat release` for the full default build, `build.bat clean` to rebuild
 from scratch, and `clean.bat` to delete generated files without building.
 GitHub Actions automatically builds and tests pushes and pull requests on
 Windows; releases are created and published only through the separate manual

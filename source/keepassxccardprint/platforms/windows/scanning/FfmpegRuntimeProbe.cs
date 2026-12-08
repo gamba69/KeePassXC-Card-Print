@@ -73,9 +73,8 @@ internal static class FfmpegRuntimeProbe
                 }
                 using var runtime=FfmpegRuntime.OpenInstalled();
                 foreach(var entry in VideoHardwareRegistry.Interfaces.Where(e=>e.Implemented))
-                foreach(string codec in new[]{"h264","hevc","mjpeg"})
+                foreach(string codec in new[]{"h264","hevc"})
                 {
-                    if(codec=="mjpeg"&&!LiveVideoSetup.JpegHardware(entry))continue;
                     var issue=runtime.CompatibilityIssue(codec,entry);
                     report.AppendLine(issue is null?"REGISTERED: "+entry.Key+" / "+codec:"WARN: "+entry.Key+" / "+codec+" / "+issue);
                     report.AppendLine(FfmpegComparison.Line("registration/"+entry.Key+"/"+codec,"Registration / "+entry.Label+" / "+codec,issue is null?"pass":"fail",issue??""));
@@ -86,7 +85,7 @@ internal static class FfmpegRuntimeProbe
                 var candidate=VideoDecoderManager.Candidates().FirstOrDefault(c=>c.Id==candidateId&&c.Hardware&&c.IsAvCodec)??throw new InvalidDataException("Unknown GPU candidate.");
                 foreach(var (codec,label,units,profile) in Fixtures())
                 {
-                    if(codec=="MJPEG"&&!LiveVideoSetup.JpegHardware(candidate.Interface))continue;
+                    if(codec=="MJPEG")continue;
                     foreach(var mode in candidate.Interface!.Readbacks().Where(candidate.Interface!.CanTest))
                     {
                         string prefix=candidate.Label+" / "+label+" / "+mode;
@@ -172,7 +171,7 @@ internal static class FfmpegRuntimeProbe
             if(detail.Length>1000)detail=detail[..1000];
             foreach(var (codec,label,_,_) in Fixtures())
             {
-                if(codec=="MJPEG"&&!LiveVideoSetup.JpegHardware(c.Interface))continue;
+                if(codec=="MJPEG")continue;
                 foreach(var mode in c.Interface!.Readbacks().Where(c.Interface!.CanTest))
                 {
                     string key="decode/"+c.Id+"/"+label+"/"+mode;

@@ -31,17 +31,11 @@ try {
         try {
             $names = @($archive.Entries | ForEach-Object { $_.FullName })
             foreach ($required in @('KeePassXCCardPrint.exe', 'KpcXpsBridge.dll',
-                'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'KpcVideoBridge.dll', 'KpcSrtBridge.dll')) {
+                'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'KpcVideoBridge.dll')) {
                 if ($names -cnotcontains $required) { throw "Missing packaged file: $required" }
             }
-            $noticeEntry = $archive.GetEntry('THIRD_PARTY_NOTICES.md')
-            $noticeReader = [System.IO.StreamReader]::new($noticeEntry.Open())
-            try { $noticeText = $noticeReader.ReadToEnd() }
-            finally { $noticeReader.Dispose() }
-            foreach ($requiredNotice in @('## SRT dependency - libsrt',
-                '## SRT dependency - openssl', 'tools/build-srt.ps1',
-                'ed403b337098c6dab8fbdf4dfdba9ec89612eb27')) {
-                if (-not $noticeText.Contains($requiredNotice)) { throw "Missing video license/source notice: $requiredNotice" }
+            foreach ($retired in @('KpcSrtBridge.dll','KpcSrtBridgeSmoke.exe','srt-notices.txt','KpcVendorVideo.dll','libde265.dll','libvpl.dll')) {
+                if ($names -contains $retired) { throw "Retired video artifact in release: $retired" }
             }
             $fontEntries = @($names | Where-Object { $_ -match '^fonts/[^/]+[.]ttf$' })
             if ($fontEntries.Count -ne 8) {

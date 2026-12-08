@@ -116,8 +116,7 @@ internal static class UpdateSelfTests
                 using(var archive=ZipFile.Open(source,ZipArchiveMode.Create))
                 {
                     foreach(var f in new[]{"KeePassXCCardPrint.exe","KpcXpsBridge.dll","README.md",
-                        "LICENSE","THIRD_PARTY_NOTICES.md","KpcVideoBridge.dll",
-                        "KpcVendorVideo.dll","libde265.dll","libvpl.dll","KpcSrtBridge.dll"})Add(archive,f,"new "+f);
+                        "LICENSE","THIRD_PARTY_NOTICES.md","KpcVideoBridge.dll"})Add(archive,f,"new "+f);
                     for(int i=0;i<8;i++)
                     {
                         Add(archive,$"fonts/test{i}.ttf","font "+i);
@@ -129,7 +128,7 @@ internal static class UpdateSelfTests
                 File.WriteAllText(Path.Combine(stage,"verified.txt"),"7.0.0");
                 WindowsUpdateService.WritePayloadManifest(stage);
                 WindowsUpdateService.VerifyPayloadManifest(stage);
-                Require(WindowsUpdateService.ReadManifest(Path.Combine(stage,"files.txt")).Count==26);
+                Require(WindowsUpdateService.ReadManifest(Path.Combine(stage,"files.txt")).Count==22);
             });
             Test("result journal stays installation-specific and is consumed once",()=>
             {
@@ -174,10 +173,10 @@ internal static class UpdateSelfTests
                 var progress=new List<UpdateOperationProgress>();
                 WindowsUpdateService.ApplyVerifiedFiles(stage,target,updateRoot,
                     onProgress:progress.Add);
-                Require(progress.Count==26);
+                Require(progress.Count==22);
                 Require(progress[^1].Percent==90);
-                Require(File.Exists(Path.Combine(target,"libde265.dll")));
-                Require(File.Exists(Path.Combine(target,"KpcSrtBridge.dll")));
+                Require(!File.Exists(Path.Combine(target,"libde265.dll")));
+                Require(!File.Exists(Path.Combine(target,"KpcSrtBridge.dll")));
                 Require(File.Exists(Path.Combine(target,"THIRD_PARTY_NOTICES.md")));
                 Require(progress.Any(x=>x.Detail.StartsWith("fonts/licenses/",StringComparison.Ordinal)));
                 Require(File.ReadAllText(Path.Combine(target,"database.kdbx"))=="SECRET");

@@ -6,17 +6,19 @@ namespace KeePassXCCardPrint.Services;
 // preview and recognition workers. Each lease can be disposed independently.
 internal sealed class ScannerPixels : IDisposable
 {
-    private sealed class Storage(SKBitmap bitmap)
+    private sealed class Storage(SKBitmap bitmap,bool releaseOnDispatcher)
     {
         internal readonly SKBitmap Bitmap=bitmap;
+        internal readonly bool ReleaseOnDispatcher=releaseOnDispatcher;
         internal int References=1;
     }
     private Storage? _storage;
-    internal ScannerPixels(SKBitmap bitmap)=>_storage=new Storage(bitmap);
+    internal ScannerPixels(SKBitmap bitmap,bool releaseOnDispatcher=false)=>_storage=new Storage(bitmap,releaseOnDispatcher);
     private ScannerPixels(Storage storage)=>_storage=storage;
     internal SKBitmap AnalysisBitmap=>_storage?.Bitmap??throw new ObjectDisposedException(nameof(ScannerPixels));
     internal SKBitmap Bitmap=>DeferredVideoPicture.Full(AnalysisBitmap);
     internal SKBitmap PresentationBitmap=>DeferredVideoPicture.Preview(AnalysisBitmap);
+    internal SKBitmap? PreparedPresentationBitmap=>DeferredVideoPicture.PreparedPreview(AnalysisBitmap);
     internal bool HasDeferred=>DeferredVideoPicture.Has(AnalysisBitmap);
     // Share only while the caller owns a live lease (or under the sample lock).
     internal ScannerPixels Share()
@@ -28,7 +30,12 @@ internal sealed class ScannerPixels : IDisposable
     public void Dispose()
     {
         var storage=Interlocked.Exchange(ref _storage,null);
-        if(storage is not null&&Interlocked.Decrement(ref storage.References)==0)ClearAndDispose(storage.Bitmap);
+        if(storage is null||Interlocked.Decrement(ref storage.References)!=0)return;
+        // Final native release may enter FFmpeg or its runtime lease. Keep it
+        // away from the dispatcher for live camera leases only.
+        if(storage.ReleaseOnDispatcher&&DeferredVideoPicture.Has(storage.Bitmap)&&Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            _=Task.Run(()=>ClearAndDispose(storage.Bitmap));
+        else ClearAndDispose(storage.Bitmap);
     }
     internal static unsafe void ClearAndDispose(SKBitmap bitmap)
     {

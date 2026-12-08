@@ -36,7 +36,12 @@ internal static partial class WindowsVideoAdapters
         catch(Exception ex) when(ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {return $"D3D12 diagnostic export unavailable / HRESULT=0x{ex.HResult:X8}";}
     }
-    internal static unsafe string AdapterInventory()
+    // DXGI may enter the display driver. Do not enumerate adapters on every
+    // camera start or fingerprint calculation. A process has one stable snapshot.
+    private static readonly CameraHardwareSnapshot InventoryCache=new(ReadAdapterInventory,2000,
+        stage=>CameraLifecycleLog.Mark("hardware inventory / "+stage));
+    internal static string AdapterInventory()=>InventoryCache.Get();
+    private static unsafe string ReadAdapterInventory()
     {
         try{var buffer=new char[8192];int hr;fixed(char* p=buffer)hr=ReadAdapters(p,(uint)buffer.Length);
             int end=Array.IndexOf(buffer,'\0');return hr<0?"":new string(buffer,0,end<0?buffer.Length:end);}

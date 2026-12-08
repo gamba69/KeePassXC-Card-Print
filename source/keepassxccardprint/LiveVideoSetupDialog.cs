@@ -60,8 +60,6 @@ internal static class LiveVideoSetupDialog
     {
         if(c is null)return T("Не назначен","Не призначено","Not assigned");
         var name=inventory.FirstOrDefault(x=>x.Id==c.Id)?.Label??c.Id;
-        if(c.Id=="skia-jpeg"||c.JpegParallel>0)return name+" · "+c.JpegWorkers+" "+T("декод. кадров","декод. кадрів","frame decoders")+
-            (c.Id=="libavcodec"&&c.Cpu is { } jpegPlan?" · "+T("цвет","колір","color")+" "+jpegPlan.ColorWorkers:"");
         if(c.Cpu is { } p)return name+" · "+(p.Mode==1?T("кадры","кадри","frame"):p.Mode==2?T("срезы","зрізи","slice"):T("кадры + срезы","кадри + зрізи","frame + slice"))+" · "+T("декод.","декод.","decode")+" "+p.Workers+" · "+T("цвет","колір","color")+" "+p.ColorWorkers;
         return name+" · "+ReadbackLabel(c.Readback);
     }

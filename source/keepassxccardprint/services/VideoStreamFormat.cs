@@ -10,7 +10,7 @@ internal static class VideoStreamFormat
         {
             foreach(var nal in AnnexBUnits.Split(unit))
             {
-                if(SharpNetworkCameraSource.NalType(nal,hevc)!=(hevc?33:7))continue;
+                if(VideoNalUnits.NalType(nal,hevc)!=(hevc?33:7))continue;
                 return Parse(nal.Span,hevc);
             }
         }

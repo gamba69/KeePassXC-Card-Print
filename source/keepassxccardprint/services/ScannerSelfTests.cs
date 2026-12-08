@@ -39,16 +39,9 @@ internal static class ScannerSelfTests
                 Require(NetworkCameraSource.ShouldReconnect(true,state)&&!NetworkCameraSource.ShouldReconnect(false,state),"Network retry policy: "+state);
             foreach(var state in new[]{NetworkCameraState.Authentication,NetworkCameraState.Certificate,NetworkCameraState.DecoderMissing,NetworkCameraState.SystemCodecMissing,NetworkCameraState.VideoInitializationFailed,NetworkCameraState.VideoDecodeFailed,NetworkCameraState.Unsupported})
                 Require(!NetworkCameraSource.ShouldReconnect(true,state),"Terminal network failure: "+state);
-            // The native compiler must retain normal logging without a dynamic configuration adapter.
-            Require(Common.Logging.LogManager.Adapter is Common.Logging.Simple.NoOpLoggerFactoryAdapter,
-                "Common.Logging default adapter is AOT-safe and silent");
-            var mdnsLogger=Common.Logging.LogManager.GetLogger(typeof(ScannerSelfTests));
-            Require(!mdnsLogger.IsDebugEnabled&&!mdnsLogger.IsInfoEnabled,
-                "Common.Logging logger works without reflection-based configuration");
-            WebRtcNetworkCameraSource.SignalingSelfTest();
             var sameNameCameras=new List<NetworkCameraProfile>{
-                new(){Id="00000000000000000000000000000001",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcSignaling="whep",WebRtcCodec="h264"},
-                new(){Id="00000000000000000000000000000002",Name="Same",Address="https://127.0.0.1/demo",WebRtc=true,WebRtcSignaling="whep",WebRtcCodec="h265"}};
+                new(){Id="00000000000000000000000000000001",Name="Same",Address="https://127.0.0.1/demo"},
+                new(){Id="00000000000000000000000000000002",Name="Same",Address="https://127.0.0.1/demo"}};
             var sameNameJson=System.Text.Json.JsonSerializer.Serialize(sameNameCameras,NetworkCameraJson.Default.ListNetworkCameraProfile);
             var roundTrip=System.Text.Json.JsonSerializer.Deserialize(sameNameJson,NetworkCameraJson.Default.ListNetworkCameraProfile)!;
             Require(roundTrip.Count==2&&roundTrip.All(p=>p.Validate(out _))&&roundTrip[0].Id!=roundTrip[1].Id,"Duplicate camera names and URLs retain distinct IDs");
@@ -161,7 +154,7 @@ internal static class ScannerSelfTests
             }
             // Network source contract: profile policy, split JPEG/MJPEG and concatenated PNGs.
             var profile=new NetworkCameraProfile{Name="Synthetic",Address="rtsp://127.0.0.1:8554/demo"};
-            Require(profile.Engine=="sharp"&&profile.UsesFfmpeg,"legacy RTSP uses libavformat");
+            Require(profile.Engine=="avformat"&&profile.UsesFfmpeg,"legacy RTSP uses libavformat");
             var srt=new NetworkCameraProfile{Name="SRT",Address="srt://127.0.0.1:9000",Engine="srt"};
             Require(srt.Validate(out _)&&!srt.SrtEncrypted&&srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"legacy SRT uses libavformat");
             srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
@@ -212,15 +205,14 @@ internal static class ScannerSelfTests
             srt.Address="srt://127.0.0.1:9000";srt.SrtLatencyMs=0;Require(!srt.Validate(out _),"SRT latency limits");
             srt.SrtLatencyMs=500;srt.Engine="sharp";Require(!srt.Validate(out _),"SRT rejects RTSP engine");
             srt.Engine="srt";srt.Address="rtsp://127.0.0.1:9000";srt.AllowPlaintext=true;Require(!srt.Validate(out _),"RTSP rejects SRT engine");
-            VerifySynthetic("SRT demux",SrtDemuxSelfTests.Run);
-            VerifySynthetic("Independent video frames",IndependentVideoFrameSelfTests.Run);
+            VerifySynthetic("Camera shutdown",CameraShutdown.Verify);
             VerifySynthetic("Pixel operations",LivePixelOps.Verify);
             VerifySynthetic("Video timestamps",VideoTimestampUnwrapper.Verify);
             VerifySynthetic("Video governor",NativeVideoGovernor.Verify);
             VerifySynthetic("Access unit info",VideoAccessUnitInfo.Verify);
             VerifySynthetic("FFmpeg frame ABI",AvCodecVideoDecoder.VerifyLayout);
             VerifySynthetic("FFmpeg input ABI",AvFormatNetworkCameraSource.VerifyLayout);
-            using(var ownedQueue=new SrtAccessUnitQueue())
+            using(var ownedQueue=new VideoAccessUnitQueue())
             {
                 byte[] owned=[0,0,1,0x65,0x11];
                 ownedQueue.Offer("H264",owned,0,0,true,takeOwnership:true);
@@ -238,7 +230,7 @@ internal static class ScannerSelfTests
             VerifySynthetic("Live video setup",LiveVideoSetup.Verify);
             VerifySynthetic("Video SPS",VideoStreamFormat.Verify);
             VerifySynthetic("Video bitmap and luma",VideoBitmapBuffer.Verify);
-            using(var wakeQueue=new SrtAccessUnitQueue())
+            using(var wakeQueue=new VideoAccessUnitQueue())
             {
                 wakeQueue.Offer("H264",new byte[]{0,0,0,1,0x65,0x80},0,Environment.TickCount64,true);
                 wakeQueue.WakeConsumer();
@@ -260,18 +252,18 @@ internal static class ScannerSelfTests
             Require(avformatProfile.Validate(out _)&&avformatProfile.UsesFfmpeg,"AVFormat HTTPS legacy fingerprint retained");
             avformatProfile.Pin="";Require(avformatProfile.Validate(out _),"AVFormat HTTPS system trust");
             avformatProfile.Address="rtsps://127.0.0.1:322/demo";Require(avformatProfile.Validate(out _)&&avformatProfile.UsesFfmpeg,"AVFormat RTSPS system trust");
-            avformatProfile.Address="https://127.0.0.1/demo";avformatProfile.WebRtc=true;avformatProfile.WebRtcSignaling="whep";Require(!avformatProfile.Validate(out _),"AVFormat cannot replace WebRTC signaling");
-            avformatProfile.Engine="sharp";Require(avformatProfile.Validate(out _)&&!avformatProfile.UsesFfmpeg,"WebRTC retains SIPSorcery");
+            avformatProfile.Address="https://127.0.0.1/demo";avformatProfile.WebRtc=true;Require(!avformatProfile.Validate(out _),"AVFormat cannot replace WebRTC signaling");
+            avformatProfile.Engine="sharp";Require(!avformatProfile.Validate(out _)&&!avformatProfile.UsesFfmpeg,"Retired WebRTC profile never opens as HTTPS");
             profile.Engine="ffmpeg";Require(!profile.Validate(out _),"FFmpeg cannot silently discard RTSPS pin");
             profile.Pin="";profile.AllowPlaintext=false;Require(!profile.Validate(out _),"FFmpeg unverified transport requires explicit consent");
             profile.AllowPlaintext=true;Require(!profile.Validate(out _),"Retired CLI rejected even with consent");profile.Engine="sharp";
-            var annex=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0x65,0x11}],[new byte[]{0x67,0x22}]);
+            var annex=VideoNalUnits.Assemble("H264",[new byte[]{0x65,0x11}],[new byte[]{0x67,0x22}]);
             Require(annex.SequenceEqual(new byte[]{0,0,0,1,0x67,0x22,0,0,0,1,0x65,0x11}),"Annex B keyframe with SDP parameter sets");
-            var alreadyPrefixed=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0,0,0,1,0x65,0x11}],[new byte[]{0,0,1,0x67,0x22}]);
-            Require(alreadyPrefixed.SequenceEqual(annex),"SharpRTSP Annex B segment is not prefixed twice");
-            var inBand=SharpNetworkCameraSource.Assemble("H265",[new byte[]{0,0,0,1,0x42,1,0x21},new byte[]{0,0,1,0x26,1,0x22}],[new byte[]{0x40,1,0x11},new byte[]{0x42,1,0x99},new byte[]{0x44,1,0x33}]);
+            var alreadyPrefixed=VideoNalUnits.Assemble("H264",[new byte[]{0,0,0,1,0x65,0x11}],[new byte[]{0,0,1,0x67,0x22}]);
+            Require(alreadyPrefixed.SequenceEqual(annex),"Annex B segment is not prefixed twice");
+            var inBand=VideoNalUnits.Assemble("H265",[new byte[]{0,0,0,1,0x42,1,0x21},new byte[]{0,0,1,0x26,1,0x22}],[new byte[]{0x40,1,0x11},new byte[]{0x42,1,0x99},new byte[]{0x44,1,0x33}]);
             var nals=AnnexBUnits.Split(inBand);
-            Require(nals.Count==4&&nals.Select(n=>SharpNetworkCameraSource.NalType(n,true)).SequenceEqual(new[]{32,33,34,19})&&nals[1].Span[2]==0x21,"HEVC in-band parameter precedence and canonical order");
+            Require(nals.Count==4&&nals.Select(n=>VideoNalUnits.NalType(n,true)).SequenceEqual(new[]{32,33,34,19})&&nals[1].Span[2]==0x21,"HEVC in-band parameter precedence and canonical order");
             Require(AdaptiveVideoDecoder.Inspect(inBand,true).Key,"prefixed HEVC keyframe detection");
             Require(VideoDecoderManager.Candidates().All(c=>c.IsAvCodec),"FFmpeg-only inventory");
             Require(VideoDecoderManager.ValidId("libavcodec")&&!VideoDecoderManager.ValidId("auto")&&!VideoDecoderManager.ValidId("mf-gpu-0-1234"),"only current decoder IDs accepted");
@@ -291,10 +283,8 @@ internal static class ScannerSelfTests
             Require(!NetworkCameraProfile.ConsentScopeChanged("rtsp://127.0.0.1/demo","sharp","rtsp://127.0.0.1/demo","ffmpeg"),"same plaintext endpoint retains consent");
             Require(NetworkCameraProfile.ConsentScopeChanged("rtsps://127.0.0.1/demo","sharp","rtsps://127.0.0.1/demo","ffmpeg"),"changed TLS trust requires consent");
             Require(NetworkCameraProfile.ConsentScopeChanged("rtsp://127.0.0.1/demo","sharp","rtsp://127.0.0.2/demo","sharp"),"changed endpoint requires consent");
-            var delta=SharpNetworkCameraSource.Assemble("H264",[new byte[]{0x41,0x22}],[new byte[]{0x67}]);
+            var delta=VideoNalUnits.Assemble("H264",[new byte[]{0x41,0x22}],[new byte[]{0x67}]);
             Require(delta.SequenceEqual(new byte[]{0,0,0,1,0x41,0x22}),"Annex B predictive frame without repeated parameter sets");
-            var jpegJoin=SharpNetworkCameraSource.Assemble("JPEG",[new byte[]{0xff,0xd8},new byte[]{0xff,0xd9}],[]);
-            Require(jpegJoin.SequenceEqual(new byte[]{0xff,0xd8,0xff,0xd9}),"RTP JPEG assembly");
             // Construct synthetic user-info at runtime so the repository privacy guard
             // does not mistake a deliberately invalid test URL for leaked credentials.
             var credentialUri=new UriBuilder("https://127.0.0.1/demo")
@@ -311,76 +301,21 @@ internal static class ScannerSelfTests
                 Require(NetworkCameraSource.CertificateMatches(cert,fingerprint,System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors),"explicit exact HTTPS pin");
                 Require(!NetworkCameraSource.CertificateMatches(cert,new string('0',64),System.Net.Security.SslPolicyErrors.None),"changed pin fails even if PKI succeeds");
                 Require(!NetworkCameraSource.CertificateMatches(cert,"",System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors),"untrusted certificate rejected by default");
-                var secure=new NetworkCameraProfile{Address="rtsps://127.0.0.1:322/demo",Name="Synthetic",Pin=fingerprint};
-                Require(SharpNetworkCameraSource.ValidateTls(new Uri(secure.Address),secure,cert,System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors),"RTSPS pin plus configured host");
-                Require(!SharpNetworkCameraSource.ValidateTls(new Uri("rtsps://127.0.0.2:322/demo"),secure,cert,System.Net.Security.SslPolicyErrors.None),"RTSPS wrong host rejected even with correct pin");
             }
             using(var sk=SKImage.FromBitmap(image))
             using(var jpg=sk.Encode(SKEncodedImageFormat.Jpeg,95))
             {
-                var jpeg=jpg.ToArray();
-                var dimensions=NetworkCameraSource.CheckImage(jpeg);Require(dimensions==(image.Width,image.Height),"JPEG dimensions");
-                using var multipart=new MemoryStream();
-                void WriteAscii(string value)=>multipart.Write(Encoding.ASCII.GetBytes(value));
-                WriteAscii($"--demo\r\nContent-Type: image/jpeg\r\nContent-Length: {jpeg.Length}\r\n\r\n");multipart.Write(jpeg);
-                WriteAscii("\r\n--demo\r\nContent-Type: image/jpeg\r\n\r\n");multipart.Write(jpeg);multipart.Position=0;
-                using var reader=new NetworkCameraReader(multipart);
-                Require(reader.ReadMultipart("demo",CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(jpeg),"MJPEG content-length frame");
-                Require(reader.ReadMultipart("demo",CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(jpeg),"MJPEG marker-framed JPEG");
-                // Same 54-byte BI_RGB header as the FFmpeg BGRA pipe. Two rows,
-                // different colors, bottom-up and top-down; no compression.
-                byte[] BgraFrame(bool topDown)
+                if(NetworkFfmpegManager.IsReady)
                 {
-                    using var mem=new MemoryStream();using var writer=new BinaryWriter(mem);
-                    writer.Write((ushort)0x4D42);writer.Write(70);writer.Write(0);writer.Write(54);writer.Write(40);
-                    writer.Write(2);writer.Write(topDown?-2:2);writer.Write((ushort)1);writer.Write((ushort)32);
-                    writer.Write(0);writer.Write(16);writer.Write(0);writer.Write(0);writer.Write(0);writer.Write(0);
-                    byte[] red=[0,0,255,0,0,0,255,0],blue=[255,0,0,0,255,0,0,0];
-                    writer.Write(topDown?red:blue);writer.Write(topDown?blue:red);return mem.ToArray();
+                    using var decoder=new AdaptiveVideoDecoder();
+                    using var picture=decoder.Decode("MJPEG",jpg.ToArray(),0,true,demuxShape:(image.Width,image.Height,8));
+                    Require(picture is not null&&picture.Width==image.Width&&picture.Height==image.Height,"Shared native MJPEG decoder");
                 }
-                using var concatenated=new MemoryStream();concatenated.Write(BgraFrame(false));concatenated.Write(BgraFrame(true));concatenated.Position=0;
-                using var rawReader=new NetworkCameraReader(concatenated);
-                for(int i=0;i<2;i++)
-                {
-                    using var raw=rawReader.ReadBgra(CancellationToken.None).GetAwaiter().GetResult();
-                    Require(raw.Width==2&&raw.Height==2&&raw.GetPixel(0,0)==SKColors.Red&&raw.GetPixel(1,1)==SKColors.Blue,"uncompressed BGRA frame framing / row orientation / opaque alpha");
-                }
-                // 3-pixel rows: BGR24 uses three bytes of padding per row.
-                byte[] BgrFrame(bool topDown)
-                {
-                    using var mem=new MemoryStream();using var writer=new BinaryWriter(mem);
-                    writer.Write((ushort)0x4D42);writer.Write(78);writer.Write(0);writer.Write(54);writer.Write(40);
-                    writer.Write(3);writer.Write(topDown?-2:2);writer.Write((ushort)1);writer.Write((ushort)24);
-                    writer.Write(0);writer.Write(24);writer.Write(0);writer.Write(0);writer.Write(0);writer.Write(0);
-                    byte[] red=[0,0,255,0,0,255,0,0,255,123,124,125],blue=[255,0,0,255,0,0,255,0,0,126,127,128];
-                    writer.Write(topDown?red:blue);writer.Write(topDown?blue:red);return mem.ToArray();
-                }
-                using var bgrStream=new MemoryStream();bgrStream.Write(BgrFrame(false));bgrStream.Write(BgrFrame(true));bgrStream.Position=0;
-                using var bgrReader=new NetworkCameraReader(bgrStream);
-                for(int i=0;i<2;i++)
-                {
-                    using var raw=bgrReader.ReadBgra(CancellationToken.None).GetAwaiter().GetResult();
-                    Require(raw.Width==3&&raw.Height==2&&raw.GetPixel(2,0)==SKColors.Red&&raw.GetPixel(2,1)==SKColors.Blue,"BGR24 framing / row padding / orientation / opaque alpha");
-                }
-                using(var lease=new ScannerPixels(new SKBitmap(2,2)))
-                {
-                    lease.Bitmap.Erase(SKColors.Red);using var retained=lease.Share();lease.Dispose();
-                    Require(retained.Bitmap.GetPixel(0,0)==SKColors.Red,"shared frame lease survives producer release");
-                }
-                // APP1 can contain FF D9, so a marker search alone must not truncate JPEGs.
-                byte[] embedded=[0xff,0xd8,0xff,0xe1,0,6,0xff,0xd8,0xff,0xd9,0xff,0xd9];
-                using var embeddedReader=new NetworkCameraReader(new MemoryStream(embedded));
-                Require(embeddedReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"embedded JPEG thumbnail not truncated");
-                // Framing-only synthetic JPEG: FF prefix at the end of the
-                // reader buffer, a stuffed byte, restart, another scan and EOI.
-                using var entropyStream=new MemoryStream();
-                entropyStream.Write(new byte[]{0xff,0xd8,0xff,0xda,0,2});
-                var entropyBytes=new byte[32761];Array.Fill(entropyBytes,(byte)0x42);entropyStream.Write(entropyBytes);
-                entropyStream.Write(new byte[]{0xff,0,0x42,0xff,0xd0,0x43,0xff,0xda,0,2,0x44,0xff,0xd9});
-                var markerFrame=entropyStream.ToArray();entropyStream.Write(embedded);entropyStream.Position=0;
-                using var markerReader=new NetworkCameraReader(entropyStream);
-                Require(markerReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(markerFrame),"JPEG split marker, stuffing, restart and multiple scans");
-                Require(markerReader.ReadJpeg(CancellationToken.None).GetAwaiter().GetResult().SequenceEqual(embedded),"JPEG entropy parser preserves next frame");
+            }
+            using(var lease=new ScannerPixels(new SKBitmap(2,2)))
+            {
+                lease.Bitmap.Erase(SKColors.Red);using var retained=lease.Share();lease.Dispose();
+                Require(retained.Bitmap.GetPixel(0,0)==SKColors.Red,"shared frame lease survives producer release");
             }
             // FFmpeg is optional in the build environment; validate fixed CPU decode fixtures.
             if(NetworkFfmpegManager.IsReady)

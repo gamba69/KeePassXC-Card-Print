@@ -13,19 +13,11 @@
     <ApplicationIcon>assets\CardPrint_white.ico</ApplicationIcon>
     <AssemblyName>KeePassXCCardPrint</AssemblyName>
     <RootNamespace>KeePassXCCardPrint</RootNamespace>
-    <Version>12.2.46</Version>
+    <Version>12.2.53</Version>
     <!-- Opt-in diagnostics for third-party trim warnings; keep normal warning policy. -->
     <TrimmerSingleWarn Condition="'$(KpcTrimDiagnostics)' == 'true'">false</TrimmerSingleWarn>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416;IL2026;IL2070;IL2072;IL2075;IL3050;IL3053;AVLN5001</WarningsAsErrors>
   </PropertyGroup>
-  <!-- Common.Logging 3.4.1 is a transitive mDNS dependency of SIPSorcery.
-       Native AOT excludes its unused reflection-based logging configuration.
-       Retain the ordinary no-op default and keep all trim warnings enabled. -->
-  <ItemGroup Condition="'$(PublishAot)' == 'true'">
-    <IlcArg Include='--substitution:"$(MSBuildProjectDirectory)/Common.Logging.NativeAot.xml"' />
-    <IlcArg Include="--nosinglewarnassembly:Common.Logging" />
-    <IlcArg Condition="'$(RuntimeIdentifier)' == 'win-x64'" Include='--substitution:"$(MSBuildProjectDirectory)/Makaretu.Dns.Multicast.Windows.NativeAot.xml"' />
-  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.5" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
@@ -45,10 +37,6 @@
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <PackageReference Include="ZXing.Net" Version="0.16.11" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.2" />
-    <PackageReference Include="SharpRTSPClient" Version="0.8.1" />
-    <PackageReference Include="SIPSorcery" Version="10.0.17" />
-    <!-- Pin the existing dependency to the version covered by the substitution. -->
-    <PackageReference Include="Common.Logging" Version="[3.4.1]" />
     <PackageReference Include="KeePassXC.CloudTransport" Version="1.0.4" />
     <PackageReference Include="Meziantou.Framework.Unicode" Version="2.0.16" />
     <!-- Application branding: each ICO contains native sizes from 16 to 256 px. -->

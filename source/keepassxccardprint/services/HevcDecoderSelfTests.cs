@@ -156,12 +156,12 @@ internal static class HevcDecoderSelfTests
                     for(int i=0;i<frames.Length;i++)
                     {
                         var units=AnnexBUnits.Split(Convert.FromBase64String(frames[i]));
-                        var parameters=units.Where(n=>SharpNetworkCameraSource.Parameter(SharpNetworkCameraSource.NalType(n,true),true)).Select(n=>n.ToArray()).ToArray();
+                        var parameters=units.Where(n=>VideoNalUnits.Parameter(VideoNalUnits.NalType(n,true),true)).Select(n=>n.ToArray()).ToArray();
                         if(parameters.Length>0)sdp=parameters;
-                        var segments=units.Where(n=>!SharpNetworkCameraSource.Parameter(SharpNetworkCameraSource.NalType(n,true),true)).Select(n=>{
+                        var segments=units.Where(n=>!VideoNalUnits.Parameter(VideoNalUnits.NalType(n,true),true)).Select(n=>{
                             var segment=new byte[n.Length+4];segment[3]=1;n.Span.CopyTo(segment.AsSpan(4));return (ReadOnlyMemory<byte>)segment;
                         }).ToArray();
-                        var assembled=SharpNetworkCameraSource.Assemble("H265",segments,sdp);
+                        var assembled=VideoNalUnits.Assemble("H265",segments,sdp);
                         Check(rtpSoftware.Decode("H265",assembled,i*1_000_000L,true));
                     }
                     Verify("SharpRTSP / FFmpeg");results.Add($"RTP Main{depth}: {count}/{frames.Length}");

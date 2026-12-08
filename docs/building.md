@@ -33,7 +33,8 @@ SHA-256 except the cleanup-only command. Choose the depth of validation:
 
 | Command | Native cache | Functional tests | Result |
 | --- | --- | --- | --- |
-| `build.bat` | Reuse | Skip | Fast local Native AOT build + ZIP |
+| `build.bat` | Reuse | Run all | Fully tested Native AOT build + ZIP |
+| `build.bat fast` | Reuse | Skip | Fast local Native AOT build + ZIP |
 | `build.bat release` | Reuse | Run all | Fully tested Native AOT build + ZIP |
 | `build.bat clean` | Rebuild | Run all | Clean rebuild + tested ZIP |
 | `clean.bat` | Delete | None | Cleanup only; no compilation |
@@ -50,54 +51,29 @@ The fixed delivery and cache directories are ignored by Git:
 ```text
 publish/                    # Complete runnable Windows application
 dist/                       # Versioned ZIP and its .zip.sha256
-.build-cache/native/        # Independent, SHA-256-verified native output sets
-.build-cache/vcpkg/         # Pinned port checkout, downloads and local ABI cache
-.build-cache/downloads/     # Verified libde265 source archive
-.build-cache/vendor-sources/ # Pinned local vendor SDK checkouts
+.build-cache/native/        # SHA-256-verified Windows video and XPS bridges
 .build-cache/hyphenation/   # Verified bundled language files
 .build-cache/w/             # Disposable build work (locked trees retained)
 source/keepassxccardprint/bin/ and obj/  # Incremental .NET intermediates
 ```
 
 The native cache is keyed by the individual component's source and build recipe,
-MSVC compiler/linker identities, Windows SDK, CMake, and compiler settings.
+MSVC compiler/linker identities, Windows SDK and compiler settings.
 Missing or corrupt artifacts are rebuilt rather than reused. Completed cache
 entries are promoted atomically; a failed build cannot commit a partial entry.
-The XPS, video, libde265, vendor video/oneVPL and SRT/OpenSSL groups are independent.
-The SRT target uses a repository-owned Release-only static triplet; host tools
-retain the normal host triplet. The new target ABI requires a one-time rebuild.
-A change to the SRT bridge can reuse vcpkg's ABI-keyed libsrt/OpenSSL packages.
-All new caches stay inside this checkout and are removed by the existing clean
+Only two small Windows SDK bridges are built. FFmpeg is installed separately;
+there is no SRT/OpenSSL, CMake or vcpkg source build.
+All caches stay inside this checkout and are removed by the existing clean
 commands. Normal NuGet restore still runs once for the product (including its
 security checks); publish continues to use --no-restore. Independent regression
 projects retain their own restore. Native AOT relinks when application inputs
 change; cached libraries do not remove that cost.
 
-The resource scheduler budgets logical CPU threads against available physical
-memory. Set `KPC_BUILD_THREADS` to a positive integer to lower that budget if
-needed. On suitable hosts, isolated native workers overlap managed checks and
-AOT compilation; low-memory hosts use sequential managed/native phases. MSVC
-MultiToolTask and vcpkg receive bounded allocations. Native worker descendants
-are terminated using a Windows kill-on-close job before temporary work is
-removed. The budget is a scheduling heuristic, not a hard RAM or CPU limit.
-The local fast mode uses faster ZIP compression, with the same payload and
-updater validation; release/clean retain optimal compression.
-The build prints CPU/RAM, the limiting CPU/RAM/user caps, the reason for
-sequential or overlapping execution, per-lane allocations and the native queue.
-If AOT and native builds cannot safely overlap, free RAM is measured again
-before the native-only phase. Independent components use available lanes; each
-completed lane immediately starts the next queued component.
-The interactive console shows a live status table with elapsed time and the
-last real output line for each component; it does not invent percentages.
-GitHub Actions, redirected consoles and `KPC_BUILD_PLAIN=1` use prefixed
-streaming output instead. The console and failure log tails explicitly use UTF-8,
-including localized compiler errors. PowerShell progress-only serialization is
-omitted from the console; errors and unrecognized records are preserved.
-Full stdout and stderr logs for NuGet restore, managed compilation,
-regression, Native AOT and each native cache miss are retained in
-`.build-cache/logs/<build-id>/` even on failure; `clean.bat` removes them.
-The final report retains per-stage durations and total wall-clock time
-(overlapping stage times are not additive).
+The build runs sequentially in the foreground, leaving compiler parallelism to
+MSBuild and MSVC. All compiler and test output is written to the normal console
+with UTF-8 encoding. There are no dashboard tables, hidden build workers or
+custom CPU/RAM scheduler. The local fast mode uses faster ZIP compression, with
+the same payload and updater validation; release/clean retain optimal compression.
 
 Each build clears only `publish/` and `dist/` before producing new delivery files.
 `clean.bat` also removes the project's bin, obj and `.build-cache` trees; it never
@@ -149,13 +125,12 @@ a green check beside the commit or pull request. CI has read-only repository
 permissions; it neither uploads release assets nor creates or publishes releases.
 The local `publish/` and `dist/` directories are job-local and are discarded
 when that CI run finishes.
-NuGet and independent native-component, vcpkg binary, download and hyphenation
-cache entries may be restored from the default branch. The NuGet cache key ignores
-only the product version; package and restore inputs remain part of the key.
-Only successful pushes to the default branch save reusable caches; pull requests
-and draft-release jobs do not publish cache entries. The local per-component
-fingerprints and hash checks still apply to restored native artifacts. Vendor SDK
-Git checkouts are reused locally, not uploaded to Actions Cache.
+NuGet, the two Windows bridges and hyphenation cache entries may be restored
+from the default branch. The NuGet cache key ignores only the product version;
+package and restore inputs remain part of the key. Only successful pushes to
+the default branch save reusable caches; pull requests and draft-release jobs
+do not publish cache entries. Per-component fingerprints and hash checks still
+apply to restored native artifacts.
 
 `.github/workflows/draft-release.yml` remains **manual-only**. It checks out an
 existing tag, builds/tests the Windows package, verifies ZIP and SHA-256,

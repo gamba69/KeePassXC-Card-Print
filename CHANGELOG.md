@@ -1,5 +1,45 @@
 # Changelog
 
+## [12.2.53] - 2026-12-08
+
+- Cache Windows adapter inventory for the process lifetime; run the initial native probe on a dedicated owner with a bounded wait and stable CPU-only fallback.
+- Start camera initialization on a dedicated worker and check cancellation before and between hardware and calibration preparation stages.
+- Trace the complete camera startup and shutdown, including pre-AVFormat stages, and keep teardown off the dispatcher.
+
+## [12.2.52] - 2026-12-08
+
+- Make the camera shutdown regression distinguish an immediate UI poll after timeout from actual native ownership completion; assert eventual cleanup and exactly-once release across all 100 cycles.
+
+## [12.2.51] - 2026-12-08
+
+- Serialize native decode, GPU readback and color conversion on a dedicated video owner; do not publish deferred native frame references from network streams.
+- Interrupt network reception immediately, disable SRT close linger, release the decoder independently of a slow transport close and retain the input owner until it actually exits.
+- Record the precise native input and decoder stages on stop and after a stalled shutdown, and test independent teardown and cancellation order.
+- Avoid repeating the full shutdown wait for an already timed-out session; keep the session quarantined until native completion.
+
+## [12.2.50] - 2026-12-08
+
+- Update all video stream journal queue self-tests to the renamed VideoAccessUnitQueue type.
+
+## [12.2.49] - 2026-12-08
+
+- Retire the unused native SRT bridge and its source build, vcpkg/CMake dependencies and dedicated build caches.
+- Run ordinary sequential builds and tests with direct console output; full tests are the default.
+- Cancel capture before releasing decoder resources, bound the UI stop wait and quarantine unfinished sessions instead of freeing live native memory.
+- Avoid deferred native color work and final frame releases on the UI thread; add stop/restart regression coverage.
+
+## [12.2.48] - 2026-12-08
+
+- Remove remaining references to retired MJPEG worker configuration and SharpRTSP helpers; keep network MJPEG on the shared FFmpeg CPU decoder.
+- Align native FFmpeg GPU probes with the CPU-only MJPEG policy and preserve the CPU MJPEG validation fixture.
+- Correct nullable URI access in the network camera editor and remove the obsolete SkiaSharp network decoder label.
+
+## [12.2.47] - 2026-12-08
+
+- Retire WebRTC signaling, media transport and its managed dependencies. Legacy profiles require explicit conversion to a supported stream URL.
+- Use the shared native FFmpeg decoder for JPEG/MJPEG network input; remove dedicated JPEG decoder workers and their calibration plans.
+- Remove unused SharpRTSP and managed HTTP media readers. Keep the existing SRT security gate and local image/camera support.
+
 ## [12.2.46] - 2026-12-08
 
 - Unify live network video input through in-process libavformat for HTTP(S), RTSP(S) and SRT. Keep WebRTC signaling and RTP reception in SIPSorcery.

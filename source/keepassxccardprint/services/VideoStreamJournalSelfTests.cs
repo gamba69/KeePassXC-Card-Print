@@ -12,7 +12,7 @@ internal static class VideoStreamJournalSelfTests
         var window=rates.Read(6000);
         Check(window.Receive==5&&window.Recognition==1&&window.Preview==4,"rolling FPS independent counters");
         Check(rates.Read(11000)==(0d,0d,0d),"rolling FPS expire without new frames");
-        using(var units=new SrtAccessUnitQueue())
+        using(var units=new VideoAccessUnitQueue())
         {
             byte[] fixture=[1,2,3];
             Check(units.Offer("H265",fixture,0,1000,false) is null&&units.Stats(1000).Count==0,"initial delta skipped");
@@ -31,14 +31,14 @@ internal static class VideoStreamJournalSelfTests
         Check(!LiveVideoTiming.CanDiscard("H265",[0,0,0,1,64,1,0x80,0,0,0,1,0,1,0x80]),"HEVC configuration retained");
         Check(LiveVideoTiming.CanDiscard("H264",[0,0,0,1,1,0x80]),"AVC non-reference slice");
         Check(!LiveVideoTiming.CanDiscard("H264",[0,0,0,1,0x41,0x80]),"AVC reference retained");
-        using(var retained=new SrtAccessUnitQueue())
+        using(var retained=new VideoAccessUnitQueue())
         {
             byte[] f=[1,2,3];retained.Offer("H265",f,0,1000,true);
             retained.Offer("H265",f,0,1450,true);retained.Offer("H265",f,0,1800,false);
             using var key=retained.Take(0,CancellationToken.None);
             Check(key is {Key:true,At:1450,Epoch:1},"overload retains recent key suffix");
         }
-        using(var proactive=new SrtAccessUnitQueue())
+        using(var proactive=new VideoAccessUnitQueue())
         {
             byte[] f=[1,2,3];proactive.Offer("H265",f,0,1000,true);
             proactive.Offer("H265",f,0,1100,false);
@@ -46,7 +46,7 @@ internal static class VideoStreamJournalSelfTests
             using var key=proactive.Take(0,CancellationToken.None);
             Check(key is {Key:true,At:1500,Epoch:1}&&proactive.Stats(1500).Skipped==2,"retain only fresh independent suffix");
         }
-        using(var jpeg=new SrtAccessUnitQueue())
+        using(var jpeg=new VideoAccessUnitQueue())
         {
             byte[] f=[1,2,3];jpeg.Offer("MJPEG",f,0,1000,true);jpeg.Offer("MJPEG",f,1,1033,true);
             using var key=jpeg.Take(0,CancellationToken.None);

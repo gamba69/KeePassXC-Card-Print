@@ -47,7 +47,7 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         bool key=false;int profile=0;
         foreach(var nal in AnnexBUnits.Split(unit))
         {
-            int type=SharpNetworkCameraSource.NalType(nal,hevc);key|=SharpNetworkCameraSource.RandomAccess(type,hevc);
+            int type=VideoNalUnits.NalType(nal,hevc);key|=VideoNalUnits.RandomAccess(type,hevc);
             if(hevc&&type==33&&nal.Length>=4){int p=nal.Span[3]&31;if(p is 1 or 2)profile=p;}
         }
         return (key,profile);
@@ -72,10 +72,10 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         return true;
     }
     internal void RecoverAtRandomAccess()=>TryRecoverHardwareAtRandomAccess();
-    internal SKBitmap? Decode(string codec,byte[] unit,long time,bool emit,bool pressure=false,bool deferredColor=false,Action? colorReady=null)
+    internal SKBitmap? Decode(string codec,byte[] unit,long time,bool emit,bool pressure=false,bool deferredColor=false,Action? colorReady=null,(int Width,int Height,int Bits) demuxShape=default)
     {
         DecodedPictures=null;
-        return DecodeConfigured(codec,unit,time,emit,pressure,deferredColor,colorReady);
+        return DecodeConfigured(codec,unit,time,emit,pressure,deferredColor,colorReady,demuxShape);
     }
     internal bool RecoverLiveTestTimeout(long ingress,long skipped,long queueAge,int fpsCap)
     {
@@ -100,7 +100,7 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
         bool Allowed(byte[] unit,bool hevc,bool active)
         {
             var (key,_)=Inspect(unit,hevc);
-            var types=AnnexBUnits.Split(unit).Select(n=>SharpNetworkCameraSource.NalType(n,hevc)).ToHashSet();
+            var types=AnnexBUnits.Split(unit).Select(n=>VideoNalUnits.NalType(n,hevc)).ToHashSet();
             return CanConfigureAtKey(key,CompleteParameters(types,hevc),active);
         }
         byte[] hevcKey=[0,0,1,0x42,1,0x80,0x01,0,0,1,0x44,1,0x80,0,0,1,0x26,1,0x80];
@@ -115,22 +115,21 @@ internal sealed class AdaptiveVideoDecoder : IDisposable
     // The transport still owns its original queue, governor, wake callback and
     // decoder worker. Only configuration selection changes; no replay or extra
     // camera connection is introduced by optimization.
-    private SKBitmap? DecodeConfigured(string codec,byte[] unit,long time,bool emit,bool pressure,bool deferredColor,Action? colorReady)
+    private SKBitmap? DecodeConfigured(string codec,byte[] unit,long time,bool emit,bool pressure,bool deferredColor,Action? colorReady,(int Width,int Height,int Bits) demuxShape)
     {
-        var setup=_setup;bool hevc=codec.Equals("H265",StringComparison.OrdinalIgnoreCase);
-        var (key,profile)=Inspect(unit,hevc);
+        var setup=_setup;bool hevc=codec.Equals("H265",StringComparison.OrdinalIgnoreCase),jpeg=codec=="MJPEG";
+        var (key,profile)=jpeg?(true,0):Inspect(unit,hevc);
         if(key)
         {
-            var types=AnnexBUnits.Split(unit).Select(n=>SharpNetworkCameraSource.NalType(n,hevc)).ToHashSet();
-            bool complete=CompleteParameters(types,hevc);
+            bool complete=jpeg||CompleteParameters(AnnexBUnits.Split(unit).Select(n=>VideoNalUnits.NalType(n,hevc)).ToHashSet(),hevc);
             // Do not block initial HEVC connection or recovery forever merely
             // because the current AU does not repeat every parameter-set type.
             if(CanConfigureAtKey(key,complete,_backend is not null))
             {
-                var shape=VideoStreamFormat.Inspect(unit,hevc);
+                var shape=jpeg?demuxShape:VideoStreamFormat.Inspect(unit,hevc);
                 // A key without a fresh SPS must not downgrade an already
                 // known Main10 source to 8-bit after a recovery.
-                string observed=hevc?(shape.Bits==10||shape.Bits==0&&(profile==2||profile==0&&_liveCodec=="Main10")?"Main10":"H265"):"H264";
+                string observed=jpeg?"MJPEG":hevc?(shape.Bits==10||shape.Bits==0&&(profile==2||profile==0&&_liveCodec=="Main10")?"Main10":"H265"):"H264";
                 if(_liveCodec!=observed){_liveCodec=observed;_streamCodec?.Invoke(observed);}
                 var (wanted,revision)=setup.AtKey(observed,shape);
                 if(_backend is null||_liveConfig!=wanted||_liveRevision!=revision||_codec!=codec)

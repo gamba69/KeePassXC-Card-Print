@@ -141,30 +141,6 @@ jobs:
           key: kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'source/keepassxccardprint/platforms/windows/native/KpcVideoBridge.cpp') }}-${{ steps.runner-image.outputs.version }}
           restore-keys: |
             kpc-v2-video-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore srt-openssl cache
-        uses: actions/cache/restore@v4
-        id: cache-srt-openssl
-        with:
-          path: .build-cache/native/srt-openssl
-          key: kpc-v2-srt-openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/native-cache.ps1', 'tools/native-components.ps1', 'tools/build-srt.ps1', 'tools/triplets/**', 'source/keepassxccardprint/platforms/windows/native/srt/**') }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: |
-            kpc-v2-srt-openssl-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore vcpkg-binaries cache
-        uses: actions/cache/restore@v4
-        id: cache-vcpkg-binaries
-        with:
-          path: .build-cache/vcpkg/binaries
-          key: kpc-v2-vcpkg-binaries-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-srt.ps1', 'tools/triplets/**') }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: |
-            kpc-v2-vcpkg-binaries-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore vcpkg-downloads cache
-        uses: actions/cache/restore@v4
-        id: cache-vcpkg-downloads
-        with:
-          path: .build-cache/vcpkg/downloads
-          key: kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build-srt.ps1', 'tools/triplets/**') }}
-          restore-keys: |
-            kpc-v2-vcpkg-downloads-${{ runner.os }}-${{ runner.arch }}-
       - name: Restore hyphenation cache
         uses: actions/cache/restore@v4
         id: cache-hyphenation

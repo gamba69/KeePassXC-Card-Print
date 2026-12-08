@@ -14,10 +14,8 @@ internal static class LiveVideoSetup
 {
     internal sealed record Configuration(string Id,AvCodecThreadTuning.Plan? Cpu,string Readback,int JpegParallel=0)
     {
-        internal int JpegWorkers=>Math.Max(1,JpegParallel);
-        internal bool Valid=>(JpegParallel==0||JpegParallel is >=2 and <=4&&Cpu is {Workers:1,Mode:2}&&(Id is "skia-jpeg" or "libavcodec"))&&
-            (Id=="skia-jpeg"?Cpu==new AvCodecThreadTuning.Plan(1,2,1)&&Readback=="native":
-            Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
+        internal bool Valid=>JpegParallel==0&&
+            (Id=="libavcodec"?Cpu is {Valid:true}&&Readback=="native":
             Cpu is null&&VideoHardwareRegistry.Find(Id) is {Implemented:true} entry&&entry.SupportsReadback(Readback));
     }
     internal sealed record Source(string Codec,int Width,int Height,int Bits,double Fps,int Cap)
@@ -51,25 +49,11 @@ internal static class LiveVideoSetup
     private static readonly ConditionalWeakTable<SKBitmap,FrameEvidence> Evidence=new();
     internal static void ForgetPicture(SKBitmap bitmap)=>Evidence.Remove(bitmap);
     internal static Configuration Default=>new("libavcodec",AvCodecThreadTuning.Baseline(Environment.ProcessorCount),"native");
-    internal static Configuration JpegDefault=>new("skia-jpeg",new AvCodecThreadTuning.Plan(1,2,1),"native");
-    internal static Configuration DefaultFor(Source? source)=>source?.Codec=="MJPEG"?JpegDefault:Default;
-    internal static VideoDecoderCandidate[] Inventory()=>VideoDecoderManager.Candidates().Append(new VideoDecoderCandidate("skia-jpeg","CPU / SkiaSharp",0,-1,false)).ToArray();
-    // Independent JPEG pictures use separate decoder contexts, not FFmpeg frame
-    // threading. Limit total in-flight picture geometry before allocating workers.
-    internal static bool JpegHardware(VideoHardwareInterface? entry)=>entry?.DeviceType is "cuda" or "qsv";
-    internal static bool JpegParallelFits(Source source,int workers)=>workers==1||
-        workers is >=2 and <=4&&source.Width>0&&source.Height>0&&(long)source.Width*source.Height<=40_000_000/workers;
+    internal static Configuration DefaultFor(Source? source)=>Default;
+    internal static VideoDecoderCandidate[] Inventory()=>VideoDecoderManager.Candidates().ToArray();
     internal static Configuration[] Configurations(VideoDecoderCandidate[] inventory,Source? source=null)
     {
-        if(source?.Codec=="MJPEG")
-        {
-            var workers=Enumerable.Range(1,4).Where(n=>JpegParallelFits(source,n)).Select(n=>n==1?0:n).ToArray();
-            return workers.Select(n=>JpegDefault with {JpegParallel=n})
-                .Concat(workers.SelectMany(n=>Enumerable.Range(1,Math.Clamp(Environment.ProcessorCount/4,1,3))
-                    .Select(color=>new Configuration("libavcodec",new AvCodecThreadTuning.Plan(1,2,color),"native",n))))
-                .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec&&JpegHardware(c.Interface)).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
-                .Distinct().ToArray();
-        }
+        if(source?.Codec=="MJPEG")return [Default];
         return new[]{Default}
             .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
             .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
@@ -272,24 +256,31 @@ internal static class LiveVideoSetup
         private double _progress;
         private string _stage="",_error="";
         private Result? _before;
-        internal Session(string profile,int cap,VideoPreviewTarget viewport)
+        internal Session(string profile,int cap,VideoPreviewTarget viewport,CancellationToken ct=default,Action<string>? stage=null)
         {
-            RemoveRetiredArtifacts();_key=Key(profile,cap);_cap=cap;_viewport=viewport;_inventory=Inventory();
+            ct.ThrowIfCancellationRequested();stage?.Invoke("retired settings cleanup");
+            RemoveRetiredArtifacts();
+            ct.ThrowIfCancellationRequested();stage?.Invoke("hardware fingerprint and settings key");
+            _key=Key(profile,cap);_cap=cap;_viewport=viewport;
+            ct.ThrowIfCancellationRequested();stage?.Invoke("decoder inventory");
+            _inventory=Inventory();
+            ct.ThrowIfCancellationRequested();stage?.Invoke("saved decoder settings");
             _saved=Saved(_key);_desired=Default;_requested=Environment.TickCount64;
+            ct.ThrowIfCancellationRequested();
         }
         // The connection-check path uses the same decoder state machine, but
         // never imports or writes a calibration and never runs an optimization.
         internal Session()
         {
-            _key="";_cap=0;_viewport=new VideoPreviewTarget();_inventory=[new("libavcodec","CPU / FFmpeg",0,-1,false),new("skia-jpeg","CPU / SkiaSharp",0,-1,false)];
+            _key="";_cap=0;_viewport=new VideoPreviewTarget();_inventory=[new("libavcodec","CPU / FFmpeg",0,-1,false)];
             _saved=[];_desired=Default;_requested=Environment.TickCount64;
         }
         internal string StoreKey=>_key;
         internal VideoDecoderCandidate? Candidate(Configuration c)=>_inventory.FirstOrDefault(x=>x.Id==c.Id);
         internal string Label(Configuration c)=>Candidate(c)?.Label??c.Id;
         internal bool Available(Configuration c)=>c.Valid&&Candidate(c) is not null&&
-            (c.Id=="skia-jpeg"||NetworkFfmpegManager.IsReady||FfmpegRuntime.IsValidation)&&
-            (_source?.Codec=="MJPEG"?Configurations(_inventory,_source).Contains(c):c.Id!="skia-jpeg"&&c.JpegParallel==0);
+            (NetworkFfmpegManager.IsReady||FfmpegRuntime.IsValidation)&&
+            (_source?.Codec!="MJPEG"||c==Default);
         private Configuration SavedTarget()
         {
             if(_applied is { } saved)
@@ -301,19 +292,14 @@ internal static class LiveVideoSetup
         }
         private Configuration? NextBootstrap(Configuration current)
         {
-            if(_running||_applied is not null||_source is not { } source||current.Cpu is null)return null;
-            Configuration[] plans=source.Codec=="MJPEG"?
-                Enumerable.Range(1,Math.Min(4,Math.Max(1,Environment.ProcessorCount))).Where(n=>JpegParallelFits(source,n)).Select(n=>JpegDefault with{JpegParallel=n==1?0:n}).ToArray():
+            if(_running||_applied is not null||_source is not { } source||current.Cpu is null||source.Codec=="MJPEG")return null;
+            Configuration[] plans=
                 AvCodecThreadTuning.BootstrapPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")).ToArray();
             int index=Array.IndexOf(plans,current);return index>=0&&index+1<plans.Length?plans[index+1]:null;
         }
         // Worker completions from obsolete requests must not enter the next trial.
         private bool CurrentDecoder(Configuration config,long revision)=>_revision==revision&&_desired==config&&_active==config;
-        internal bool JpegCurrent(Configuration config,long revision)
-        {lock(_gate)return _source?.Codec=="MJPEG"&&CurrentDecoder(config,revision);}
         private bool IncludeWindow(long? window)=>!MeasuringMetrics||window==_metricWindow;
-        internal bool JpegDecoded(Configuration config,long revision,long? window)
-        {lock(_gate){if(!JpegCurrent(config,revision))return false;if(IncludeWindow(window))_decoded++;return true;}}
         internal bool Published(Configuration config,long revision,long? window,SKBitmap bitmap)
         {
             lock(_gate)
@@ -562,7 +548,7 @@ internal static class LiveVideoSetup
             double cpu=Math.Clamp((ProcessCpu()-_cpuStart)/seconds/Math.Max(1,Environment.ProcessorCount)*100,0,100);
             long lost=Math.Max(0,_lastSkipped-_startSkipped);double expected=_cap>0?Math.Min(input,_cap):input;
             double gap=_lastOutput>=0?Math.Max(_gap,now-_lastOutput):_gap;
-            string reason=failure??Assessment(input,_source?.Fps??0,expected,_source?.Codec=="MJPEG"&&decode>=expected*.95?input:decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch);
+            string reason=failure??Assessment(input,_source?.Fps??0,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch);
             return new(_desired,reason.Length==0,input,decode,delivery,preview,qr,cpu,lost,_peak,gap,reason,seconds,_recoveries,_warmupDone,_warmupDone?_trialSamples.Snapshot():null);
         }
         private void Next(Result row,long now)
@@ -854,18 +840,8 @@ internal static class LiveVideoSetup
             throw new InvalidDataException("Live decoder result classification");
         var src=new Source("H265",3840,2160,8,24,0);
         if(!src.Matches(src with {Fps=24.1})||src.Matches(src with {Fps=30})||src.Matches(src with {Bits=10})||src.Matches(src with {Cap=12}))throw new InvalidDataException("Live decoder source identity");
-        var jpeg=src with {Codec="MJPEG"};var jpegPlans=Configurations(extended,jpeg);
-        if(!jpeg.Valid||(jpeg with {Bits=10}).Valid||jpeg.Matches(src)||!JpegDefault.Valid||DefaultFor(jpeg)!=JpegDefault||
-            !jpegPlans.Contains(JpegDefault)||jpegPlans.Any(c=>c.Cpu is null&&!JpegHardware(VideoHardwareRegistry.Find(c.Id)))||
-            jpegPlans.Any(c=>c.Id=="libavcodec"&&c.Cpu is {Workers:not 1})||Configurations(extended).Contains(JpegDefault))
-            throw new InvalidDataException("MJPEG independent decoder plans");
-        var small=jpeg with {Width=1280,Height=720};var parallel=Configurations(extended,small);
-        if(!parallel.Contains(qsv)||!parallel.Contains(qsv9)||!parallel.Contains(cuvid)||!parallel.Contains(cuda)||
-            parallel.Any(c=>c.Id==d3d12.Id||c.Id==dxva2.Id)||
-            !Enumerable.Range(1,4).All(n=>parallel.Any(c=>c.Id=="skia-jpeg"&&c.JpegWorkers==n)&&parallel.Any(c=>c.Id=="libavcodec"&&c.JpegWorkers==n))||
-            (gpu with {JpegParallel=2}).Valid||(JpegDefault with {JpegParallel=5}).Valid||JpegParallelFits(jpeg with {Width=8000,Height=4000},2)||
-            Configurations(extended).Any(c=>c.JpegParallel!=0))throw new InvalidDataException("MJPEG hardware and independent worker inventory");
-        JpegLiveDecoder.Verify();
+        var jpeg=src with {Codec="MJPEG"};
+        if(!jpeg.Valid||(jpeg with {Bits=10}).Valid||jpeg.Matches(src)||DefaultFor(jpeg)!=Default||!Configurations(extended,jpeg).SequenceEqual(new[]{Default})||(Default with {JpegParallel=2}).Valid)throw new InvalidDataException("Passive MJPEG decoder plan");
     }
 }
 [JsonSerializable(typeof(LiveVideoSetup.Store))]
