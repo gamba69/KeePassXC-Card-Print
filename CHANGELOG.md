@@ -1,5 +1,13 @@
 # Changelog
 
+## [12.2.46] - 2026-12-08
+
+- Unify live network video input through in-process libavformat for HTTP(S), RTSP(S) and SRT. Keep WebRTC signaling and RTP reception in SIPSorcery.
+- Remove the live transport selector and migrate existing engine identifiers without silent security downgrade; use local PEM trust for HTTPS/RTSPS and require explicit enrollment of legacy certificate fingerprints.
+- Require TLS verification and hostname validation, restrict protocols, disable HTTP redirects, and interrupt/reject changed RTSP URLs. Keep SRT encryption mandatory when a passphrase is present; do not label SRT as independently KM-verified until acceptance.
+- Use the existing adaptive CPU/GPU decoder, independent frame processing, bounded queues and compressed buffer ownership transfer. Report native input format and raw bit depth.
+- Validate native input ABI, demuxer and protocol registration before admitting the runtime. Windows Native AOT and physical camera acceptance remain required.
+
 ## [12.2.44] - 2026-12-07
 
 - Preserve empty final FFmpeg report fields and recover legacy trimmed rows; retain exact saved report whitespace.

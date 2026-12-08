@@ -11,19 +11,21 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     internal const string CodecDll = "avcodec-63.dll";
     internal const string UtilDll = "avutil-61.dll";
     internal const string ScaleDll = "swscale-10.dll";
+    internal const string FormatDll = "avformat-63.dll";
     private const uint SearchDllLoadDir = 0x00000100, SearchSystem32 = 0x00000800;
-    private nint _util, _codec, _scale;
+    private nint _util, _codec, _scale, _format;
     private NetworkFfmpegManager.Lease? _lease;
     internal nint Util => _util;
     internal nint Codec => _codec;
     internal nint Scale => _scale;
+    internal nint Format => _format;
     private uint _utilVersion, _codecVersion, _scaleVersion;
 
     [LibraryImport("kernel32.dll", EntryPoint = "LoadLibraryExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial nint LoadLibrary(string path, nint reserved, uint flags);
 
     internal static bool HasLibraries(string directory) =>
-        File.Exists(Path.Combine(directory, UtilDll)) && File.Exists(Path.Combine(directory, CodecDll)) && File.Exists(Path.Combine(directory, ScaleDll));
+        File.Exists(Path.Combine(directory, UtilDll)) && File.Exists(Path.Combine(directory, CodecDll)) && File.Exists(Path.Combine(directory, ScaleDll)) && File.Exists(Path.Combine(directory, FormatDll));
 
     private static nint Load(string directory, string name)
     {
@@ -72,6 +74,8 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
             _scale = Load(directory, ScaleDll);
             _scaleVersion = Version(_scale, "swscale_version");
             if (!CompatibleVersion(_scaleVersion, 10)) throw new InvalidDataException("swscale ABI");
+            _format=Load(directory,FormatDll);
+            if(!CompatibleVersion(Version(_format,"avformat_version"),63))throw new InvalidDataException("avformat ABI");
             foreach (var name in new[]{"avcodec_find_decoder_by_name", "avcodec_get_hw_config", "avcodec_alloc_context3", "avcodec_open2", "avcodec_send_packet", "avcodec_receive_frame", "avcodec_free_context", "av_packet_alloc", "av_packet_free", "av_new_packet"})
                 NativeLibrary.GetExport(_codec, name);
             foreach (var name in new[]{"av_hwdevice_iterate_types", "av_hwdevice_get_type_name", "av_hwdevice_ctx_create", "av_hwframe_transfer_data", "av_buffer_unref", "av_get_pix_fmt_name", "av_frame_alloc", "av_frame_free", "av_strerror"})
@@ -134,6 +138,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     internal static void Validate(string directory,CancellationToken ct=default)
     {
         using var runtime = new FfmpegRuntime(directory);
+        AvFormatNetworkCameraSource.VerifyRuntime(runtime);
         if (runtime.FindDecoder("h264") == 0 || runtime.FindDecoder("hevc") == 0 || runtime.FindDecoder("mjpeg")==0)
             throw new InvalidDataException("FFmpeg H.264 / HEVC / MJPEG decoder registration");
         FfmpegDecoderSmoke.Verify(runtime,ct);
@@ -286,6 +291,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
 
     public void Dispose()
     {
+        if (_format != 0) { NativeLibrary.Free(_format); _format = 0; }
         if (_scale != 0) { NativeLibrary.Free(_scale); _scale = 0; }
         if (_codec != 0) { NativeLibrary.Free(_codec); _codec = 0; }
         if (_util != 0) { NativeLibrary.Free(_util); _util = 0; }

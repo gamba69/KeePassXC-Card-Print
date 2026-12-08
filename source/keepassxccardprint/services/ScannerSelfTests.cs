@@ -161,11 +161,14 @@ internal static class ScannerSelfTests
             }
             // Network source contract: profile policy, split JPEG/MJPEG and concatenated PNGs.
             var profile=new NetworkCameraProfile{Name="Synthetic",Address="rtsp://127.0.0.1:8554/demo"};
-            Require(profile.Engine=="sharp","native RTSP is default");
+            Require(profile.Engine=="sharp"&&profile.UsesFfmpeg,"legacy RTSP uses libavformat");
             var srt=new NetworkCameraProfile{Name="SRT",Address="srt://127.0.0.1:9000",Engine="srt"};
-            Require(srt.Validate(out _)&&!srt.SrtEncrypted&&!srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"SRT native plaintext caller");
+            Require(srt.Validate(out _)&&!srt.SrtEncrypted&&srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"legacy SRT uses libavformat");
             srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
-            srt.Engine="ffmpeg";Require(!srt.Validate(out _),"Retired CLI rejected");srt.Engine="srt";
+            srt.Engine="ffmpeg";Require(!srt.Validate(out _),"Retired CLI rejected");
+            srt.Engine="avformat";Require(srt.Validate(out _)&&srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"AVFormat encrypted SRT caller");
+            srt.SrtPassphrase="";Require(srt.Validate(out _)&&srt.UsesFfmpeg&&!srt.SrtEncrypted,"AVFormat plaintext SRT caller");
+            srt.SrtPassphrase="synthetic-password";srt.Engine="srt";
             Require(LiveVideoTiming.PreviewFresh(1000,1500)&&!LiveVideoTiming.PreviewFresh(1000,1501)&&!LiveVideoTiming.PreviewFresh(1000,999),"Preview monotonic freshness boundary");
             Require(LiveVideoTiming.ScanFresh(1000,1300)&&!LiveVideoTiming.ScanFresh(1000,1301),"Recognition candidate freshness boundary");
             Require(!LiveVideoTiming.ScanReady(1,1000,1100,false)&&LiveVideoTiming.ScanReady(3,1000,1100,false)&&LiveVideoTiming.ScanReady(2,1000,1200,false)&&LiveVideoTiming.ScanReady(1,1000,1000,true),"Recognition burst and sparse input");
@@ -216,6 +219,17 @@ internal static class ScannerSelfTests
             VerifySynthetic("Video governor",NativeVideoGovernor.Verify);
             VerifySynthetic("Access unit info",VideoAccessUnitInfo.Verify);
             VerifySynthetic("FFmpeg frame ABI",AvCodecVideoDecoder.VerifyLayout);
+            VerifySynthetic("FFmpeg input ABI",AvFormatNetworkCameraSource.VerifyLayout);
+            using(var ownedQueue=new SrtAccessUnitQueue())
+            {
+                byte[] owned=[0,0,1,0x65,0x11];
+                ownedQueue.Offer("H264",owned,0,0,true,takeOwnership:true);
+                using(var unit=ownedQueue.Take(0,CancellationToken.None))Require(unit is not null&&ReferenceEquals(unit.Bytes,owned),"AVFormat transfers compressed packet ownership");
+                Require(owned.All(b=>b==0),"AVFormat clears owned packet on disposal");
+                ownedQueue.Gap();byte[] dropped=[0,0,1,0x41,0x11];
+                ownedQueue.Offer("H264",dropped,0,0,false,takeOwnership:true);
+                Require(dropped.All(b=>b==0),"AVFormat clears rejected packet");
+            }
             VerifySynthetic("FFmpeg comparison",FfmpegComparison.Verify);
             VerifySynthetic("FFmpeg runtime",FfmpegRuntime.Verify);
             VerifySynthetic("FFmpeg device ABI",AvCodecD3D11.Verify);
@@ -239,7 +253,15 @@ internal static class ScannerSelfTests
             profile.RtspUdp=true;Require(profile.Validate(out _),"plaintext RTSP UDP");
             profile.Address="rtsps://127.0.0.1:322/demo";Require(!profile.Validate(out _),"RTSPS rejects UDP");
             profile.RtspUdp=false;Require(profile.Validate(out _),"RTSPS TCP");
-            profile.Pin=new string('A',64);Require(profile.Validate(out _),"built-in RTSPS exact pin");
+            profile.Pin=new string('A',64);Require(profile.Validate(out _)&&profile.UsesFfmpeg,"legacy RTSPS fingerprint retained for enrollment");
+            var avformatProfile=new NetworkCameraProfile{Name="AVFormat",Address="rtsp://127.0.0.1/demo",Engine="avformat",AllowPlaintext=true};
+            Require(avformatProfile.Validate(out _)&&avformatProfile.UsesNativeVideoDecoder,"AVFormat RTSP");
+            avformatProfile.Address="https://127.0.0.1/demo";avformatProfile.Pin=new string('A',64);avformatProfile.AllowPlaintext=false;
+            Require(avformatProfile.Validate(out _)&&avformatProfile.UsesFfmpeg,"AVFormat HTTPS legacy fingerprint retained");
+            avformatProfile.Pin="";Require(avformatProfile.Validate(out _),"AVFormat HTTPS system trust");
+            avformatProfile.Address="rtsps://127.0.0.1:322/demo";Require(avformatProfile.Validate(out _)&&avformatProfile.UsesFfmpeg,"AVFormat RTSPS system trust");
+            avformatProfile.Address="https://127.0.0.1/demo";avformatProfile.WebRtc=true;avformatProfile.WebRtcSignaling="whep";Require(!avformatProfile.Validate(out _),"AVFormat cannot replace WebRTC signaling");
+            avformatProfile.Engine="sharp";Require(avformatProfile.Validate(out _)&&!avformatProfile.UsesFfmpeg,"WebRTC retains SIPSorcery");
             profile.Engine="ffmpeg";Require(!profile.Validate(out _),"FFmpeg cannot silently discard RTSPS pin");
             profile.Pin="";profile.AllowPlaintext=false;Require(!profile.Validate(out _),"FFmpeg unverified transport requires explicit consent");
             profile.AllowPlaintext=true;Require(!profile.Validate(out _),"Retired CLI rejected even with consent");profile.Engine="sharp";

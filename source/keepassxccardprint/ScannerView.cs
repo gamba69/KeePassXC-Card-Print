@@ -967,7 +967,7 @@ public sealed class ScannerView : UserControl
         _rotation=Math.Clamp(profile.PreviewRotation,0,3);
         _zoom=double.IsFinite(profile.PreviewZoom)?Math.Clamp(profile.PreviewZoom,.25,8):1;
         RenderSurface();
-        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"WebRTC":profile.Srt?(profile.UsesFfmpeg?"FFmpeg":"Haivision SRT"):uri.Scheme is "rtsp" or "rtsps"?(profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP"):"HTTP";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
+        _networkDetail="";_networkProtocol=profile.WebRtc?"WebRTC":uri.Scheme.ToUpperInvariant();_networkEngine=profile.WebRtc?"SIPSorcery":"libavformat";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var session=_videoJournal.Begin(_networkProtocol+" / "+_networkEngine,generation);_videoSession=session;_videoRatesTimer.Start();
         session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null);
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
@@ -1027,9 +1027,7 @@ public sealed class ScannerView : UserControl
                 engine=profile.ProtocolLabel switch
                 {
                     "WebRTC"=>"SIPSorcery",
-                    "SRT"=>profile.UsesFfmpeg?"FFmpeg / SRT":"Haivision SRT",
-                    "RTSP" or "RTSPS"=>profile.Engine=="ffmpeg"?"FFmpeg":"SharpRTSP",
-                    "HTTP" or "HTTPS"=>T("Встроенный (HTTP)","Вбудований (HTTP)","Built-in (HTTP)"),
+                    "SRT" or "RTSP" or "RTSPS" or "HTTP" or "HTTPS"=>"libavformat",
                     _=>""
                 };
             else if(LocalIndex>=0)engine="Media Foundation";

@@ -21,7 +21,13 @@ internal sealed class SrtAccessUnitQueue : IDisposable
     }
     // All state changes and copies are atomic with respect to the consumer.
     // Returned reason is a fixed internal token, never remote data.
-    internal string? Offer(string codec,byte[] bytes,long? pts,long at,bool key)
+    internal string? Offer(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership=false)
+    {
+        bool retained=false;
+        try{return OfferCore(codec,bytes,pts,at,key,takeOwnership,ref retained);}
+        finally{if(takeOwnership&&!retained)CryptographicOperations.ZeroMemory(bytes);}
+    }
+    private string? OfferCore(string codec,byte[] bytes,long? pts,long at,bool key,bool takeOwnership,ref bool retained)
     {
         bool disposable=!key&&LiveVideoTiming.CanDiscard(codec,bytes);
         int temporalMask=VideoAccessUnitInfo.TemporalMask(codec,bytes);
@@ -79,8 +85,8 @@ internal sealed class SrtAccessUnitQueue : IDisposable
             }
             if(bytes.Length>MaxBytes||_waiting&&!key){_skipped++;return reason;}
             _waiting=false;
-            var unit=new Unit(codec,(byte[])bytes.Clone(),pts,at,_epoch,key,disposable);
-            _queue.Enqueue(unit);_bytes+=bytes.Length;Monitor.PulseAll(_gate);return reason;
+            var unit=new Unit(codec,takeOwnership?bytes:(byte[])bytes.Clone(),pts,at,_epoch,key,disposable);
+            _queue.Enqueue(unit);retained=true;_bytes+=bytes.Length;Monitor.PulseAll(_gate);return reason;
         }
     }
     internal void Gap()
