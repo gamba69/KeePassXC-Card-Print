@@ -24,7 +24,8 @@ internal static class LiveVideoSetup
         internal bool SameShape(Source other)=>Codec==other.Codec&&Width==other.Width&&Height==other.Height&&Bits==other.Bits&&Cap==other.Cap;
         internal bool Matches(Source other)=>SameShape(other)&&Math.Abs(Fps-other.Fps)<=Math.Max(.6,Math.Min(Fps,other.Fps)*.05);
     }
-    internal sealed record Result(Configuration Config,bool Passed,double Input,double Decode,double Delivery,double Preview,double Qr,double Cpu,long Skipped,long QueuePeak,double Gap,string Reason,double Seconds=0,int Recoveries=0,bool FastQr=false,VideoTrialMetrics? Metrics=null)
+    internal const int CurrentMeasurementRevision=4;
+    internal sealed record Result(Configuration Config,bool Passed,double Input,double Decode,double Delivery,double Preview,double Qr,double Cpu,long Skipped,long QueuePeak,double Gap,string Reason,double Seconds=0,int Recoveries=0,bool FastQr=false,VideoTrialMetrics? Metrics=null,int MeasurementRevision=0)
     {
         internal bool Valid=>Config is {Valid:true}&&new[]{Input,Decode,Delivery,Preview,Qr,Cpu,Gap}.All(x=>double.IsFinite(x)&&x>=0)&&Skipped>=0&&QueuePeak>=0&&double.IsFinite(Seconds)&&Seconds>=0&&Recoveries>=0&&(Metrics is null||Metrics.Valid);
         // A completed, degraded measurement with actual delivered pictures can be
@@ -56,10 +57,11 @@ internal static class LiveVideoSetup
         if(source?.Codec=="MJPEG")return [Default];
         return new[]{Default}
             .Concat(AvCodecThreadTuning.CalibrationPlans(Environment.ProcessorCount).Select(p=>new Configuration("libavcodec",p,"native")))
-            .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).SelectMany(c=>c.Interface!.Readbacks().Select(mode=>new Configuration(c.Id,null,mode))))
+            .Concat(inventory.Where(c=>c.Hardware&&c.IsAvCodec).Select(c=>new Configuration(c.Id,null,"ffmpeg")))
             .Distinct().ToArray();
     }
-    internal static bool CanTest(Configuration c)=>c.Valid&&(c.Cpu is not null||VideoHardwareRegistry.Find(c.Id)?.CanTest(c.Readback)==true);
+    // Legacy modes can still be deserialized, but only standard GPU transfer is selectable.
+    internal static bool CanTest(Configuration c)=>c.Valid&&(c.Cpu is not null||c.Readback=="ffmpeg"&&VideoHardwareRegistry.Find(c.Id)?.CanTest("ffmpeg")==true);
     private static readonly object FileGate=new();
     // Unapplied results survive camera stop/start, but never silently become a
     // saved pair. Bound the process-local cache and match the full source key.
@@ -68,6 +70,15 @@ internal static class LiveVideoSetup
     private static readonly List<Draft> Drafts=[];
     private static Draft? FindDraft(string key,Source source)
     {lock(DraftGate)return Drafts.LastOrDefault(d=>d.Key==key&&d.Source.Matches(source));}
+    internal static Snapshot? LatestDraft(string key,VideoDecoderCandidate[] inventory)
+    {
+        Draft? draft;
+        lock(DraftGate)draft=Drafts.LastOrDefault(d=>d.Key==key);
+        if(draft is null)return null;
+        var saved=Saved(key).FirstOrDefault(r=>r.Source.Matches(draft.Source));
+        var pair=Propose(draft.Results,inventory,saved);
+        return new(draft.Source,null,pair.Primary,pair.Reserve,draft.Results,false,0,0,0,"canceled",null,"interrupted",draft.Before,false);
+    }
     private static void ForgetDraft(string key,Source? source)
     {lock(DraftGate)Drafts.RemoveAll(d=>d.Key==key&&(source is null||d.Source.Matches(source)));}
     private static void RememberDraft(Draft draft)
@@ -119,7 +130,7 @@ internal static class LiveVideoSetup
     }
     private static string PathName=>Path.Combine(SettingsLocation.AppDataRoot,"video-live-setup.json");
     private static string KeyWithRuntime(string profile,int cap,string runtimeIdentity)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-        "live-setup-v1\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.HardwareFingerprint(runtimeIdentity))));
+        "live-setup-native-packets-v2\n"+profile+"\n"+cap+"\n"+VideoDecoderManager.HardwareFingerprint(runtimeIdentity))));
     internal static string Key(string profile,int cap)
     {
         string stable=KeyWithRuntime(profile,cap,NetworkFfmpegManager.LegacyVersion);
@@ -181,6 +192,10 @@ internal static class LiveVideoSetup
     internal static Configuration? Best(IEnumerable<Result> results,bool hardware)
     {
         var passing=results.Where(r=>r.Passed&&(r.Config.Cpu is null)==hardware).ToArray();if(passing.Length==0)return null;
+        // Old successful results remain assignable, but never rank unlike
+        // measurement generations against each other if current evidence exists.
+        var current=passing.Where(r=>r.MeasurementRevision==CurrentMeasurementRevision).ToArray();
+        if(current.Length!=0)passing=current;
         // Legacy results used an unspecified QR mode. Do not compare those counts.
         double qr=passing.All(r=>r.FastQr)?passing.Max(r=>r.Qr):0;
         var eligible=passing.Where(r=>qr<.5||r.Qr>=qr*.85).ToArray();
@@ -198,7 +213,7 @@ internal static class LiveVideoSetup
     internal static (Configuration? Primary,Configuration? Reserve) RecommendAvailable(IEnumerable<Result> results,VideoDecoderCandidate[] inventory)
         =>Recommend(results.Where(r=>r.Config.Valid&&CanTest(r.Config)&&inventory.Any(c=>c.Id==r.Config.Id)),inventory);
     internal static bool NeedsMeasurement(Result? r)=>r is null||r.Working&&!r.FastQr||r.Reason is "partial" or "interrupted" or "no-key"||
-        r.Reason.StartsWith("previous-partial",StringComparison.Ordinal)||r.Reason.StartsWith("previous-interrupted",StringComparison.Ordinal)||r.Reason.StartsWith("previous-no-key",StringComparison.Ordinal);
+        r.Working&&r.MeasurementRevision!=CurrentMeasurementRevision||r.Reason.StartsWith("previous-partial",StringComparison.Ordinal)||r.Reason.StartsWith("previous-interrupted",StringComparison.Ordinal)||r.Reason.StartsWith("previous-no-key",StringComparison.Ordinal);
     private static Configuration? Backup(IEnumerable<Result> results,Configuration primary,VideoDecoderCandidate[] inventory)
         =>primary.Cpu is null?Best(results,false):null;
     private static (Configuration? Primary,Configuration? Reserve) Propose(Result[] rows,VideoDecoderCandidate[] inventory,Report? saved,Configuration? confirmedPrimary=null,Configuration? confirmedBackup=null)
@@ -208,9 +223,12 @@ internal static class LiveVideoSetup
         Configuration? Pick(bool hardware)=>assigned.FirstOrDefault(c=>c is not null&&(c.Cpu is null)==hardware&&available.Any(r=>r.Config==c&&r.Working))??new[]{confirmedPrimary,confirmedBackup}.FirstOrDefault(c=>c is not null&&(c.Cpu is null)==hardware&&available.Any(r=>r.Config==c&&r.Passed))??Best(available,hardware);
         return Order(Pick(true),Pick(false),saved is null||saved.Primary.Cpu is null);
     }
-    private static string Assessment(double input,double nominal,double expected,double decode,double delivery,double preview,long lost,long peak,double gap,int recoveries,bool modeMismatch)
-        =>modeMismatch?"readback":input<1||Math.Abs(input-nominal)>Math.Max(.6,nominal*.05)?"cadence":
-            lost!=0||peak>250?"queue":recoveries>0?"recovery":decode<input*.95||delivery<expected*.95||preview<expected*.95?"slow":
+    private static string Assessment(double input,double nominal,double expected,double decode,double delivery,double preview,long lost,long peak,double gap,int recoveries,bool modeMismatch,bool timelineKnown=false,double? actualTimeline=null)
+        =>modeMismatch?"readback":input<1||
+            (!timelineKnown&&Math.Abs(input-nominal)>Math.Max(.6,nominal*.05)||
+            timelineKnown&&actualTimeline is double cadence&&Math.Abs(cadence-nominal)>Math.Max(.6,nominal*.05))?"cadence":
+            lost!=0||peak>250?"queue":recoveries>0?"recovery":
+            timelineKnown&&input<nominal*.95||decode<input*.95||delivery<expected*.95||preview<expected*.95?"slow":
             gap>Math.Max(250,4000/Math.Max(1,expected))?"gap":"";
     internal sealed class Session
     {
@@ -234,6 +252,8 @@ internal static class LiveVideoSetup
         private long _startInput,_startSkipped,_startDecoded,_startDelivery,_startPreview,_startQr,_decoded,_delivered,_peak;
         private long _lastOutput=-1,_trialOpened;
         private double _gap,_cpuStart;
+        private double? _timelineFps;
+        private bool _timelineRateKnown;
         private int _recoveries,_transportRetries;
         private bool _warmupDone,_reconnecting;
         private VideoCompatibilityCache.Batch? _compatibility;
@@ -276,9 +296,21 @@ internal static class LiveVideoSetup
             _saved=[];_desired=Default;_requested=Environment.TickCount64;
         }
         internal string StoreKey=>_key;
+        internal void ReloadSavedSelection()
+        {
+            lock(_gate)
+            {
+                if(_key.Length==0)return;
+                _saved=Saved(_key);
+                if(_running||_source is not {Valid:true} source)return;
+                if(_saved.FirstOrDefault(r=>r.Source.Matches(source)) is not { } report)return;
+                _applied=report;_onReserve=false;_rows.Clear();_draft=false;
+                Request(SavedTarget(),Environment.TickCount64);
+            }
+        }
         internal VideoDecoderCandidate? Candidate(Configuration c)=>_inventory.FirstOrDefault(x=>x.Id==c.Id);
         internal string Label(Configuration c)=>Candidate(c)?.Label??c.Id;
-        internal bool Available(Configuration c)=>c.Valid&&Candidate(c) is not null&&
+        internal bool Available(Configuration c)=>CanTest(c)&&Candidate(c) is not null&&
             (NetworkFfmpegManager.IsReady||FfmpegRuntime.IsValidation)&&
             (_source?.Codec!="MJPEG"||c==Default);
         private Configuration SavedTarget()
@@ -330,6 +362,19 @@ internal static class LiveVideoSetup
             if(s._trialPreview!=1||s._fastScans!=1||s.RecognitionTrial(first).Revision.HasValue)throw new InvalidDataException("Video stale window exclusion");
             ForgetPicture(first);ForgetPicture(stale);
         }
+        internal static void VerifyInterrupted()
+        {
+            var s=new Session();var c=Default;
+            var good=new Result(c,true,24,24,24,24,10,12,0,0,45,"",10,FastQr:true);
+            s._source=new Source("H265",1920,1080,8,24,0);s._draft=true;s._running=true;
+            s.Record(good);s.Record(good with {Passed=false,Reason="partial",Seconds=2});
+            s.TransportLost(true);
+            var state=s.ReadState();
+            if(state.Running||state.Primary!=c||state.Results.Length!=1||state.Results[0]!=good||state.Error!="interrupted")
+                throw new InvalidDataException("Interrupted optimization retains completed evidence");
+            s.Record(good with {Passed=false,Reason="decoder failure",Seconds=2});
+            if(s.ReadState().Results[0].Working)throw new InvalidDataException("Actual failure invalidates previous evidence");
+        }
         internal Snapshot ReadState()
         {
             lock(_gate)
@@ -369,9 +414,9 @@ internal static class LiveVideoSetup
                 var runnable=plans.Where(c=>!blocked.ContainsKey(c)).OrderBy(c=>c==_active?-1:compatibility.Priority(c)).ToArray();
                 // Preserve the pre-test restore target if the previous switch has not yet completed.
                 _restore=_active==_desired?_active:_desired;
-                _order=runnable;_rows.Clear();
-                if(only is not null||remaining)_rows.AddRange(existing);
-                else{_before=null;ForgetDraft(_key,_source);}
+                _order=runnable;_rows.Clear();_rows.AddRange(existing);
+                // Retain completed evidence until a new trial actually completes or fails.
+                if(only is null&&!remaining)_before=null;
                 _draft=true;_confirmPair=only is null;_error="";_running=true;_confirmed=false;_confirming=_confirmedPrimary=_confirmedBackup=null;
                 _index=0;_transportRetries=0;_total=_order.Length+(_confirmPair?2:0);
                 foreach(var (config,reason) in blocked)
@@ -453,7 +498,7 @@ internal static class LiveVideoSetup
                     {
                         bool changed=_source is not null;
                         if(_running)Cancel("source-changed");
-                        _source=next;_sourceAt=-1;_rateChange=0;_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;
+                        _source=next;_sourceAt=-1;_rateChange=0;_timelineRateKnown=false;_timelineFps=null;_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;
                         // Start a uniquely matching saved primary immediately; its rate
                         // is checked against the arriving stream before optimization.
                         var matching=_saved.Where(r=>r.Source.SameShape(next)).ToArray();
@@ -526,10 +571,11 @@ internal static class LiveVideoSetup
             // A failed confirmation/retry without any sample must not erase an
             // earlier measured rate. Mark it as previous evidence, not a pass.
             var previous=_rows.FirstOrDefault(r=>r.Config==row.Config);
+            if(row.Reason=="partial"&&previous is {Working:true})return;
             if(!row.Passed&&row.Seconds==0&&previous is {Seconds:>0}&&!VideoCompatibilityCache.IsPreflight(row.Reason))
                 row=previous with {Passed=false,Reason="previous-"+row.Reason};
             _rows.RemoveAll(r=>r.Config==row.Config);_rows.Add(row);
-            if(_draft&&_source is {Valid:true} source)
+            if(_draft&&_key.Length!=0&&_source is {Valid:true} source)
                 RememberDraft(new(_key,source,_rows.ToArray(),_before));
         }
         private void StartWindow(long now,long ingress,long skipped,long age)
@@ -546,10 +592,12 @@ internal static class LiveVideoSetup
             double input=Math.Max(0,_lastIngress-_startInput)/seconds,decode=(_decoded-_startDecoded)/seconds,delivery=(_delivered-_startDelivery)/seconds;
             double preview=(_trialPreview-_startPreview)/seconds,qr=(_fastScans-_startQr)/seconds;
             double cpu=Math.Clamp((ProcessCpu()-_cpuStart)/seconds/Math.Max(1,Environment.ProcessorCount)*100,0,100);
-            long lost=Math.Max(0,_lastSkipped-_startSkipped);double expected=_cap>0?Math.Min(input,_cap):input;
+            long lost=Math.Max(0,_lastSkipped-_startSkipped);
+            double nominal=_source?.Fps??0,required=_timelineRateKnown&&nominal>0?nominal:input;
+            double expected=_cap>0?Math.Min(required,_cap):required;
             double gap=_lastOutput>=0?Math.Max(_gap,now-_lastOutput):_gap;
-            string reason=failure??Assessment(input,_source?.Fps??0,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch);
-            return new(_desired,reason.Length==0,input,decode,delivery,preview,qr,cpu,lost,_peak,gap,reason,seconds,_recoveries,_warmupDone,_warmupDone?_trialSamples.Snapshot():null);
+            string reason=failure??Assessment(input,nominal,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch,_timelineRateKnown,_timelineFps);
+            return new(_desired,reason.Length==0,input,decode,delivery,preview,qr,cpu,lost,_peak,gap,reason,seconds,_recoveries,_warmupDone,_warmupDone?_trialSamples.Snapshot():null,CurrentMeasurementRevision);
         }
         private void Next(Result row,long now)
         {
@@ -606,13 +654,20 @@ internal static class LiveVideoSetup
                 _error=reason;return false;
             }
         }
-        private void DiscoverRate(long ingress,long now)
+        private void DiscoverRate(long ingress,long now,double? timelineFps)
         {
             if(_source is null)return;
-            if(_sourceAt<0||ingress<_sourceIngress){_sourceAt=now;_sourceIngress=ingress;return;}
-            if(now-_sourceAt<3000)return;
-            double fps=(ingress-_sourceIngress)*1000d/(now-_sourceAt);_sourceAt=now;_sourceIngress=ingress;
+            // Prefer camera media time over processing speed. Never replace a
+            // known media cadence with a slow decoder's wall-clock throughput.
+            bool timed=timelineFps is >=1 and <=120;
+            if(!timed&&_timelineRateKnown)return;
+            if(_sourceAt<0||ingress<_sourceIngress){_sourceAt=now;_sourceIngress=ingress;if(!timed)return;}
+            if(_source.Fps>0&&now-_sourceAt<3000)return;
+            if(!timed&&now-_sourceAt<3000)return;
+            double fps=timed?timelineFps!.Value:(ingress-_sourceIngress)*1000d/Math.Max(1,now-_sourceAt);
+            _sourceAt=now;_sourceIngress=ingress;
             if(fps is <1 or >120)return;
+            if(timed)_timelineRateKnown=true;
             // Round near integer broadcast rates; allow the normal 29.97/30 tolerance.
             double nominal=Math.Round(fps,1);
             if(_source.Fps<=0)
@@ -640,7 +695,7 @@ internal static class LiveVideoSetup
             }
             else _rateChange=0;
         }
-        internal void Observe(long ingress,long skipped,long age,string actualMode)
+        internal void Observe(long ingress,long skipped,long age,string actualMode,double? timelineFps=null,bool lagKnown=true)
         {
             lock(_gate)
             {
@@ -656,14 +711,15 @@ internal static class LiveVideoSetup
                     }
                     _sourceAt=-1;_healthAt=-1;_bad=0;
                 }
-                bool quiet=age<=100&&(_lastIngress<0||skipped==_lastSkipped)&&_active==_desired;
+                _timelineFps=timelineFps is >=1 and <=120?timelineFps:null;
+                bool quiet=(!lagKnown||age<=100)&&(_lastIngress<0||skipped==_lastSkipped)&&_active==_desired;
                 if(ingress!=_lastIngress)_lastIngressAt=now;
                 _lastIngress=ingress;_lastSkipped=skipped;_lastObservation=now;
                 if(!_running)
                 {
                     // Do not reinterpret an overloaded test or a pending restore as
                     // a new nominal camera rate and erase its completed results.
-                    if(_source?.Fps<=0||quiet)DiscoverRate(ingress,now);
+                    if(_timelineFps.HasValue||_source?.Fps<=0||quiet)DiscoverRate(ingress,now,_timelineFps);
                     else{_sourceAt=-1;_rateChange=0;}
                 }
                 if(_running)
@@ -690,7 +746,7 @@ internal static class LiveVideoSetup
                         {_stage="probe";_progress=Math.Clamp(probeElapsed/6000d*.15,0,.15);return;}
                         _warmupDone=true;StartWindow(now,ingress,skipped,age);
                     }
-                    if(MeasuringMetrics){_trialSamples.Queue.Add(age);_trialSamples.SampleMemory(now);}
+                    if(MeasuringMetrics){if(lagKnown)_trialSamples.Queue.Add(age);_trialSamples.SampleMemory(now);}
                     double seconds=(now-_window)/1000d;_stage=_active==_desired?(_confirmed?"confirm":"measure"):"recovery";
                     _progress=.15+.85*Math.Clamp(seconds/10,0,1);
                     if(seconds>=10)Next(Measure(now),now);
@@ -705,8 +761,11 @@ internal static class LiveVideoSetup
                 if(_healthAt<0){_healthAt=now;_healthInput=ingress;_healthSkipped=skipped;_healthDecoded=_decoded;_healthDelivery=_delivered;_healthPeak=age;return;}
                 _healthPeak=Math.Max(_healthPeak,age);if(now-_healthAt<5000)return;
                 double elapsed=(now-_healthAt)/1000d,rate=(ingress-_healthInput)/elapsed;
-                bool overloaded=Math.Abs(rate-source.Fps)<=Math.Max(.6,source.Fps*.05)&&_healthPeak>=250&&skipped>_healthSkipped&&
-                    ((_decoded-_healthDecoded)/elapsed<rate*.95||(_delivered-_healthDelivery)/elapsed<(_cap>0?Math.Min(rate,_cap):rate)*.95);
+                bool mediaStable=_timelineFps is double media&&Math.Abs(media-source.Fps)<=Math.Max(.6,source.Fps*.05);
+                double target=mediaStable?source.Fps:rate;
+                bool delayed=_healthPeak>=250||mediaStable&&rate<source.Fps*.95;
+                bool overloaded=delayed&&(mediaStable||skipped>_healthSkipped&&Math.Abs(rate-source.Fps)<=Math.Max(.6,source.Fps*.05))&&
+                    ((_decoded-_healthDecoded)/elapsed<target*.95||(_delivered-_healthDelivery)/elapsed<(_cap>0?Math.Min(target,_cap):target)*.95);
                 _bad=overloaded?_bad+1:0;_healthAt=-1;
                 if(_bad>=2)Failed(c,"overload");
             }
@@ -756,36 +815,28 @@ internal static class LiveVideoSetup
         {
             lock(_gate)
             {
-                if(_running)
-                {
-                    if(reconnect&&_transportRetries++==0)
-                    {
-                        long now=Environment.TickCount64;
-                        if(_window>=0&&now>_window)Record(Measure(now,"partial"));
-                        Request(_desired,now);_reconnecting=true;_stage="reconnect";
-                    }
-                    else Cancel("interrupted");
-                }
+                // Reconnect the camera, not the interrupted benchmark.
+                if(_running)Cancel("interrupted");
                 _lastIngress=-1;_lastIngressAt=-1;_sourceAt=-1;_healthAt=-1;_bad=0;_active=null;_opened=0;
             }
         }
     }
     internal static void Verify()
     {
-        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();Session.VerifyEvidence();
+        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();Session.VerifyEvidence();Session.VerifyInterrupted();
         AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();VideoHardwareRegistry.Verify();
         if(VideoDecoderManager.ValidId("auto")||VideoDecoderManager.ValidId("hardware")||VideoDecoderManager.ValidId("libde265"))throw new InvalidDataException("Retired decoder ID accepted");
-        var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"staging");
+        var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"ffmpeg");
         var qsv=new Configuration("ffmpeg-qsv-0-8086-1234",null,"ffmpeg");
         var intel=new VideoDecoderCandidate(qsv.Id,"Intel / QSV",0,0,true,0x8086);
-        if(!gpu.Valid||!(gpu with {Readback="ffmpeg"}).Valid||(gpu with {Readback="native"}).Valid||(gpu with {Readback="pooled"}).Valid||
+        if(!gpu.Valid||!(gpu with {Readback="staging"}).Valid||CanTest(gpu with {Readback="staging"})||CanTest(gpu with {Readback="pooled"})||(gpu with {Readback="native"}).Valid||(gpu with {Readback="pooled"}).Valid||
             !qsv.Valid||!(qsv with {Readback="pooled"}).Valid||(qsv with {Readback="staging"}).Valid||(qsv with {Cpu=cpu.Cpu}).Valid||(gpu with {Cpu=cpu.Cpu}).Valid||
             (gpu with {Id="ffmpeg-vaapi-0-test"}).Valid||(cpu with {Readback="pooled"}).Valid||
             Configurations([new VideoDecoderCandidate("ffmpeg-vaapi-0-test","Unimplemented",0,0,true)]).Any(c=>c.Id!="libavcodec")||
-            !Configurations([intel]).Where(c=>c.Id==qsv.Id).SequenceEqual(new[]{qsv,qsv with {Readback="pooled"}}))
+            !Configurations([intel]).Where(c=>c.Id==qsv.Id).SequenceEqual(new[]{qsv})||CanTest(qsv with {Readback="pooled"}))
             throw new InvalidDataException("Registered configuration validation");
         AvCodecVideoDecoder.VerifyQsvSurface();CudaDriverInspection.Verify();WindowsVulkanDeviceMap.Verify();
-        Result R(Configuration c,bool pass,double cpuLoad,double qr=10)=>new(c,pass,24,24,24,24,qr,cpuLoad,0,0,45,pass?"":"slow",FastQr:true);
+        Result R(Configuration c,bool pass,double cpuLoad,double qr=10)=>new(c,pass,24,24,24,24,qr,cpuLoad,0,0,45,pass?"":"slow",FastQr:true,MeasurementRevision:CurrentMeasurementRevision);
         var inventory=new[]{new VideoDecoderCandidate(cpu.Id,"CPU",0,-1,false),new VideoDecoderCandidate(gpu.Id,"GPU",0,0,true),intel};
         var qsv9=qsv with {Id="ffmpeg-qsv9-0-8086-1234"};
         var cuda=qsv with {Id="ffmpeg-cuda-1-10DE-1234"};var cuvid=cuda with {Id="ffmpeg-cuvid-1-10DE-1234"};
@@ -796,7 +847,7 @@ internal static class LiveVideoSetup
         var extended=inventory.Concat(added).ToArray();
         foreach(var config in new[]{qsv9,cuda,cuvid,d3d12,dxva2})
             if(!config.Valid||(config with {Readback="staging"}).Valid||!Configurations(extended).Contains(config)||
-                !Configurations(extended).Contains(config with {Readback="pooled"}))throw new InvalidDataException("New GPU configuration");
+                Configurations(extended).Contains(config with {Readback="pooled"}))throw new InvalidDataException("New GPU configuration");
         var pooled=d3d12 with {Readback="pooled"};
         if(Best(new[]{R(d3d12,true,20),R(pooled,true,10)},true)!=pooled||
             Best(new[]{R(d3d12,true,20),R(pooled,false,10)},true)!=d3d12)
@@ -831,7 +882,7 @@ internal static class LiveVideoSetup
         if(!manual.Valid||Propose(manual.Results,inventory,manual)!=(cpu,gpu)|| (manual with {Reserve=other,Results=[R(cpu,true,20),R(other,true,30)]}).Valid)
             throw new InvalidDataException("Manual category assignment");
         var configs=Configurations(inventory);
-        if(!configs.Contains(gpu)||!configs.Contains(gpu with {Readback="ffmpeg"})||!configs.Contains(cpu)||!configs.Contains(qsv)||configs.Distinct().Count()!=configs.Length)
+        if(!configs.Contains(gpu)||configs.Contains(gpu with {Readback="staging"})||!configs.Contains(cpu)||!configs.Contains(qsv)||configs.Distinct().Count()!=configs.Length)
             throw new InvalidDataException("Live decoder inventory coverage");
         if(Assessment(24,24,24,24,24,24,0,0,60,0,false)!=""||
             Assessment(24,24,24,14,14,14,0,0,120,0,false)!="slow"||

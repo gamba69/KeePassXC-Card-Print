@@ -25,122 +25,23 @@ internal static class AvFormatNetworkCameraSource
         if(!NetworkFfmpegManager.IsReady)throw new NetworkCameraException(NetworkCameraState.DecoderMissing);
         ct.ThrowIfCancellationRequested();
         using var activity=new CameraNativeActivity(ct);
-        using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var queue=new VideoAccessUnitQueue();
-        var producer=Task.Factory.StartNew(()=>
+        // Continuous streams have an exclusive demux reader and an exclusive
+        // codec/GPU owner. Only ref-counted compressed packets cross that boundary.
+        // Snapshot polling remains synchronous and reuses its CPU decoder.
+        using var polling=new SnapshotDecoder(LiveVideoSetup.Current.Value??new LiveVideoSetup.Session(),activity);
+        while(true)
         {
-            try
+            ct.ThrowIfCancellationRequested();long pollStarted=Environment.TickCount64;
+            bool snapshot;
+            using(var input=new Input(p,uri,ct,activity))
             {
-                while(true)
-                {
-                    stop.Token.ThrowIfCancellationRequested();
-                    using(var input=new Input(p,uri,stop.Token,activity))
-                    {
-                        input.Receive(queue,diagnostic);
-                        if(!input.IsSnapshot)break;
-                    }
-                    // Single-image endpoints are polling sources, not failed streams.
-                    if(stop.Token.WaitHandle.WaitOne(Math.Max(1,1000/p.OutputFps(10))))break;
-                }
+                snapshot=input.IsSnapshot;
+                if(input.Receive(polling,emit,streamCodec,diagnostic))return;
             }
-            finally{activity.SetInput("producer complete");queue.Complete();}
-        },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-        AdaptiveVideoDecoder? ownedDecoder=null;
-        try
-        {
-            activity.SetDecoder("adaptive decoder creation");
-            var decoder=ownedDecoder=new AdaptiveVideoDecoder(streamCodec);
-            var governor=new NativeVideoGovernor();
-            long last=-1,epoch=-1,deadline=Environment.TickCount64+p.TimeoutSeconds*1000L,nextReport=0;
-            int recoveries=0;long received=0,decoded=0;
-            string label="libavformat / "+p.ProtocolLabel;
-            bool Publish(SKBitmap bitmap,int bytes,string format,double? decodeMs)
-            {
-                long now=Environment.TickCount64;
-                if(ct.IsCancellationRequested||!queue.IsCurrent(epoch)||!LiveVideoTiming.OutputDue(p,last,now)){ScannerPixels.ClearAndDispose(bitmap);return false;}
-                double elapsed=last<0?0:now-last;last=now;deadline=now+p.TimeoutSeconds*1000L;recoveries=0;
-                return emit(bitmap,bytes,label+" / "+format,elapsed,decodeMs);
-            }
-            while(true)
-            {
-                ct.ThrowIfCancellationRequested();
-                if(producer.IsFaulted)producer.GetAwaiter().GetResult();
-                long now=Environment.TickCount64;
-                if(now>=deadline)
-                {
-                    var stats=queue.Stats(now);
-                    activity.SetDecoder("decoder timeout recovery");
-                    if(decoder.RecoverLiveTestTimeout(stats.Ingress,stats.Skipped,stats.Age,p.Fps))recoveries=0;
-                    else if(recoveries++!=0||stats.Ingress==0)throw new NetworkCameraException(NetworkCameraState.Timeout,"FFmpeg: no delivered picture");
-                    else queue.Gap();
-                    deadline=now+p.TimeoutSeconds*1000L;
-                }
-                if(now>=nextReport)
-                {
-                    nextReport=now+1000;var stats=queue.Stats(now);
-                    decoder.ObserveLive(stats.Ingress,stats.Skipped,stats.Age,p.Fps);
-                    if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"AVFORMAT PIPE ingress {stats.Ingress} / skipped {stats.Skipped} / queue {stats.Count} / age {stats.Age} ms · submitted {received} / decoded {decoded}")+queue.Structure()+governor.Report()+decoder.ColorReport);
-                }
-                activity.SetDecoder("compressed queue wait");
-                using var unit=queue.Take(30,ct);
-                ct.ThrowIfCancellationRequested();
-                if(unit is null)
-                {
-                    if(producer.IsCompleted){producer.GetAwaiter().GetResult();throw new NetworkCameraException(NetworkCameraState.Error,"FFmpeg: stream ended");}
-                    continue;
-                }
-                if(unit.Epoch!=epoch)
-                {
-                    if(epoch>=0)
-                    {
-                        activity.SetDecoder("random access recovery");
-                        decoder.RecoverAtRandomAccess();
-                    }
-                    epoch=unit.Epoch;
-                }
-                now=Environment.TickCount64;long age=Math.Max(0,now-unit.At);received++;
-                bool independent=unit.Codec=="MJPEG";
-                if(age>=250&&unit.Disposable){queue.MarkConsumerDiscard();continue;}
-                bool due=governor.Due(p,now,age,unit.Key,independent)&&(independent?LiveVideoTiming.PreviewFresh(unit.At,now):unit.Key||LiveVideoTiming.CompressedFresh(unit.At,now));
-                if(independent&&!due){queue.MarkConsumerDiscard();continue;}
-                ct.ThrowIfCancellationRequested();
-                activity.SetDecoder("decode and synchronous readback");
-                long start=Stopwatch.GetTimestamp();
-                // Do not concurrently submit compressed packets and download GPU
-                // surfaces. A decoder may wait for a surface while its download
-                // worker waits for the same native gate. The synchronous path
-                // yields independent CPU pixels; no deferred AVFrame crosses
-                // the session boundary into preview/recognition ownership.
-                var bitmap=decoder.Decode(unit.Codec,unit.Bytes,unit.Time??now*10000,due,governor.Pressure,
-                    deferredColor:false,colorReady:null,demuxShape:unit.Shape);
-                double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if(ct.IsCancellationRequested)
-                {
-                    if(bitmap is not null)ScannerPixels.ClearAndDispose(bitmap);
-                    ct.ThrowIfCancellationRequested();
-                }
-                activity.SetDecoder("deliver decoded picture");
-                governor.Observe(ms,due?bitmap is null?(bool?)null:true:false);decoded+=decoder.DecodedPictures??(bitmap is null?0:1);
-                if(bitmap is null)continue;
-                now=Environment.TickCount64;
-                if(!queue.IsCurrent(epoch)||!LiveVideoTiming.OutputDue(p,last,now)){ScannerPixels.ClearAndDispose(bitmap);continue;}
-                governor.Published(now,decoder.OutputTime??unit.Time);decoder.Published(bitmap);
-                if(Publish(bitmap,decoder.OutputBytes,decoder.Format,ms))return;
-            }
-        }
-        finally
-        {
-            activity.BeginStop();
-            // Transport and decoder own separate native contexts and runtime
-            // leases. Cancel input first, release the codec on its owner, and
-            // join the producer before disposing its queue/token. A stalled
-            // avformat_close_input must not keep the codec alive unnecessarily.
-            CameraNativeActivity.Finish(stop.Cancel,()=>
-            {
-                activity.SetDecoder("decoder release begin");
-                ownedDecoder?.Dispose();
-                activity.SetDecoder("decoder release complete");
-            },producer,activity);
+            if(!snapshot)return;
+            // The request and decode consume part of the polling period.
+            int remaining=(int)Math.Max(0,1000L/p.OutputFps(10)-(Environment.TickCount64-pollStarted));
+            if(remaining>0&&ct.WaitHandle.WaitOne(remaining))ct.ThrowIfCancellationRequested();
         }
     }
 
@@ -176,6 +77,7 @@ internal static class AvFormatNetworkCameraSource
             Marshal.OffsetOf<FormatPrefix>(nameof(FormatPrefix.ProbeSize)).ToInt64()!=136||Marshal.OffsetOf<FormatPrefix>(nameof(FormatPrefix.Interrupt)).ToInt64()!=216||
             sizeof(StreamPrefix)!=40||sizeof(ParametersPrefix)!=80||Marshal.OffsetOf<ParametersPrefix>(nameof(ParametersPrefix.Width)).ToInt64()!=72||Marshal.OffsetOf<PacketPrefix>(nameof(PacketPrefix.Stream)).ToInt64()!=36)
             throw new InvalidDataException("FFmpeg format ABI layout");
+        DirectVideoClock.Verify();PacketPipe.Verify();
         if(Timestamp(90000,1,90000,0)!=10_000_000||Timestamp(long.MinValue,1,90000,123)!=123||Timestamp(long.MaxValue,int.MaxValue,1,42)!=42)
             throw new InvalidDataException("FFmpeg demux timestamp");
     }
@@ -209,6 +111,123 @@ internal static class AvFormatNetworkCameraSource
         }
         finally{free(ctx);}
     }
+    // AVPacket references are independent of AVFormatContext after av_read_frame.
+    // The queue never transfers an AVFrame or exposes a codec/device pointer.
+    private sealed class PacketItem(nint packet,int size,bool key,bool disposable,long at,double readMs,Action<nint> free):IDisposable
+    {
+        private nint _packet=packet;
+        internal nint Packet=>_packet;
+        internal readonly int Size=size;
+        internal readonly bool Key=key,Disposable=disposable;
+        internal readonly long At=at;
+        internal readonly double ReadMs=readMs;
+        internal long Epoch;
+        public void Dispose(){nint value=Interlocked.Exchange(ref _packet,0);if(value!=0)free(value);}
+    }
+    private sealed class PacketPipe:IDisposable
+    {
+        private const int CountLimit=48;
+        private const long ByteLimit=32L*1024*1024,AgeLimit=750;
+        private readonly object _gate=new();
+        private readonly Queue<PacketItem> _items=new();
+        private readonly DirectVideoClock _clock=new();
+        private long _bytes,_epoch,_ingress,_skipped,_lastAt;
+        private bool _waitingKey=true,_complete;
+        internal readonly record struct State(long Ingress,long Skipped,long LastAt,long Age,int Count,long Lag,double? Fps,bool Timeline,long Epoch);
+        internal State Stats(long now)
+        {
+            lock(_gate)return new(_ingress,_skipped,_lastAt,_items.TryPeek(out var item)?Math.Max(0,now-item.At):0,_items.Count,_clock.RelativeLag,_clock.SourceFps,_clock.HasTimeline,_epoch);
+        }
+        private void Drop(PacketItem item){_skipped++;item.Dispose();}
+        private void Reset()
+        {
+            while(_items.TryDequeue(out var item))Drop(item);
+            _bytes=0;_epoch++;_waitingKey=true;
+        }
+        internal void Corrupt(long now,long time)
+        {
+            lock(_gate){_ingress++;_lastAt=now;_clock.Observe(time,now);_skipped++;Reset();Monitor.PulseAll(_gate);}
+        }
+        internal void Offer(PacketItem item,long time)
+        {
+            lock(_gate)
+            {
+                _ingress++;_lastAt=item.At;_clock.Observe(time,item.At);
+                if(_complete){Drop(item);return;}
+                bool pressure=_items.Count>=CountLimit||_bytes+item.Size>ByteLimit||
+                    _items.TryPeek(out var oldest)&&item.At-oldest.At>AgeLimit;
+                if(pressure)
+                {
+                    // A demuxer-proven disposable packet cannot affect references.
+                    // Otherwise discard the whole dependency chain, never decode
+                    // a partial GOP. The next random-access packet starts a new epoch.
+                    if(item.Disposable&&!item.Key){Drop(item);return;}
+                    Reset();
+                }
+                if(item.Size>ByteLimit||_waitingKey&&!item.Key){Drop(item);return;}
+                _waitingKey=false;item.Epoch=_epoch;_items.Enqueue(item);_bytes+=item.Size;Monitor.Pulse(_gate);
+            }
+        }
+        internal PacketItem? Take(CancellationToken ct)
+        {
+            lock(_gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                if(_items.Count==0&&!_complete)Monitor.Wait(_gate,30);
+                ct.ThrowIfCancellationRequested();
+                if(!_items.TryDequeue(out var item))return null;
+                _bytes-=item.Size;return item;
+            }
+        }
+        internal bool Current(long epoch){lock(_gate)return epoch==_epoch;}
+        internal void Discard(PacketItem item,bool gap)
+        {
+            lock(_gate)
+            {
+                _skipped++;
+                if(gap&&item.Epoch==_epoch)Reset();
+            }
+        }
+        internal void Complete(){lock(_gate){_complete=true;Monitor.PulseAll(_gate);}}
+        public void Dispose(){lock(_gate){_complete=true;Reset();Monitor.PulseAll(_gate);}}
+        internal static void Verify()
+        {
+            using var pipe=new PacketPipe();int freed=0;
+            PacketItem Item(int id,bool key,long at,bool disposable=false)=>new((nint)id,1024,key,disposable,at,0,_=>freed++);
+            pipe.Offer(Item(1,false,0),0);
+            pipe.Offer(Item(2,true,1),10000);
+            using(var first=pipe.Take(CancellationToken.None)??throw new InvalidDataException("Packet queue initial key"))
+            {
+                if(first.Packet!=2||freed!=1)throw new InvalidDataException("Packet queue first key ownership");
+                pipe.Offer(Item(3,false,2),20000);
+                pipe.Offer(Item(4,false,900,true),9000000);
+                if(!pipe.Current(first.Epoch)||freed!=2)throw new InvalidDataException("Disposable pressure must preserve dependency epoch");
+                pipe.Offer(Item(5,false,901),9010000);
+                if(pipe.Current(first.Epoch)||freed!=4)throw new InvalidDataException("Packet queue overflow recovery");
+                pipe.Offer(Item(6,true,902),9020000);
+                using var recovered=pipe.Take(CancellationToken.None)??throw new InvalidDataException("Packet queue recovery key");
+                if(recovered.Packet!=6||recovered.Epoch==first.Epoch)throw new InvalidDataException("Packet queue recovery epoch");
+            }
+            pipe.Complete();pipe.Dispose();
+            if(freed!=6||pipe.Stats(1000).Count!=0)throw new InvalidDataException("Packet queue exactly-once release");
+        }
+    }
+    private sealed class SnapshotDecoder(LiveVideoSetup.Session setup,CameraNativeActivity activity):IDisposable
+    {
+        internal readonly LiveVideoSetup.Session Setup=setup;
+        internal AvCodecVideoDecoder? Decoder;
+        internal LiveVideoSetup.Configuration? Config;
+        internal long Revision=-1,Ingress,Decoded,Skipped,NextReport;
+        internal (int Width,int Height,int Bits) Shape;
+        internal void Release()
+        {
+            var decoder=Decoder;Decoder=null;var config=Config;Config=null;
+            if(decoder is null)return;
+            activity.SetDecoder("snapshot decoder release");
+            try{decoder.Dispose();}finally{Setup.Closed(config);activity.SetDecoder("decoder release complete");}
+        }
+        public void Dispose()=>Release();
+    }
     private sealed unsafe class Input:IDisposable
     {
         private readonly FfmpegRuntime _runtime;
@@ -222,6 +241,7 @@ internal static class AvFormatNetworkCameraSource
         private nint _ctx,_packet,_options;
         private GCHandle _handle;private bool _opened;
         private long _deadline;
+        private int _readerStop;
         private readonly delegate* unmanaged[Cdecl]<nint*,void> _close,_freePacket,_freeDict;
         private readonly delegate* unmanaged[Cdecl]<nint,void> _freeContext,_unref;
         private readonly delegate* unmanaged[Cdecl]<nint,nint,int> _read;
@@ -360,7 +380,7 @@ internal static class AvFormatNetworkCameraSource
             finally{CryptographicOperations.ZeroMemory(v);}
         }
         private void ResetDeadline()=>Volatile.Write(ref _deadline,Environment.TickCount64+_p.TimeoutSeconds*1000L);
-        private bool Interrupted=>_ct.IsCancellationRequested||Environment.TickCount64>=Volatile.Read(ref _deadline);
+        private bool Interrupted=>_ct.IsCancellationRequested||Volatile.Read(ref _readerStop)!=0||Environment.TickCount64>=Volatile.Read(ref _deadline);
         [UnmanagedCallersOnly(CallConvs=new[]{typeof(CallConvCdecl)})]
         private static int Interrupt(nint opaque)
         {
@@ -394,74 +414,260 @@ internal static class AvFormatNetworkCameraSource
             }
             throw Fail(NetworkCameraState.Unsupported,"no supported video stream");
         }
-        internal void Receive(VideoAccessUnitQueue queue,Action<string>? diagnostic)
+        private void ReadPackets(PacketPipe pipe,int index,string codec,int timeNum,int timeDen)
         {
-            _activity.SetInput("select video stream");
-            _ct.ThrowIfCancellationRequested();
-            var stream=SelectStream(out string codec);int index=stream->Index,timeNum=stream->TimeNum,timeDen=stream->TimeDen;
-            byte[][] headers=[];bool hevc=codec=="H265",jpeg=codec=="MJPEG";
+            var clone=(delegate* unmanaged[Cdecl]<nint,nint>)Get(_runtime.Codec,"av_packet_clone");
+            void Free(nint packet)=>_freePacket(&packet);
+            Action<nint> release=Free;
+            long lastVideo=Environment.TickCount64;
             try
             {
-                var par=(ParametersPrefix*)stream->Parameters;
-                if(!jpeg&&par->ExtraSize>0)
-                {
-                    if(par->Extra==0||par->ExtraSize>65536)throw Fail(NetworkCameraState.Unsupported,"codec parameters");
-                    byte[] extra=new ReadOnlySpan<byte>((void*)par->Extra,par->ExtraSize).ToArray();
-                    try{VideoNalUnits.UpdateHeaders(codec,AnnexBUnits.Split(extra).ToArray(),ref headers);}
-                    finally{CryptographicOperations.ZeroMemory(extra);}
-                }
-                diagnostic?.Invoke("AVFORMAT connected / "+codec+FormattableString.Invariant($" / source format {par->Format} / raw bits {par->BitsRaw}"));
-                long lastVideo=Environment.TickCount64;
-                while(true)
+                while(Volatile.Read(ref _readerStop)==0)
                 {
                     _ct.ThrowIfCancellationRequested();
                     if(Environment.TickCount64-lastVideo>=_p.TimeoutSeconds*1000L)throw Fail(NetworkCameraState.Timeout,"no video packets");
-                    _activity.SetInput("av_read_frame");
-                    ResetDeadline();int rc=_read(_ctx,_packet);
-                    _activity.SetInput("process compressed packet");
+                    _activity.SetInput("av_read_frame");ResetDeadline();long start=Stopwatch.GetTimestamp();int rc=_read(_ctx,_packet);
+                    double readMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                     try
                     {
+                        if(Volatile.Read(ref _readerStop)!=0)return;
                         if(rc==-541478725){Check(0,"read");return;}
                         if(rc==Again){Check(0,"read");if(_ct.WaitHandle.WaitOne(2))_ct.ThrowIfCancellationRequested();continue;}
                         if(_rtsp&&!SameRtspUrl())_redirected=true;
-                        Check(rc,"read");
-                        var packet=(PacketPrefix*)_packet;
+                        Check(rc,"read");var packet=(PacketPrefix*)_packet;
                         if(packet->Stream!=index)continue;
-                        if((packet->Flags&2)!=0){queue.Gap();continue;}
                         if(packet->Size<=0||packet->Size>NetworkCameraSource.MaxFrameBytes||packet->Data==0)throw Fail(NetworkCameraState.Unsupported,"packet size");
                         long now=Environment.TickCount64;lastVideo=now;
-                        byte[]? bytes=new ReadOnlySpan<byte>((void*)packet->Data,packet->Size).ToArray();
-                        try
-                        {
-                            bool key=jpeg;
-                            if(!jpeg)
-                            {
-                                var nals=AnnexBUnits.Split(bytes).ToArray();
-                                if(nals.Length==0||nals.Any(n=>VideoNalUnits.NalType(n,hevc)<0)){queue.Gap();continue;}
-                                VideoNalUnits.UpdateHeaders(codec,nals,ref headers);
-                                key=nals.Any(n=>VideoNalUnits.RandomAccess(VideoNalUnits.NalType(n,hevc),hevc));
-                                if(key)
-                                {
-                                    var types=nals.Select(n=>VideoNalUnits.NalType(n,hevc)).ToHashSet();
-                                    if(headers.Any(h=>!types.Contains(VideoNalUnits.NalType(h,hevc))))
-                                    {
-                                        var complete=VideoNalUnits.Assemble(codec,nals,headers);
-                                        CryptographicOperations.ZeroMemory(bytes);bytes=complete;
-                                    }
-                                }
-                            }
-                            long ticks=Timestamp(packet->Pts==long.MinValue?packet->Dts:packet->Pts,timeNum,timeDen,now*10000);
-                            _ct.ThrowIfCancellationRequested();
-                            var owned=bytes;bytes=null;
-                            string? recovery=queue.Offer(codec,owned,ticks,now,key,takeOwnership:true,shape:(par->Width,par->Height,jpeg?8:par->BitsRaw));
-                            if(recovery is not null)diagnostic?.Invoke("AVFORMAT RECOVERY "+recovery);
-                        }
-                        finally{if(bytes is not null)CryptographicOperations.ZeroMemory(bytes);}
+                        long stamp=packet->Dts!=long.MinValue?packet->Dts:codec=="MJPEG"?packet->Pts:long.MinValue;
+                        long time=Timestamp(stamp,timeNum,timeDen,long.MinValue);
+                        if((packet->Flags&2)!=0){pipe.Corrupt(now,time);continue;}
+                        nint reference=clone(_packet);if(reference==0)throw new OutOfMemoryException();
+                        // av_read_frame returns ref-counted data. av_packet_clone adds
+                        // a reference (including packet side data), not a managed copy.
+                        PacketItem item;
+                        try{item=new PacketItem(reference,packet->Size,codec=="MJPEG"||(packet->Flags&1)!=0,(packet->Flags&16)!=0,now,readMs,release);}
+                        catch{Free(reference);throw;}
+                        try{pipe.Offer(item,time);}catch{item.Dispose();throw;}
                     }
                     finally{_unref(_packet);}
                 }
             }
-            finally{foreach(var h in headers)CryptographicOperations.ZeroMemory(h);}
+            finally{_activity.SetInput("reader complete");pipe.Complete();}
+        }
+        internal bool Receive(SnapshotDecoder polling,Func<SKBitmap,int,string,double,double?,bool> emit,Action<string>? streamCodec,Action<string>? diagnostic)
+        {
+            _activity.SetInput("select video stream");_ct.ThrowIfCancellationRequested();
+            var stream=SelectStream(out string codec);int index=stream->Index;
+            var par=(ParametersPrefix*)stream->Parameters;
+            if(par->ExtraSize<0||par->ExtraSize>65536||par->ExtraSize!=0&&par->Extra==0)
+                throw Fail(NetworkCameraState.Unsupported,"codec parameters");
+            // AVCodecParameters, not a hand-written SPS parser, supplies initial
+            // geometry; the decoded AVFrame supplies the final source geometry.
+            int bits=codec=="MJPEG"?8:par->BitsRaw is 8 or 10?par->BitsRaw:codec=="H265"&&par->Profile==2?10:0;
+            var shape=(Width:par->Width,Height:par->Height,Bits:bits);
+            string observed=codec=="H265"&&bits==10?"Main10":codec;
+            streamCodec?.Invoke(observed);
+            diagnostic?.Invoke("AVFORMAT connected / "+observed+FormattableString.Invariant($" / source format {par->Format} / raw bits {par->BitsRaw}"));
+            var setup=polling.Setup;
+            bool reuseSnapshot=IsSnapshot&&codec=="MJPEG";
+            AvCodecVideoDecoder? decoder=null;LiveVideoSetup.Configuration? active=null;long revision=-1;
+            bool opened=false,keepSnapshot=false;
+            if(reuseSnapshot)
+            {
+                decoder=polling.Decoder;active=polling.Config;revision=polling.Revision;opened=decoder is not null;
+                if(polling.Shape.Width>0)shape=polling.Shape;
+                polling.Decoder=null;polling.Config=null; // transfer exclusive ownership to this call
+            }
+            else polling.Release();
+            long ingress=reuseSnapshot?polling.Ingress:0,decoded=reuseSnapshot?polling.Decoded:0,skipped=reuseSnapshot?polling.Skipped:0;
+            long nextReport=reuseSnapshot?polling.NextReport:0,lastVideo=Environment.TickCount64,lastPicture=lastVideo;
+            bool waitingForKey=codec!="MJPEG";
+            var pacer=new DirectVideoClock.Pacer(_p.Fps);
+            using var pipe=reuseSnapshot?null:new PacketPipe();
+            Task? reader=null;long epoch=-1,lastPressureOutput=-1;
+            nint parameters=stream->Parameters,ownedParameters=0;
+            var freeParameters=(delegate* unmanaged[Cdecl]<nint*,void>)Get(_runtime.Codec,"avcodec_parameters_free");
+            string label="libavformat / "+_p.ProtocolLabel;string decoderLabel="",outputLabel="";
+            void Report(long now)
+            {
+                if(now<nextReport)return;
+                nextReport=now+500;
+                var stats=pipe?.Stats(now);
+                if(stats is { } live){ingress=live.Ingress;skipped=live.Skipped;}
+                long lag=stats is { } q?Math.Max(q.Age,q.Timeline?q.Lag:0):0;
+                setup.Observe(ingress,skipped,lag,opened?active?.Readback??"":"",stats?.Fps,stats.HasValue);
+                if(NetworkCameraSource.CollectDiagnostics)diagnostic?.Invoke(FormattableString.Invariant($"AVFORMAT PIPE ingress {ingress} / decoded {decoded} / skipped {skipped} / queued {stats?.Count??0} / age {stats?.Age??0} ms / source FPS {stats?.Fps?.ToString("F1",CultureInfo.InvariantCulture)??"unknown"} / relative lag {lag} ms"));
+            }
+            void ReleaseDecoder()
+            {
+                var previous=decoder;decoder=null;var previousConfig=active;active=null;opened=false;decoderLabel="";
+                _activity.SetDecoder("decoder release begin");
+                try{previous?.Dispose();}
+                finally{setup.Closed(previousConfig);_activity.SetDecoder("decoder release complete");}
+            }
+            try
+            {
+                if(pipe is not null)
+                {
+                    // Copy stream parameters before the reader starts: demuxers may
+                    // update AVStream while reading. Decoder sees an independent copy.
+                    var alloc=(delegate* unmanaged[Cdecl]<nint>)Get(_runtime.Codec,"avcodec_parameters_alloc");
+                    var copy=(delegate* unmanaged[Cdecl]<nint,nint,int>)Get(_runtime.Codec,"avcodec_parameters_copy");
+                    ownedParameters=alloc();if(ownedParameters==0||copy(ownedParameters,parameters)<0)throw Fail(NetworkCameraState.VideoInitializationFailed,"parameter copy");
+                    parameters=ownedParameters;int num=stream->TimeNum,den=stream->TimeDen;
+                    reader=CameraNativeActivity.Start(()=>ReadPackets(pipe,index,codec,num,den));
+                }
+                while(true)
+                {
+                    _ct.ThrowIfCancellationRequested();long now=Environment.TickCount64;
+                    if(pipe is not null)
+                    {
+                        if(reader!.IsFaulted)reader.GetAwaiter().GetResult();
+                        var stats=pipe.Stats(now);if(stats.LastAt!=0)lastVideo=stats.LastAt;
+                        Report(now);
+                    }
+                    if(now-lastVideo>=_p.TimeoutSeconds*1000L)throw Fail(NetworkCameraState.Timeout,"no video packets");
+                    if(now-lastPicture>=_p.TimeoutSeconds*1000L)
+                    {
+                        if(!setup.NoOutput(active,out bool advanced))throw Fail(NetworkCameraState.Timeout,"no decoded picture");
+                        if(advanced){ReleaseDecoder();waitingForKey=codec!="MJPEG";}
+                        lastPicture=now;
+                    }
+                    PacketItem? item=null;nint nativePacket=_packet;double receiveMs=0;int rc=0;
+                    if(pipe is not null)
+                    {
+                        _activity.SetDecoder("native packet queue wait");item=pipe.Take(_ct);
+                        if(item is null){if(reader!.IsCompleted){reader.GetAwaiter().GetResult();return false;}continue;}
+                        nativePacket=item.Packet;receiveMs=item.ReadMs;
+                    }
+                    else
+                    {
+                        _activity.SetInput("av_read_frame");ResetDeadline();long readStarted=Stopwatch.GetTimestamp();rc=_read(_ctx,_packet);
+                        receiveMs=Stopwatch.GetElapsedTime(readStarted).TotalMilliseconds;
+                    }
+                    try
+                    {
+                        if(pipe is null)
+                        {
+                            if(rc==-541478725){Check(0,"read");return false;}
+                            if(rc==Again){Check(0,"read");if(_ct.WaitHandle.WaitOne(2))_ct.ThrowIfCancellationRequested();continue;}
+                            if(_rtsp&&!SameRtspUrl())_redirected=true;
+                            Check(rc,"read");
+                        }
+                        var packet=(PacketPrefix*)nativePacket;
+                        if(packet->Stream!=index)continue;
+                        if(packet->Size<=0||packet->Size>NetworkCameraSource.MaxFrameBytes||packet->Data==0)throw Fail(NetworkCameraState.Unsupported,"packet size");
+                        now=Environment.TickCount64;
+                        if(pipe is null){lastVideo=now;ingress++;Report(now);}
+                        if(item is not null)
+                        {
+                            if(!pipe!.Current(item.Epoch)){pipe.Discard(item,false);continue;}
+                            if(epoch!=item.Epoch)
+                            {
+                                if(epoch>=0){setup.Discontinuity(active);ReleaseDecoder();}
+                                epoch=item.Epoch;waitingForKey=codec!="MJPEG";
+                            }
+                            long age=Math.Max(0,now-item.At);
+                            if(age>=250&&item.Disposable&&!item.Key){pipe.Discard(item,false);continue;}
+                            if(age>750&&!item.Key){pipe.Discard(item,true);continue;}
+                        }
+                        if((packet->Flags&2)!=0){skipped++;setup.Discontinuity(active);ReleaseDecoder();waitingForKey=codec!="MJPEG";continue;}
+                        bool key=codec=="MJPEG"||(packet->Flags&1)!=0;
+                        if(waitingForKey&&!key){if(item is not null)pipe!.Discard(item,false);else if(skipped>0)skipped++;continue;}
+                        if(key)
+                        {
+                            var (wanted,requestedRevision)=setup.AtKey(observed,shape);
+                            if(decoder is null||active!=wanted||revision!=requestedRevision)
+                            {
+                                ReleaseDecoder();_ct.ThrowIfCancellationRequested();
+                                active=wanted;revision=requestedRevision;
+                                try
+                                {
+                                    var candidate=setup.Candidate(wanted)??throw Fail(NetworkCameraState.VideoInitializationFailed,"decoder unavailable");
+                                    _activity.SetDecoder("create packet decoder");
+                                    decoder=new AvCodecVideoDecoder(candidate.Adapter,wanted.Cpu,candidate.Interface,directPackets:true);
+                                    waitingForKey=false; // native open is acknowledged only after send/receive succeeds
+                                }
+                                catch(NetworkCameraException ex)
+                                {
+                                    bool recover=setup.Failed(wanted,ex.Detail);ReleaseDecoder();waitingForKey=codec!="MJPEG";
+                                    if(!recover)throw;continue;
+                                }
+                            }
+                        }
+                        if(decoder is null||active is null)continue;
+                        _ct.ThrowIfCancellationRequested();
+                        SKBitmap? bitmap=null;
+                        long start=Stopwatch.GetTimestamp();
+                        try
+                        {
+                            // Do not materialize old images while recovering; preserve reference decode.
+                            bool fresh=item is null||now-item.At<=LiveVideoTiming.PreviewMaxAgeMs;
+                            // Reserve the decode budget for reference pictures while
+                            // catching up; expensive download/scale at most 10 Hz.
+                            bool pressure=item is not null&&now-item.At>=100&&pipe!.Stats(now).Count>=3;
+                            bool due=fresh&&pacer.Due(now)&&(!pressure||lastPressureOutput<0||now-lastPressureOutput>=100);
+                            bitmap=decoder.DecodeNativePacket(codec,nativePacket,parameters,reuseSnapshot||due,_ct);
+                        }
+                        catch(NetworkCameraException ex) when(ex.State is NetworkCameraState.VideoInitializationFailed or NetworkCameraState.VideoDecodeFailed or NetworkCameraState.SystemCodecMissing)
+                        {
+                            bool recover=setup.Failed(active,ex.Detail);ReleaseDecoder();waitingForKey=codec!="MJPEG";
+                            if(!recover)throw;continue;
+                        }
+                        double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                        try
+                        {
+                            if(!opened){setup.Opened(active);opened=true;}
+                            int pictures=decoder.LastPictures;decoded+=pictures;setup.Decoded(active,revision,pictures);
+                            if(pictures>0)lastPicture=Environment.TickCount64;
+                            var actual=decoder.DirectShape;
+                            if(actual.Width>0&&actual.Height>0&&actual.Bits is 8 or 10)
+                            {
+                                shape=actual;string next=codec=="H265"&&actual.Bits==10?"Main10":codec;
+                                if(observed!=next){observed=next;streamCodec?.Invoke(observed);}
+                            }
+                            _ct.ThrowIfCancellationRequested();
+                            if(bitmap is null)continue;
+                            now=Environment.TickCount64;
+                            if(item is not null&&(!pipe!.Current(item.Epoch)||!LiveVideoTiming.PreviewFresh(item.At,now)))continue;
+                            // Once admitted, deliver the selected frame; do not apply a second
+                            // wall-clock limiter after paying the conversion cost.
+                            if(!setup.Published(active,revision,decoder.OutputMetricToken,bitmap))continue;
+                            if(!reuseSnapshot){pacer.Delivered(now);lastPressureOutput=now;}
+                            if(decoderLabel!=decoder.Format){decoderLabel=decoder.Format;outputLabel=label+" / "+decoderLabel;}
+                            var owned=bitmap;bitmap=null; // emit owns the image even if it throws
+                            if(emit(owned,packet->Size,outputLabel,receiveMs,ms))return true;
+                            if(reuseSnapshot){keepSnapshot=true;return false;} // exactly one picture per HTTP poll
+                        }
+                        finally{if(bitmap is not null)ScannerPixels.ClearAndDispose(bitmap);}
+                    }
+                    finally{if(item is not null)item.Dispose();else _unref(_packet);}
+                }
+            }
+            finally
+            {
+                if(keepSnapshot&&decoder is not null&&opened&&!_ct.IsCancellationRequested)
+                {
+                    // AVCodecParameters were copied by avcodec_parameters_to_context.
+                    // The CPU JPEG decoder can safely survive the closed HTTP input.
+                    polling.Decoder=decoder;polling.Config=active;polling.Revision=revision;polling.Shape=shape;
+                    polling.Ingress=ingress;polling.Decoded=decoded;polling.Skipped=skipped;polling.NextReport=nextReport;
+                    decoder=null;active=null;
+                }
+                else
+                {
+                    // Signal the interrupt before freeing the codec. Input context,
+                    // callback GCHandle and runtime remain alive until reader exits.
+                    Volatile.Write(ref _readerStop,1);
+                    try{ReleaseDecoder();}
+                    finally
+                    {
+                        try{if(reader is not null)reader.GetAwaiter().GetResult();}
+                        catch when(reader is {IsFaulted:true} or {IsCanceled:true}){}
+                        finally{if(ownedParameters!=0)freeParameters(&ownedParameters);}
+                    }
+                }
+            }
         }
         public void Dispose()
         {

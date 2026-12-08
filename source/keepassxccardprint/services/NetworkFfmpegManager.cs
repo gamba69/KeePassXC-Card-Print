@@ -81,6 +81,7 @@ internal static class NetworkFfmpegManager
     }
     internal static Lease Acquire()
     {
+        if(FfmpegRuntime.ProcessRuntimeLoaded)throw new IOException("Restart Card Print before changing the loaded FFmpeg component.");
         if(!Gate.Wait(0))throw new IOException("FFmpeg is busy.");
         return new Lease();
     }

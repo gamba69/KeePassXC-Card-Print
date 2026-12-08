@@ -115,6 +115,7 @@ internal static class LiveVideoSetupDialog
     private static bool Assignable(Setup.Configuration c,Setup.Result[] rows,VideoDecoderCandidate[] inventory)
         =>inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Working);
     private static string ShortResult(Setup.Result? r)=>r is null?T("Не проверен","Не перевірено","Not tested"):
+        r.Working&&r.MeasurementRevision!=Setup.CurrentMeasurementRevision?T("Прежний замер","Попередній замір","Prior measurement"):
         r.Passed?T("Стабильно","Стабільно","Stable"):r.Working?T("Ограниченно","Обмежено","Degraded"):
         Setup.NeedsMeasurement(r)?T("Не завершён","Не завершено","Incomplete"):T("Недоступен","Недоступний","Unavailable");
     private static string MetricValue(double? value)=>value?.ToString("F1")??"—";
@@ -122,8 +123,8 @@ internal static class LiveVideoSetupDialog
     {
         var m=r.Metrics;
         return $"{T("Вход / декод. / выдача / превью","Вхід / декод. / видача / прев’ю","Input / decode / delivery / preview")}: {r.Input:F1} / {r.Decode:F1} / {r.Delivery:F1} / {r.Preview:F1} FPS\n"+
-            $"P95 {T("очередь","черга","queue")} {MetricValue(m?.QueueP95)} · {T("интервал","інтервал","gap")} {MetricValue(m?.GapP95)} · {T("декод.","декод.","decode")} {MetricValue(m?.DecodeP95)} · readback {MetricValue(m?.ReadbackP95)} ms\n"+
-            $"{T("Макс. очередь / пауза","Макс. черга / пауза","Peak queue / gap")}: {r.QueuePeak} / {r.Gap:F0} ms · RAM {MetricValue(m?.PeakWorkingSetMiB)} MiB";
+            $"P95 {T("отставание","відставання","relative lag")} {MetricValue(m?.QueueP95)} · {T("интервал","інтервал","gap")} {MetricValue(m?.GapP95)} · {T("декод.","декод.","decode")} {MetricValue(m?.DecodeP95)} · readback {MetricValue(m?.ReadbackP95)} ms\n"+
+            $"{T("Макс. отставание / пауза","Макс. відставання / пауза","Peak relative lag / gap")}: {(m?.QueueCount>0?r.QueuePeak.ToString():"—")} / {r.Gap:F0} ms · RAM {MetricValue(m?.PeakWorkingSetMiB)} MiB";
     }
     private static async Task<(bool Accepted,Setup.Configuration? Config,bool Retry)> Choose(Window owner,VideoDecoderCandidate[] inventory,Setup.Result[] rows,Setup.Configuration? selected,bool hardware,bool canTest)
     {
@@ -269,12 +270,13 @@ internal static class LiveVideoSetupDialog
         Setup.Result[] rows=[];Setup.Source? selectedSource=null;Setup.Configuration? chosenPrimary=null,chosenReserve=null;Setup.Snapshot? snapshot=null;
         // UI slots are always GPU and CPU, independently of the runtime priority.
         Setup.Configuration[] configs=[];bool rebuilding=false,choosing=false,changingCapture=false,jpegMode=!nativeVideo;string last="",lastProposal="";
-        Setup.Snapshot? retained=null,actual=null;
+        Setup.Snapshot? retained=Setup.LatestDraft(key,inventory),actual=null;
         CaptureState? previousCaptureState=null;bool? previousChanging=null;
         bool IsCapturing(CaptureState state)=>state is CaptureState.Connecting or CaptureState.Receiving or CaptureState.Frozen or CaptureState.Retrying;
         bool Ready()=>captureState()==CaptureState.Receiving;
+        // Selection is independent of transport readiness. Only measurement needs a live stream.
         bool CanEdit()=>!changingCapture&&!choosing&&captureState()!=CaptureState.Unavailable&&
-            (captureState() is CaptureState.Stopped or CaptureState.Failed||(captureState() is CaptureState.Receiving or CaptureState.Frozen)&&actual?.Source is {Valid:true})&&snapshot?.Running!=true;
+            selectedSource is {Valid:true}&&actual?.Running!=true&&snapshot?.Running!=true;
         void RefreshCapture()
         {
             var state=captureState();bool capturing=IsCapturing(state);
@@ -341,7 +343,7 @@ internal static class LiveVideoSetupDialog
                 // the new stream identifies itself and restores its own draft.
                 if(live?.ReadState() is {Source:{Valid:true}} previous)retained=previous with {Active=null,Running=false,Testing=null};
                 live=currentSessionValue;last="";
-                if(live is not null&&live.StoreKey!=key){key=live.StoreKey;retained=null;RefillSaved();}
+                if(live is not null&&live.StoreKey!=key){key=live.StoreKey;retained=Setup.LatestDraft(key,inventory);RefillSaved();}
             }
             live?.Tick();actual=live?.ReadState();
             bool online=live is not null&&Ready();bool running=actual?.Running==true;
@@ -454,7 +456,11 @@ internal static class LiveVideoSetupDialog
                 {
                     if(!live.Apply(main,pair.Reserve)){status.Text=T("Результаты изменились. Проверьте выбранную пару.","Результати змінилися. Перевірте обрану пару.","Results changed. Check the selected pair.");return;}
                 }
-                else Setup.Save(key,chosen,rows,main,pair.Reserve);
+                else
+                {
+                    Setup.Save(key,chosen,rows,main,pair.Reserve);
+                    live?.ReloadSavedSelection();
+                }
                 win.Close();
             }
             catch{status.Text=T("Не удалось сохранить настройки","Не вдалося зберегти налаштування","Could not save settings");}

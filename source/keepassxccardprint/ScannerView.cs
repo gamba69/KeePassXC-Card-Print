@@ -120,7 +120,14 @@ public sealed class ScannerView : UserControl
     private bool _displayPending;
     private PendingDisplay? _waitingDisplay;
     private sealed record PendingDisplay(ScannerPixels Pixels,int Generation,int Epoch,long ReceivedAt):IDisposable
-    {public void Dispose()=>Pixels.Dispose();}
+    {
+        internal SKBitmap? ScaledPreview;
+        public void Dispose()
+        {
+            try{if(ScaledPreview is { } preview){ScaledPreview=null;ScannerPixels.ClearAndDispose(preview);}}
+            finally{Pixels.Dispose();}
+        }
+    }
     private sealed record QualityReport(ScannerImageQuality Quality,int Generation,int Epoch,long At);
     private sealed record RecognitionMiss(ScanDiagnostics Diagnostics,ScannerImageQuality Quality,int Burst,int Generation,int Epoch,int Sequence);
     private bool _qualityPending,_missPending;
@@ -1181,7 +1188,12 @@ public sealed class ScannerView : UserControl
     }
     private void OnNetworkFrame(SKBitmap bitmap,NetworkCameraSample sample,int generation)
     {
-        // Keep telemetry and preview bounded; the network reader never queues image buffers.
+        // Ownership is transferred at callback entry, including failure paths.
+        // The ready network image does not need the USB compressed-image mailbox.
+        ScannerPixels owner;
+        try{owner=new ScannerPixels(bitmap,releaseOnDispatcher:true);}
+        catch{ScannerPixels.ClearAndDispose(bitmap);throw;}
+        using var owned=owner;
         long now=Environment.TickCount64;
         if(_active&&generation==Volatile.Read(ref _generation)&&!_frozen&&now-Interlocked.Read(ref _networkLastTelemetry)>=1000&&Interlocked.CompareExchange(ref _networkTelemetryPending,1,0)==0)
         {
@@ -1196,8 +1208,9 @@ public sealed class ScannerView : UserControl
         // The network decoder already applies the explicit FPS policy. A 33 ms
         // wall-clock admission gate rejects valid 30 fps pictures under jitter.
         // The bounded latest-frame mailboxes handle UI/recognition overload.
-        if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview)){ScannerPixels.ClearAndDispose(bitmap);return;}
-        QueuePreview(new PendingPreview(new ScannerPixels(bitmap,releaseOnDispatcher:true),null,generation,epoch,now));
+        if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview))return;
+        QueueQuality(new PendingDisplay(owned.Share(),generation,epoch,now));
+        QueuePresentation(new PendingDisplay(owned.Share(),generation,epoch,now));
     }
     private bool ReservePreview(int generation,int epoch,long now)
     {
@@ -1248,10 +1261,14 @@ public sealed class ScannerView : UserControl
     private void QueuePresentation(PendingDisplay input)
     {
         PendingDisplay? obsolete;bool start=false,direct=false;
+        var original=input.Pixels.AnalysisBitmap;
+        var prepared=input.Pixels.PreparedPresentationBitmap;
+        // A direct decoder snapshot has already scaled its preview on the owner.
+        bool needsScale=NetworkLive&&!input.Pixels.HasDeferred&&_videoPreviewTarget.Choose(original.Width,original.Height)!=(original.Width,original.Height);
         lock(_previewGate)
         {
             if(!Current(input.Generation,input.Epoch)||_waitingPresentation is { } waiting&&waiting.ReceivedAt>input.ReceivedAt)obsolete=input;
-            else if(!_presentationPending&&!input.Pixels.HasDeferred&&VideoPresentationClock.Read(input.Pixels.AnalysisBitmap) is null){obsolete=null;direct=true;}
+            else if(!_presentationPending&&!needsScale&&prepared is not null&&VideoPresentationClock.Read(original) is null){obsolete=null;direct=true;}
             else
             {
                 obsolete=_waitingPresentation;_waitingPresentation=input;
@@ -1274,7 +1291,21 @@ public sealed class ScannerView : UserControl
             try
             {
                 if(!Current(input.Generation,input.Epoch)||!LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))continue;
-                _=input.Pixels.PresentationBitmap; // materialize on this worker
+                var source=input.Pixels.PresentationBitmap; // materialize on this worker
+                if(NetworkLive&&!input.Pixels.HasDeferred)
+                {
+                    var size=_videoPreviewTarget.Choose(source.Width,source.Height);
+                    if(size!=(source.Width,source.Height))
+                    {
+                        SKBitmap? preview=VideoBitmapBuffer.Create(size.Width,size.Height);
+                        try
+                        {
+                            if(source.ScalePixels(preview,new SKSamplingOptions(SKFilterMode.Linear)))
+                            {input.ScaledPreview=preview;preview=null;}
+                        }
+                        finally{if(preview is not null)ScannerPixels.ClearAndDispose(preview);}
+                    }
+                }
                 if(!Current(input.Generation,input.Epoch)||!LiveVideoTiming.PreviewFresh(input.ReceivedAt,Environment.TickCount64))continue;
                 bool pressure;
                 lock(_previewGate)pressure=_waitingPresentation is not null||_waitingDisplay is not null;
@@ -1374,7 +1405,7 @@ public sealed class ScannerView : UserControl
             bool first=_bitmap is null;
             if(_hits.Count>0)return;
             UpdateVideoPreviewTarget();
-            var bitmap=input.Pixels.PreparedPresentationBitmap;
+            var bitmap=input.ScaledPreview??input.Pixels.PreparedPresentationBitmap;
             if(bitmap is null)return; // stale or not yet materialized; never wait on native rendering here
             bool reuse=false;
             if(_bitmap is WriteableBitmap existing&&existing.PixelSize.Width==bitmap.Width&&existing.PixelSize.Height==bitmap.Height)

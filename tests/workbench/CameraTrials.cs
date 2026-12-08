@@ -106,7 +106,16 @@ internal sealed class CameraTrials : Window
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(external);stop.CancelAfter(TimeSpan.FromSeconds(15));
         SKBitmap? latest=null;var gate=new object();bool accepting=true;long first=0;int frames=0;string resolution="unknown";double module=0;long ms=0;bool success=false,windowCompleted=false;string state="";int busy=0;
         var expected=fixture.Payload();var watch=Stopwatch.StartNew();
-        void Offer(SKBitmap bitmap){lock(gate){if(!accepting){ScannerPixels.ClearAndDispose(bitmap);return;}if(first==0)first=watch.ElapsedMilliseconds+1;var old=latest;latest=bitmap;if(old is not null)ScannerPixels.ClearAndDispose(old);}}
+        void Offer(SKBitmap bitmap)
+        {
+            SKBitmap? obsolete;
+            lock(gate)
+            {
+                if(!accepting)obsolete=bitmap;
+                else{if(first==0)first=watch.ElapsedMilliseconds+1;obsolete=latest;latest=bitmap;}
+            }
+            if(obsolete is not null)ScannerPixels.ClearAndDispose(obsolete);
+        }
         CaptureDevice? capture=null;Task? network=null;
         try
         {

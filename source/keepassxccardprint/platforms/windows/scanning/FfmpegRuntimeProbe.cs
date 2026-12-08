@@ -19,35 +19,12 @@ internal static class FfmpegRuntimeProbe
     }
     private static void Decode(VideoDecoderCandidate candidate,string mode,string codec,string[] units,int profile)
     {
-        // Staging is implemented in the asynchronous color worker, never in
-        // synchronous Decode. A synchronous transfer cannot prove staging works.
-        bool staging=mode=="staging";
-        using var signal=new AutoResetEvent(false);
-        using var decoder=new DecoderBackend(candidate,candidate.Hardware?null:new AvCodecThreadTuning.Plan(1,2,1));
-        decoder.PreferReadback(mode);int pictures=0;bool contrast=false;
-        for(int i=0;i<units.Length;i++)
-        {
-            var bytes=Convert.FromBase64String(units[i]);
-            var image=decoder.Decode(codec,bytes,(i+1)*400000L,true,profile,deferredColor:staging,colorReady:()=>{signal.Set();});
-            if(staging&&decoder.DecodedPictures is >0)
-            {
-                long deadline=Environment.TickCount64+1800;
-                while((image=decoder.TakeReadyColor()) is null&&Environment.TickCount64<deadline)signal.WaitOne(20);
-                if(image is null)throw new InvalidDataException("D3D11 staging produced no completed picture");
-            }
-            if(image is null)continue;
-            try
-            {
-                if(image.Width!=DecoderProbeFixtures.Width||image.Height!=DecoderProbeFixtures.Height)throw new InvalidDataException("Decoded dimensions");
-                var a=image.GetPixel(image.Width/4,image.Height/2);var b=image.GetPixel(3*image.Width/4,image.Height/2);
-                if(a.Alpha!=255||b.Alpha!=255)throw new InvalidDataException("Decoded BGRA alpha");
-                if(codec=="MJPEG"&&(a.Red>64||b.Red<192))throw new InvalidDataException("JPEG color/range fixture");
-                contrast|=Math.Abs((int)a.Red-b.Red)>40;pictures++;
-            }
-            finally{ScannerPixels.ClearAndDispose(image);}
-        }
-        if(pictures<2||!contrast)throw new InvalidDataException("Insufficient decoded or converted fixture pictures");
-        if(decoder.LiveReadback!=mode)throw new InvalidDataException("Readback mode changed: "+decoder.LiveReadback);
+        if(mode!=(candidate.Hardware?"ffmpeg":"native"))throw new InvalidDataException("Retired readback mode");
+        // Repeat context creation and destruction in the same validation process.
+        // CPU and hardware are both exercised through the production packet API.
+        int cycles=candidate.Hardware?2:3;
+        for(int cycle=0;cycle<cycles;cycle++)
+            AvCodecVideoDecoder.VerifyNativeFixture(candidate,codec,units,profile);
     }
     internal static int Run(string[] args)
     {
@@ -86,7 +63,7 @@ internal static class FfmpegRuntimeProbe
                 foreach(var (codec,label,units,profile) in Fixtures())
                 {
                     if(codec=="MJPEG")continue;
-                    foreach(var mode in candidate.Interface!.Readbacks().Where(candidate.Interface!.CanTest))
+                    foreach(var mode in new[]{"ffmpeg"}.Where(candidate.Interface!.CanTest))
                     {
                         string prefix=candidate.Label+" / "+label+" / "+mode;
                         string key="decode/"+candidate.Id+"/"+label+"/"+mode;
@@ -172,7 +149,7 @@ internal static class FfmpegRuntimeProbe
             foreach(var (codec,label,_,_) in Fixtures())
             {
                 if(codec=="MJPEG")continue;
-                foreach(var mode in c.Interface!.Readbacks().Where(c.Interface!.CanTest))
+                foreach(var mode in new[]{"ffmpeg"}.Where(c.Interface!.CanTest))
                 {
                     string key="decode/"+c.Id+"/"+label+"/"+mode;
                     if(!completed.ContainsKey(key))report.AppendLine(FfmpegComparison.Line(key,c.Label+" / "+label+" / "+mode,"unknown",detail));

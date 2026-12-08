@@ -72,9 +72,12 @@ internal static class ScannerDecoder
         try
         {
             if(borrowed is null)FillLuma(bitmap,luma);
-            (int lo, int hi) = Range(luma);
-            contrast = hi-lo;
-            sharpness = Sharpness(luma,w,h);
+            // Only the live diagnostic indicators are sampled. Every search,
+            // transform and selected-area measurement retains original pixels.
+            int metricStep=live?Math.Max(1,(int)Math.Ceiling(Math.Sqrt((double)luma.Length/262144))):1;
+            (int lo,int hi)=metricStep==1?Range(luma):SampleRange(luma,w,h,metricStep);
+            contrast=hi-lo;
+            sharpness=Sharpness(luma,w,h,live?Math.Max(3,metricStep*2):3);
             var full = new Area(0,0,w,h);
             var search = selection is { } sel ? ToArea(sel,w,h) : full;
             if(selection is not null)areaQuality=RegionQuality(luma,w,search);
@@ -350,6 +353,20 @@ internal static class ScannerDecoder
         count=0; while (high>0 && (count+=hist[high])<=trim) high--;
         return (low,Math.Max(low,high));
     }
+    private static (int Low,int High) SampleRange(byte[] source,int w,int h,int step)
+    {
+        Span<int> hist=stackalloc int[256];hist.Clear();int samples=0;
+        for(int y=0;y<h;y+=step)
+        {
+            int offset=y*w;
+            // Stagger the sampling grid to reduce aliasing on repeated patterns.
+            for(int x=(y/step)%step;x<w;x+=step){hist[source[offset+x]]++;samples++;}
+        }
+        int trim=samples/100,lo=0,hi=255,count=0;
+        while(lo<255&&(count+=hist[lo])<=trim)lo++;
+        count=0;while(hi>0&&(count+=hist[hi])<=trim)hi--;
+        return (lo,Math.Max(lo,hi));
+    }
     private static byte[] Invert(byte[] source)
     {
         var result = new byte[source.Length];
@@ -363,11 +380,11 @@ internal static class ScannerDecoder
         for (int i=0;i<source.Length;i++) result[i]=(byte)Math.Clamp((source[i]-lo)*255/range,0,255);
         return result;
     }
-    private static double Sharpness(byte[] source,int w,int h)
+    private static double Sharpness(byte[] source,int w,int h,int step=3)
     {
         // Mean absolute Laplacian on a sparse grid. Relative indicator, not a focus measurement.
         long sum=0,count=0;
-        for (int y=1;y<h-1;y+=3) for (int x=1;x<w-1;x+=3)
+        for (int y=1;y<h-1;y+=step) for (int x=1;x<w-1;x+=step)
         { int i=y*w+x; sum+=Math.Abs(4*source[i]-source[i-1]-source[i+1]-source[i-w]-source[i+w]); count++; }
         return count==0?0:(double)sum/count;
     }

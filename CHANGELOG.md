@@ -1,5 +1,33 @@
 # Changelog
 
+## [12.2.57] - 2026-12-08
+
+- Restore independent native packet reception and bounded reference-counted AVPacket buffering; recover at random access under pressure without crossing codec or GPU ownership.
+- Move detached CPU preview conversion off the decoder owner, pool securely wiped color buffers and reuse a software GPU-transfer destination with a compatibility fallback.
+- Preserve calibration assignments, distinguish new performance measurements, suppress stale trial output and add packet ownership, pressure recovery and color-pool regression checks.
+
+## [12.2.56] - 2026-12-08
+
+- Split live presentation and full-resolution recognition: scale on the decoder owner, retain independently owned CPU color planes and reconstruct full color only on demand; never retain AVFrames or GPU surfaces across owners.
+- Bound detached color storage, securely clear released buffers, keep the compatibility path for unsupported pixel formats and verify independent 8-bit and Main10 reconstruction.
+- Use media timestamps for nominal source cadence and relative stream backlog when available; measure native packet receive time, preserve correct frame ownership and apply phase-based FPS limiting.
+- Reuse the CPU JPEG decoder across snapshot polls and remove an unnecessary network-frame dispatch hop; preserve bounded latest-frame mailboxes and full-resolution QR search.
+- Reduce work in live diagnostic sampling and luminance normalization; preserve old successful decoder assignments while separating current and previous performance evidence.
+- Add regressions for frame pacing, media timestamp discontinuity, prepared preview ownership and independent color reconstruction.
+
+## [12.2.55] - 2026-12-08
+
+- Keep completed decoder measurements selectable after an interrupted optimization or confirmation, including while the camera reconnects; allow remaining tests to be resumed explicitly.
+- Offer only the direct pipeline's supported GPU transfer mode and preserve existing direct-packet calibration keys.
+- Materialize only the last decoded picture per submitted packet, reuse one empty download frame header and separate decode timing from transfer and color conversion.
+- Scale live preview copies on the presentation worker to the physical viewport while retaining full-resolution recognition and freeze frames.
+
+## [12.2.54] - 2026-12-08
+
+- Replace the network packet queue, NAL rebuilding and asynchronous decoder/readback pipeline with a single native owner using AVCodecParameters and direct AVPacket submission.
+- Use standard synchronous FFmpeg GPU transfer and independent CPU images; restrict live calibration to standard transfer and invalidate old performance measurements.
+- Keep installed FFmpeg modules loaded for the process lifetime; require restarting before replacing the component.
+
 ## [12.2.53] - 2026-12-08
 
 - Cache Windows adapter inventory for the process lifetime; run the initial native probe on a dedicated owner with a bounded wait and stable CPU-only fallback.

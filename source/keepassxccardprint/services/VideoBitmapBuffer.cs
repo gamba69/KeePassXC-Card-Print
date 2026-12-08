@@ -216,8 +216,17 @@ internal static unsafe class ScannerVideoLuma
                 var data=Rent(checked(width*height));
                 try
                 {
-                    var view=new View(raw,width,bits,full,shift);
-                    for(int i=0;i<data.Length;i++)data[i]=view.GrayAt(i);
+                    // Select packing and range once, outside the megapixel loop.
+                    if(bits==8)
+                    {
+                        for(int i=0;i<data.Length;i++)data[i]=Limited[raw[i]];
+                    }
+                    else
+                    {
+                        var lut=full?Full10:Limited10;
+                        for(int i=0,j=0;i<data.Length;i++,j+=2)
+                            data[i]=lut[Math.Min(1023,(raw[j]|(raw[j+1]<<8))>>shift)];
+                    }
                     _normalized=data;return data;
                 }
                 catch{Return(data);throw;}

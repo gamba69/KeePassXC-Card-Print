@@ -15,6 +15,10 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
     private const uint SearchDllLoadDir = 0x00000100, SearchSystem32 = 0x00000800;
     private nint _util, _codec, _scale, _format;
     private NetworkFfmpegManager.Lease? _lease;
+    private static readonly object InstalledGate=new();
+    private static FfmpegRuntime? _installed;
+    private bool _processOwned;
+    internal static bool ProcessRuntimeLoaded=>Volatile.Read(ref _installed) is not null;
     internal nint Util => _util;
     internal nint Codec => _codec;
     internal nint Scale => _scale;
@@ -86,18 +90,25 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
         catch { Dispose(); throw; }
     }
 
-    // A lease prevents install/removal until every decoder and retained frame releases its runtime.
+    // Keep the installed DLLs and their dependencies loaded until process exit.
+    // Native TLS/SRT and GPU libraries must not be repeatedly unloaded/reloaded.
+    // The permanent manager lease also prevents replacing mapped binaries.
+    // Validation in a separate process still uses independently owned modules.
     internal static FfmpegRuntime OpenInstalled()
     {
         if(ValidationDirectory is { } candidate)return new FfmpegRuntime(candidate);
-        var lease = NetworkFfmpegManager.AcquireRuntime();
-        try
+        lock(InstalledGate)
         {
-            var runtime = new FfmpegRuntime(NetworkFfmpegManager.RuntimeDirectory);
-            runtime._lease = lease;
-            return runtime;
+            if(_installed is { } existing)return existing;
+            var lease=NetworkFfmpegManager.AcquireRuntime();
+            try
+            {
+                var runtime=new FfmpegRuntime(NetworkFfmpegManager.RuntimeDirectory);
+                runtime._lease=lease;runtime._processOwned=true;
+                Volatile.Write(ref _installed,runtime);return runtime;
+            }
+            catch{lease.Dispose();throw;}
         }
-        catch { lease.Dispose(); throw; }
     }
 
     private nint FindDecoder(string name)
@@ -291,6 +302,7 @@ internal sealed unsafe partial class FfmpegRuntime : IDisposable
 
     public void Dispose()
     {
+        if(_processOwned)return; // the OS releases the installed modules at process exit
         if (_format != 0) { NativeLibrary.Free(_format); _format = 0; }
         if (_scale != 0) { NativeLibrary.Free(_scale); _scale = 0; }
         if (_codec != 0) { NativeLibrary.Free(_codec); _codec = 0; }

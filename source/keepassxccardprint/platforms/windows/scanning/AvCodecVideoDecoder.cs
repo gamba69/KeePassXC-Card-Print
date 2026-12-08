@@ -37,6 +37,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     private FfmpegRuntime? _runtime;
     private readonly int _adapter;
+    private readonly bool _directPackets;
     private readonly VideoHardwareInterface? _hardwareInterface;
     private IAvCodecHardwareContext? _hardware;
     internal int? HardwareStage=>_hardware?.Stage;
@@ -117,9 +118,9 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     // Preserve the original constructor for CPU and existing diagnostic callers.
     internal AvCodecVideoDecoder(int adapter=-1,AvCodecThreadTuning.Plan? fixedCpuPlan=null)
         :this(adapter,fixedCpuPlan,adapter>=0?VideoHardwareRegistry.D3D11:null) { }
-    internal AvCodecVideoDecoder(int adapter,AvCodecThreadTuning.Plan? fixedCpuPlan,VideoHardwareInterface? hardwareInterface)
+    internal AvCodecVideoDecoder(int adapter,AvCodecThreadTuning.Plan? fixedCpuPlan,VideoHardwareInterface? hardwareInterface,bool directPackets=false)
     {
-        _adapter=adapter;_fixedCpuPlan=fixedCpuPlan;_hardwareInterface=hardwareInterface;
+        _adapter=adapter;_fixedCpuPlan=fixedCpuPlan;_hardwareInterface=hardwareInterface;_directPackets=directPackets;
         try
         {
             if(!OperatingSystem.IsWindows()||IntPtr.Size!=8)throw Init("unsupported platform");
@@ -130,7 +131,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             if(hardwareInterface?.CreateContext is { } create)
             {
                 _hardware=create(_runtime,_adapter);
-                InitializeGpuPipeline();
+                if(_directPackets)_readbackMode="ffmpeg";else InitializeGpuPipeline();
             }
             FfmpegDeviceTrace.Silence(_util); // no unsolicited native stream logs
             _allocContext=(delegate* unmanaged[Cdecl]<nint,nint>)Export(_codec,"avcodec_alloc_context3");
@@ -171,8 +172,8 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
             {
                 int value=PixelFormat(fmt);if(value>=0)_luma10.Add(value);
             }
-            _packet=_allocPacket();_frame=_allocFrame();_selected=_allocFrame();_rgb=_allocFrame();_sws=_allocSws();
-            if(_packet==0||_frame==0||_selected==0||_rgb==0||_sws==0)throw Init("allocation");
+            if(!_directPackets)_packet=_allocPacket();_frame=_allocFrame();_selected=_allocFrame();_rgb=_allocFrame();_sws=_allocSws();
+            if((!_directPackets&&_packet==0)||_frame==0||_selected==0||_rgb==0||_sws==0)throw Init("allocation");
             fixed(byte* name="threads\0"u8)
             {
                 int rc=_setOption(_sws,name,ColorWorkers,0);if(rc<0)throw Init("color threads",rc);
@@ -224,7 +225,7 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         frame.HardwareFrames=1;frame.Buffer0=0;
         if(HasDecodedSurface(&frame,true))throw new InvalidDataException("QSV/DXVA2 missing surface ownership");
     }
-    private void Open(string codec,bool deferredColor)
+    private void Open(string codec,bool deferredColor,nint parameters=0)
     {
         if(_openedCodec==codec)return;
         if(_openedCodec is not null)throw Fail("codec changed");
@@ -234,12 +235,17 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
         nint decoder;fixed(byte* p=name)decoder=_findDecoder(p);
         if(decoder==0)throw Init("codec unavailable: "+decoderName);
         _threadPlan=_hardware is null&&_fixedCpuPlan is { } plan?plan:AvCodecThreadTuning.Baseline(Environment.ProcessorCount);
-        OpenContext(decoder,codec=="MJPEG");
+        OpenContext(decoder,codec=="MJPEG",parameters);
         _openedCodec=codec;Format=_hardware is null?$"libavcodec CPU {codec}":$"libavcodec {_hardwareInterface!.Label} adapter {_adapter} {codec}";
     }
-    private void OpenContext(nint decoder,bool jpeg)
+    private void OpenContext(nint decoder,bool jpeg,nint parameters=0)
     {
         _context=_allocContext(decoder);if(_context==0)throw Init("allocation");
+        if(parameters!=0)
+        {
+            var copy=(delegate* unmanaged[Cdecl]<nint,nint,int>)Export(_codec,"avcodec_parameters_to_context");
+            int result=copy(_context,parameters);if(result<0)throw Init("codec parameters",result);
+        }
         Option("threads\0"u8,_hardware is null?Workers:1);Option("thread_type\0"u8,_hardware is null?_threadPlan.Mode:0);
         // Named QSV decoder private option, AV_OPT_SEARCH_CHILDREN. A depth
         // of one avoids deliberate additional latency in the live scanner.
@@ -630,6 +636,19 @@ internal sealed unsafe partial class AvCodecVideoDecoder : IDisposable
     }
     public void Dispose()
     {
+        if(_directPackets)
+        {
+            if(_decoderDisposed)return;
+            _decoderDisposed=true;
+            CameraNativeActivity.Current.Value?.SetDecoder("release native packet decoder frames");
+            if(_packet!=0){nint v=_packet;_packet=0;_freePacket(&v);}
+            if(_directDownload!=0){nint v=_directDownload;_directDownload=0;_freeFrame(&v);}
+            if(_frame!=0){nint v=_frame;_frame=0;_freeFrame(&v);}
+            if(_selected!=0){nint v=_selected;_selected=0;_freeFrame(&v);}
+            CameraNativeActivity.Current.Value?.SetDecoder("avcodec_free_context");
+            if(_context!=0){nint v=_context;_context=0;_freeContext(&v);}
+            ReleaseRuntime();return;
+        }
         CameraNativeActivity.Current.Value?.SetDecoder("stop color worker");
         StopColor();
         lock(_originalGate)

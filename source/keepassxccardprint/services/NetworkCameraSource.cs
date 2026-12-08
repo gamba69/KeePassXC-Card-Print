@@ -59,8 +59,11 @@ internal static class NetworkCameraSource
                         // Native SRT requires matching encryption, but libavformat does not
                         // expose receive KM state. Keep the existing real-secret gate fail-closed.
                         var sample=new NetworkCameraSample(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,tls,w,h,decodeMs);
-                        journal?.Frame(sample);frame(bitmap,sample);
+                        journal?.Frame(sample);
+                        // The callback owns the bitmap from entry, including exceptional exits.
+                        // Disposing it here after a callback error can destroy a queued frame.
                         handedOff = true;
+                        frame(bitmap,sample);
                         return once;
                     }
                     finally { if (!handedOff) ScannerPixels.ClearAndDispose(bitmap); }
