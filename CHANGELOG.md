@@ -1,5 +1,31 @@
 # Changelog
 
+## [12.2.64] - 2026-12-09
+
+- Unify sortable decoder and hyphenation table headers: flat, non-highlighted surfaces, fixed-size Fluent sort indicators and subtle text-only hover feedback.
+
+## [12.2.63] - 2026-12-09
+
+- Reorder camera tools, use consistent Fluent Pulse optimization icons, and add numeric sorting to hardware, software and diagnostic decoder tables with details below.
+- Show estimated remaining trial and total time; expose provisional winners and permit manual assignments during an active benchmark without switching its decoder.
+- Add local configurable stability criteria and optional short screening, extending close results and retaining full finalist confirmation.
+- Improve live graph visibility with a labelled local scale, a visible recent trend, neutral accent colour and a last-sample marker.
+
+## [12.2.62] - 2026-12-09
+
+- Restore right-aligned, single-row transport and decoder indicators with compact localized labels. Classify SRT with a valid configured passphrase as secure in the UI, without claiming independent key-state verification or changing transport enforcement.
+
+## [12.2.61] - 2026-12-09
+
+- Stabilize scanner measurement rows and live diagnostic cards; display QR quality only in the matching decoded result.
+- Separate the transport security status, update Fluent log/optimization icons and distinguish configured SRT encryption from verified protection.
+- Separate connection and stream-loss deadlines, with initial-picture allowance and SRT latency-aware limits.
+
+## [12.2.60] - 2026-12-09
+
+- Overlap the application Native AOT publish with the independent Managed / Native AOT regression hosts after managed application smoke validation, when CPU and available physical memory permit.
+- Retain sequential CI and low-memory builds, a local opt-out, isolated intermediate outputs, all security checks and both regression executions. Join the application compiler before packaging or releasing the build lock; keep compiler and test output in separate console blocks.
+
 ## [12.2.59] - 2026-12-08
 
 - Reuse detached CPU scaling graphs and frame headers with exclusive bounded leases; close idle workspaces on decoder teardown and release checked-out workspaces without waiting.

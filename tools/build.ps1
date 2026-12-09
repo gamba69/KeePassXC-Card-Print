@@ -1351,21 +1351,50 @@ if ($managedUpdate.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $managedUpdat
 Remove-Item -LiteralPath $managedUpdateTestLog -Force
 Write-Host '[PASS] Pre-AOT updater self-tests passed.' -ForegroundColor Green
 Add-KpcTiming 'Managed application smoke tests' 'PASS' $managedTestWatch
-# Independent headless regression hosts; the interactive Workbench is never built by CI.
-# This parent already holds the checkout build lock.
-& (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'tests\regression\run.ps1') -Mode both -ParentBuildLockHeld
-if ($LASTEXITCODE -ne 0) { throw 'Pre-publish regression tests failed (Managed / Native AOT).' }
-Add-KpcTiming 'Pre-publish smoke tests and regressions (Managed / Native AOT)' 'PASS' $phase
+# The managed smoke build has also populated and verified the immutable
+# hyphenation cache. Both remaining build graphs have isolated intermediates.
+. (Join-Path $PSScriptRoot 'build-overlap.ps1')
+$overlap = Get-KpcBuildOverlap
+Write-Host ('Build scheduling: ' + $overlap.Description) -ForegroundColor Cyan
+$publishWorker = $null
+$publishExit = $null
+$overlapWatch = [Diagnostics.Stopwatch]::StartNew()
+try {
+    if ($overlap.Enabled) {
+        Write-Host '[START] Application Native AOT publish (parallel with regression hosts)' -ForegroundColor Cyan
+        $publishWorker = Start-KpcApplicationPublish -Root $root -Project $project -Publish $publish
+    }
+    # Independent headless regression hosts; the interactive Workbench is never built by CI.
+    # The parent owns the checkout mutex until BOTH branches have completed.
+    $regressionWatch = [Diagnostics.Stopwatch]::StartNew()
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'tests\regression\run.ps1') -Mode both -ParentBuildLockHeld
+    $regressionExit = $LASTEXITCODE
+    if ($regressionExit -ne 0) { throw 'Pre-publish regression tests failed (Managed / Native AOT).' }
+    Add-KpcTiming 'Regression hosts (Managed / Native AOT)' 'PASS' $regressionWatch
+} finally {
+    # Even when a regression fails, drain/join the compiler before any output
+    # cleanup or mutex release. Never publish a partial or untested release ZIP.
+    if ($null -ne $publishWorker) {
+        $publishExit = Complete-KpcApplicationPublish -Worker $publishWorker
+    }
+}
+if ($null -ne $publishWorker) {
+    if ($publishExit -ne 0) { throw "Native AOT publish failed (exit $publishExit)." }
+    Add-KpcTiming 'Parallel regression and application publish (wall time)' 'PASS' $overlapWatch
+}
+Add-KpcTiming 'Pre-publish validation (including overlapping work)' 'PASS' $phase
 } else {
+    $publishWorker = $null
     Write-Host '[SKIP] Pre-publish smoke tests and regressions (fast build).'
     Add-KpcTiming 'Pre-publish smoke tests and regressions (Managed / Native AOT)' 'SKIPPED' $phase
 }
-$phase = [Diagnostics.Stopwatch]::StartNew()
-
-Write-Host "Application Native AOT publish: $publish"
-& dotnet publish $project -c Release -r win-x64 --self-contained true '-p:PublishAot=true' --no-restore -o $publish
-if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed.' }
-Add-KpcTiming 'Native AOT publish' 'BUILT' $phase
+if ($null -eq $publishWorker) {
+    $phase = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "Application Native AOT publish: $publish"
+    & dotnet publish $project -c Release -r win-x64 --self-contained true '-p:PublishAot=true' --no-restore -o $publish
+    if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed.' }
+    Add-KpcTiming 'Native AOT publish' 'BUILT' $phase
+}
 $phase = [Diagnostics.Stopwatch]::StartNew()
 # The library is standalone and AOT-safe: only Windows SDK / MSVC runtime.
 Copy-Item -LiteralPath $nativeDll -Destination (Join-Path $publish 'KpcXpsBridge.dll') -Force

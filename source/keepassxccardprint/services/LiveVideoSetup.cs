@@ -25,12 +25,43 @@ internal static class LiveVideoSetup
         internal bool Matches(Source other)=>SameShape(other)&&Math.Abs(Fps-other.Fps)<=Math.Max(.6,Math.Min(Fps,other.Fps)*.05);
     }
     internal const int CurrentMeasurementRevision=5;
+    internal sealed record Policy(int FpsPercent=95,int CadencePercent=5,int MaxLagMs=250,int MaxGapMs=250,int MaxLost=0,int MaxRecoveries=0,int MinQr=0,int MaxCpu=100,bool Quick=true,int GapFrames=4)
+    {
+        internal bool Valid=>FpsPercent is >=50 and <=100&&CadencePercent is >=1 and <=25&&MaxLagMs is >=50 and <=2000&&MaxGapMs is >=50 and <=2000&&MaxLost is >=0 and <=100&&MaxRecoveries is >=0 and <=10&&MinQr is >=0 and <=120&&MaxCpu is >=1 and <=100&&GapFrames is >=1 and <=12;
+        internal double ScreeningSeconds(double nominal)=>Quick?Math.Clamp(100/Math.Max(1,nominal),5,10):10;
+    }
+    private static Policy? _policy;
+    private static string PolicyPath=>Path.Combine(SettingsLocation.AppDataRoot,"video-optimization-policy.json");
+    internal static Policy CurrentPolicy
+    {
+        get
+        {
+            if(Volatile.Read(ref _policy) is { } cached)return cached;
+            lock(FileGate)
+            {
+                if(_policy is not null)return _policy;
+                Policy? p=null;
+                try{var file=new FileInfo(PolicyPath);if(file.Exists&&file.Length<=16384){using var stream=file.OpenRead();p=JsonSerializer.Deserialize(stream,LiveVideoSetupJson.Default.Policy);}}catch{}
+                p=p is {Valid:true}?p:new Policy();Volatile.Write(ref _policy,p);return p;
+            }
+        }
+    }
+    internal static void SavePolicy(Policy policy)
+    {
+        if(!policy.Valid)throw new ArgumentOutOfRangeException(nameof(policy));
+        lock(FileGate)
+        {
+            Directory.CreateDirectory(SettingsLocation.AppDataRoot);string temp=PolicyPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(stream,policy,LiveVideoSetupJson.Default.Policy);stream.Flush(true);}File.Move(temp,PolicyPath,true);Volatile.Write(ref _policy,policy);}
+            finally{try{File.Delete(temp);}catch{}}
+        }
+    }
     internal sealed record Result(Configuration Config,bool Passed,double Input,double Decode,double Delivery,double Preview,double Qr,double Cpu,long Skipped,long QueuePeak,double Gap,string Reason,double Seconds=0,int Recoveries=0,bool FastQr=false,VideoTrialMetrics? Metrics=null,int MeasurementRevision=0)
     {
         internal bool Valid=>Config is {Valid:true}&&new[]{Input,Decode,Delivery,Preview,Qr,Cpu,Gap}.All(x=>double.IsFinite(x)&&x>=0)&&Skipped>=0&&QueuePeak>=0&&double.IsFinite(Seconds)&&Seconds>=0&&Recoveries>=0&&(Metrics is null||Metrics.Valid);
         // A completed, degraded measurement with actual delivered pictures can be
         // selected manually. A fatal error, partial trial or readback mismatch cannot.
-        internal bool Working=>Valid&&(Passed||Seconds>0&&Decode>0&&Delivery>0&&Preview>0&&Reason is "slow" or "queue" or "gap" or "recovery");
+        internal bool Working=>Valid&&(Passed||Seconds>0&&Decode>0&&Delivery>0&&Preview>0&&Reason is "slow" or "queue" or "gap" or "recovery" or "qr" or "cpu");
     }
     internal sealed record Report(string Key,Source Source,Configuration Primary,Configuration? Reserve,Result[] Results,DateTimeOffset Date)
     {
@@ -42,7 +73,7 @@ internal static class LiveVideoSetup
     }
     internal sealed record Store(Report[] Reports);
     internal sealed record Snapshot(Source? Source,Configuration? Active,Configuration? Primary,Configuration? Reserve,Result[] Results,
-        bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve);
+        bool Running,int Completed,int Total,double Progress,string Stage,Configuration? Testing,string Error,Result? Before,bool OnReserve,double? CurrentRemainingSeconds=null,double? TotalRemainingSeconds=null,bool AssignmentPending=false);
     internal static readonly AsyncLocal<Session?> Current=new();
     // A bitmap carries the measurement that actually produced it. A queued UI
     // or QR task cannot acquire the identity of a later decoder trial.
@@ -123,7 +154,7 @@ internal static class LiveVideoSetup
     }
     internal static void ResetAll()
     {
-        lock(FileGate){if(File.Exists(PathName))File.Delete(PathName);}
+        lock(FileGate){if(File.Exists(PathName))File.Delete(PathName);if(File.Exists(PolicyPath))File.Delete(PolicyPath);Volatile.Write(ref _policy,null);}
         lock(DraftGate)Drafts.Clear();
         VideoCompatibilityCache.ResetAll();
         RemoveRetiredArtifacts();
@@ -206,6 +237,27 @@ internal static class LiveVideoSetup
         return eligible.OrderBy(r=>r.Cpu).ThenBy(r=>gaps?r.Metrics!.GapP95:0d).ThenBy(r=>queues?r.Metrics!.QueueP95:0d)
             .ThenBy(r=>r.Gap).ThenBy(r=>r.QueuePeak).ThenByDescending(r=>r.Preview).First().Config;
     }
+    internal static Configuration? BestWorking(IEnumerable<Result> results,bool hardware)
+    {
+        var candidates=results.Where(r=>r.Working&&(r.Config.Cpu is null)==hardware).ToArray();
+        return Best(candidates,hardware)??candidates.OrderByDescending(r=>r.MeasurementRevision==CurrentMeasurementRevision)
+            .ThenByDescending(r=>Math.Min(r.Preview,r.Delivery)).ThenByDescending(r=>r.FastQr?r.Qr:0).ThenBy(r=>r.Cpu).FirstOrDefault()?.Config;
+    }
+    internal static Result[] Regrade(Result[] rows,Source source,Policy policy)
+    {
+        return rows.Select(r=>
+        {
+            // Never reinterpret compatibility, incomplete, unmeasured or source/readback failures.
+            if(!r.Working||r.Seconds<=0||!r.FastQr||r.MeasurementRevision!=CurrentMeasurementRevision)return r;
+            double expected=source.Cap>0?Math.Min(source.Fps,source.Cap):source.Fps;
+            string reason=PerformanceGrade(r.Input,source.Fps,expected,r.Decode,r.Delivery,r.Preview,r.Skipped,r.QueuePeak,r.Gap,r.Recoveries,r.Qr,r.Cpu,policy);
+            return r.Passed==(reason.Length==0)&&r.Reason==reason?r:r with {Passed=reason.Length==0,Reason=reason};
+        }).ToArray();
+    }
+    private static string PerformanceGrade(double input,double nominal,double expected,double decode,double delivery,double preview,long lost,long peak,double gap,int recoveries,double qr,double cpu,Policy p)
+        =>lost>p.MaxLost||peak>p.MaxLagMs?"queue":recoveries>p.MaxRecoveries?"recovery":
+            input<nominal*p.FpsPercent/100d||decode<input*p.FpsPercent/100d||delivery<expected*p.FpsPercent/100d||preview<expected*p.FpsPercent/100d?"slow":
+            gap>Math.Max(p.MaxGapMs,p.GapFrames*1000d/Math.Max(1,expected))?"gap":qr<p.MinQr?"qr":cpu>p.MaxCpu?"cpu":"";
     internal static (Configuration? Primary,Configuration? Reserve) Order(Configuration? gpu,Configuration? cpu,bool preferHardware)
         =>gpu is null?(cpu,null):cpu is null?(gpu,null):preferHardware?(gpu,cpu):(cpu,gpu);
     internal static (Configuration? Primary,Configuration? Reserve) Recommend(IEnumerable<Result> results,VideoDecoderCandidate[] inventory)
@@ -223,13 +275,13 @@ internal static class LiveVideoSetup
         Configuration? Pick(bool hardware)=>assigned.FirstOrDefault(c=>c is not null&&(c.Cpu is null)==hardware&&available.Any(r=>r.Config==c&&r.Working))??new[]{confirmedPrimary,confirmedBackup}.FirstOrDefault(c=>c is not null&&(c.Cpu is null)==hardware&&available.Any(r=>r.Config==c&&r.Passed))??Best(available,hardware);
         return Order(Pick(true),Pick(false),saved is null||saved.Primary.Cpu is null);
     }
-    private static string Assessment(double input,double nominal,double expected,double decode,double delivery,double preview,long lost,long peak,double gap,int recoveries,bool modeMismatch,bool timelineKnown=false,double? actualTimeline=null)
-        =>modeMismatch?"readback":input<1||
-            (!timelineKnown&&Math.Abs(input-nominal)>Math.Max(.6,nominal*.05)||
-            timelineKnown&&actualTimeline is double cadence&&Math.Abs(cadence-nominal)>Math.Max(.6,nominal*.05))?"cadence":
-            lost!=0||peak>250?"queue":recoveries>0?"recovery":
-            timelineKnown&&input<nominal*.95||decode<input*.95||delivery<expected*.95||preview<expected*.95?"slow":
-            gap>Math.Max(250,4000/Math.Max(1,expected))?"gap":"";
+    private static string Assessment(double input,double nominal,double expected,double decode,double delivery,double preview,long lost,long peak,double gap,int recoveries,bool modeMismatch,bool timelineKnown=false,double? actualTimeline=null,Policy? policy=null,double qr=0,double cpu=0)
+    {
+        var p=policy??new Policy();double tolerance=Math.Max(.6,nominal*p.CadencePercent/100d);
+        if(modeMismatch)return "readback";
+        if(input<1||!timelineKnown&&Math.Abs(input-nominal)>tolerance||timelineKnown&&actualTimeline is double cadence&&Math.Abs(cadence-nominal)>tolerance)return "cadence";
+        return PerformanceGrade(input,timelineKnown?nominal:input,expected,decode,delivery,preview,lost,peak,gap,recoveries,qr,cpu,p);
+    }
     internal sealed class Session
     {
         private readonly object _gate=new();
@@ -257,6 +309,10 @@ internal static class LiveVideoSetup
         private int _recoveries,_transportRetries;
         private bool _warmupDone,_reconnecting;
         private VideoCompatibilityCache.Batch? _compatibility;
+        private Policy _trialPolicy=new();
+        private double _trialSeconds=10,_setupSeconds=0;
+        private int _setupCount;
+        private Configuration? _pendingPrimary,_pendingReserve;
         private long _probeDecoded,_probeDelivered,_probeIngress;
         private long _fastScans,_trialPreview;
         private readonly VideoTrialSamples _trialSamples=new();
@@ -381,16 +437,38 @@ internal static class LiveVideoSetup
             {
                 var rows=SelectionRows();
                 var proposed=(_applied?.Primary,_applied?.Reserve);
-                if(!_running&&_draft)proposed=Propose(rows,_inventory,_applied,_stage=="done"&&_confirmPair?_confirmedPrimary:null,_stage=="done"&&_confirmPair?_confirmedBackup:null);
-                return new(_source,_active,proposed.Item1,proposed.Item2,rows,_running,_index,_total,_progress,_stage,_running?_desired:null,_error,_before,_onReserve);
+                if(_draft)proposed=Propose(rows,_inventory,_applied,_stage=="done"&&_confirmPair?_confirmedPrimary:null,_stage=="done"&&_confirmPair?_confirmedBackup:null);
+                if(_draft)
+                {
+                    var available=rows.Where(r=>CanTest(r.Config)&&Candidate(r.Config) is not null).ToArray();
+                    var pair=new[]{proposed.Item1,proposed.Item2};
+                    var gpu=pair.FirstOrDefault(c=>c is {Cpu:null})??BestWorking(available,true);
+                    var cpu=pair.FirstOrDefault(c=>c is {Cpu:not null})??BestWorking(available,false);
+                    proposed=Order(gpu,cpu,_applied?.Primary.Cpu is null);
+                }
+                double? current=null,total=null;
+                if(_running)
+                {
+                    long now=Environment.TickCount64;double overhead=_setupCount>0?Math.Clamp(_setupSeconds/_setupCount,0.5,15):3;
+                    current=_warmupDone&&_window>=0?Math.Max(0,_trialSeconds-(now-_window)/1000d):Math.Max(1,overhead-(now-_requested)/1000d)+_trialSeconds;
+                    int screens=_confirmed?0:Math.Max(0,_order.Length-_index-1);
+                    int confirmations=Math.Max(0,_total-_index-1-screens);
+                    total=current+screens*(_trialPolicy.ScreeningSeconds(_source?.Fps??24)+overhead)+confirmations*(10+overhead);
+                }
+                return new(_source,_active,proposed.Item1,proposed.Item2,rows,_running,_index,_total,_progress,_stage,_running?_desired:null,_error,_before,_onReserve,current,total,_pendingPrimary is not null);
             }
         }
         private void Request(Configuration c,long now)
         {
             _desired=c;_revision++;_requested=now;_opened=_trialOpened=0;_window=-1;_progress=0;_stage="key";
+            _trialSeconds=_running&&_confirmPair&&!_confirmed?_trialPolicy.ScreeningSeconds(_source?.Fps??24):10;
             _modeMismatch=_warmupDone=_reconnecting=false;_recoveries=0;_lastOutput=-1;_healthAt=-1;_bad=0;
         }
-        private Result[] SelectionRows()=>_draft?_rows.ToArray():_applied?.Results??[];
+        private Result[] SelectionRows()
+        {
+            var rows=_draft?_rows.ToArray():_applied?.Results??[];
+            return !_running&&_source is {Valid:true} source?Regrade(rows,source,CurrentPolicy):rows;
+        }
         private void RestoreDraft()
         {
             if(_key.Length==0||_draft||_source is not {Valid:true} source||FindDraft(_key,source) is not { } draft)return;
@@ -418,6 +496,7 @@ internal static class LiveVideoSetup
                 // Retain completed evidence until a new trial actually completes or fails.
                 if(only is null&&!remaining)_before=null;
                 _draft=true;_confirmPair=only is null;_error="";_running=true;_confirmed=false;_confirming=_confirmedPrimary=_confirmedBackup=null;
+                _trialPolicy=CurrentPolicy;_setupCount=0;_setupSeconds=0;
                 _index=0;_transportRetries=0;_total=_order.Length+(_confirmPair?2:0);
                 foreach(var (config,reason) in blocked)
                 {
@@ -435,8 +514,13 @@ internal static class LiveVideoSetup
             var restore=_restore??_applied?.Primary??DefaultFor(_source);
             // Do not leave an unassigned camera on a failed experimental path.
             // Saved pairs are never changed implicitly; this is session-local recovery.
-            if(interrupted&&_applied is null&&_rows.Any(r=>r.Config==restore&&!r.Passed))
+            if(_rows.Any(r=>r.Config==restore&&!r.Working&&r.Reason!="partial"&&r.Reason!="no-key")||
+                interrupted&&_applied is null&&_rows.Any(r=>r.Config==restore&&!r.Passed))
+            {
+                if(_applied?.Reserve is {Cpu:not null} backup&&Available(backup)&&!_rows.Any(r=>r.Config==backup&&!r.Working))
+                {_onReserve=true;return backup;}
                 return RecommendAvailable(_rows,_inventory).Primary??DefaultFor(_source);
+            }
             return restore;
         }
         internal void Cancel(string reason="canceled")
@@ -449,7 +533,7 @@ internal static class LiveVideoSetup
                 if(_window>=0&&now>_window)
                     Record(Measure(now,"partial"));
                 _compatibility?.Flush();_compatibility=null;
-                _running=false;_error=reason;_confirming=null;
+                _running=false;_error=reason;_confirming=null;CommitPendingAssignment();
                 Request(RestoreTarget(reason!="canceled"),now);_sourceAt=-1;_stage="canceled";
             }
         }
@@ -471,12 +555,31 @@ internal static class LiveVideoSetup
         {
             lock(_gate)
             {
-                if(_key.Length==0||_running||_source is not {Valid:true} source||!Available(primary)||!CanTest(primary)||reserve is not null&&(!Available(reserve)||!CanTest(reserve)))return false;
+                if(_key.Length==0||_source is not {Valid:true} source||!Available(primary)||!CanTest(primary)||reserve is not null&&(!Available(reserve)||!CanTest(reserve)))return false;
                 var rows=SelectionRows();
                 if(!rows.Any(r=>r.Config==primary&&r.Working)||reserve is not null&&((reserve.Cpu is null)==(primary.Cpu is null)||!rows.Any(r=>r.Config==reserve&&r.Working)))return false;
-                _applied=Save(_key,source,rows,primary,reserve);_saved=Saved(_key);_onReserve=false;_error="";_rows.Clear();_draft=false;
-                Request(primary,Environment.TickCount64);return true;
+                if(_running)
+                {
+                    // The user's selection is queued; no disk flush or decoder switch may contaminate the timed test.
+                    _pendingPrimary=primary;_pendingReserve=reserve;return true;
+                }
+                _applied=Save(_key,source,rows,primary,reserve);_saved=Saved(_key);_onReserve=false;_error="";
+                _rows.Clear();_draft=false;Request(primary,Environment.TickCount64);return true;
             }
+        }
+        private void CommitPendingAssignment()
+        {
+            var primary=_pendingPrimary;var reserve=_pendingReserve;_pendingPrimary=_pendingReserve=null;
+            if(primary is null)return;
+            if(_source is not {Valid:true} source||!Available(primary)||!_rows.Any(r=>r.Config==primary&&r.Working)||
+                reserve is not null&&(!Available(reserve)||!_rows.Any(r=>r.Config==reserve&&r.Working)))
+            {_error="selection-invalid";return;}
+            try
+            {
+                _applied=Save(_key,source,_rows.ToArray(),primary,reserve);_saved=Saved(_key);_restore=primary;_onReserve=false;
+                RememberDraft(new(_key,source,_rows.ToArray(),_before));
+            }
+            catch{_error="selection-save";}
         }
         internal void ResetSelection()
         {
@@ -596,12 +699,13 @@ internal static class LiveVideoSetup
             double nominal=_source?.Fps??0,required=_timelineRateKnown&&nominal>0?nominal:input;
             double expected=_cap>0?Math.Min(required,_cap):required;
             double gap=_lastOutput>=0?Math.Max(_gap,now-_lastOutput):_gap;
-            string reason=failure??Assessment(input,nominal,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch,_timelineRateKnown,_timelineFps);
+            string reason=failure??Assessment(input,nominal,expected,decode,delivery,preview,lost,_peak,gap,_recoveries,_modeMismatch,_timelineRateKnown,_timelineFps,_trialPolicy,qr,cpu);
             return new(_desired,reason.Length==0,input,decode,delivery,preview,qr,cpu,lost,_peak,gap,reason,seconds,_recoveries,_warmupDone,_warmupDone?_trialSamples.Snapshot():null,CurrentMeasurementRevision);
         }
         private void Next(Result row,long now)
         {
             if(_index==0&&!_confirmed&&_before is null)_before=row;
+            if(_warmupDone&&_window>=_requested){_setupSeconds+=Math.Clamp((_window-_requested)/1000d,0,15);_setupCount++;}
             _compatibility?.Remember(row);
             Record(row);_index++;_transportRetries=0;
             if(!_confirmed&&_index<_order.Length){Request(_order[_index],now);return;}
@@ -631,8 +735,10 @@ internal static class LiveVideoSetup
         {
             _compatibility?.Flush();_compatibility=null;
             _total=_index;
-            _running=false;_confirming=null;Request(RestoreTarget(true),now);_sourceAt=-1;_stage="done";_progress=1;
-            if(RecommendAvailable(_rows,_inventory).Primary is null)_error="no-pass";
+            _running=false;_confirming=null;CommitPendingAssignment();
+            var target=_applied is not null?RestoreTarget(true):RecommendAvailable(_rows,_inventory).Primary??RestoreTarget(true);
+            Request(target,now);_sourceAt=-1;_stage="done";_progress=1;
+            if(_error.Length==0&&RecommendAvailable(_rows,_inventory).Primary is null)_error="no-pass";
         }
         internal bool Failed(Configuration config,string reason)
         {
@@ -748,8 +854,22 @@ internal static class LiveVideoSetup
                     }
                     if(MeasuringMetrics){if(lagKnown)_trialSamples.Queue.Add(age);_trialSamples.SampleMemory(now);}
                     double seconds=(now-_window)/1000d;_stage=_active==_desired?(_confirmed?"confirm":"measure"):"recovery";
-                    _progress=.15+.85*Math.Clamp(seconds/10,0,1);
-                    if(seconds>=10)Next(Measure(now),now);
+                    _progress=.15+.85*Math.Clamp(seconds/_trialSeconds,0,1);
+                    if(seconds>=_trialSeconds)
+                    {
+                        var result=Measure(now);
+                        // Close calls get the same full measurement as the finalists.
+                        // A clearly fast or clearly overloaded candidate can finish screening early.
+                        double expected=_cap>0?Math.Min(_source.Fps,_cap):_source.Fps;
+                        double cutoff=expected*_trialPolicy.FpsPercent/100d;
+                        bool nearFps=Math.Abs(Math.Min(result.Preview,result.Delivery)-cutoff)<=expected*.015;
+                        bool nearLag=result.QueuePeak>0&&Math.Abs(result.QueuePeak-_trialPolicy.MaxLagMs)<=_trialPolicy.MaxLagMs*.10;
+                        bool nearGap=Math.Abs(result.Gap-Math.Max(_trialPolicy.MaxGapMs,_trialPolicy.GapFrames*1000d/Math.Max(1,expected)))<=_trialPolicy.MaxGapMs*.10;
+                        bool nearOther=_trialPolicy.MinQr>0&&Math.Abs(result.Qr-_trialPolicy.MinQr)<=.5||_trialPolicy.MaxCpu<100&&Math.Abs(result.Cpu-_trialPolicy.MaxCpu)<=2;
+                        if(_trialSeconds<10&&(nearFps||nearLag||nearGap||nearOther))
+                        {_trialSeconds=10;_progress=.15+.85*Math.Clamp(seconds/10,0,1);}
+                        else Next(result,now);
+                    }
                     return;
                 }
                 if(_active is not { } c||c!=_desired||_opened==0||_source is not {Valid:true} source)return;
@@ -890,10 +1010,17 @@ internal static class LiveVideoSetup
             Assessment(24,24,24,20,20,20,3,350,120,2,false)!="queue")
             throw new InvalidDataException("Live decoder result classification");
         var src=new Source("H265",3840,2160,8,24,0);
+        var relaxed=new Policy(FpsPercent:80,MaxLagMs:400,MaxLost:2);
+        var degraded=R(cpu,false,10) with {Input=24,Decode=24,Delivery=22,Preview=22,QueuePeak=300,Skipped=1,Seconds=10,Reason="queue"};
+        if(!relaxed.Valid||new Policy().ScreeningSeconds(24)!=5||new Policy(Quick:false).ScreeningSeconds(24)!=10||new Policy().ScreeningSeconds(5)!=10||
+            !Regrade([degraded],src,relaxed)[0].Passed||Regrade([degraded],src,new Policy())[0].Passed||
+            Regrade([degraded with {Reason="readback"}],src,relaxed)[0].Passed||BestWorking([degraded],false)!=cpu)
+            throw new InvalidDataException("Configurable calibration criteria / screening / provisional selection");
         if(!src.Matches(src with {Fps=24.1})||src.Matches(src with {Fps=30})||src.Matches(src with {Bits=10})||src.Matches(src with {Cap=12}))throw new InvalidDataException("Live decoder source identity");
         var jpeg=src with {Codec="MJPEG"};
         if(!jpeg.Valid||(jpeg with {Bits=10}).Valid||jpeg.Matches(src)||DefaultFor(jpeg)!=Default||!Configurations(extended,jpeg).SequenceEqual(new[]{Default})||(Default with {JpegParallel=2}).Valid)throw new InvalidDataException("Passive MJPEG decoder plan");
     }
 }
 [JsonSerializable(typeof(LiveVideoSetup.Store))]
+[JsonSerializable(typeof(LiveVideoSetup.Policy))]
 internal partial class LiveVideoSetupJson:JsonSerializerContext { }

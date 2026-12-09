@@ -151,6 +151,9 @@
               <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Settings" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="FfmpegManageLabel" VerticalAlignment="Center"/></StackPanel>
             </Button>
           </Grid>
+          <Button Click="OnVideoCriteria" HorizontalAlignment="Right">
+            <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Pulse" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="VideoCriteriaLabel" VerticalAlignment="Center"/></StackPanel>
+          </Button>
         </StackPanel>
       </Border>
       <Border Classes="settings-card" Padding="11">

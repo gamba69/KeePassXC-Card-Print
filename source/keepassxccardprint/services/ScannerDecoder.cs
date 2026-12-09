@@ -82,9 +82,9 @@ internal static class ScannerDecoder
             var search = selection is { } sel ? ToArea(sel,w,h) : full;
             if(selection is not null)areaQuality=RegionQuality(luma,w,search);
             // Geometry and quality come from the ORIGINAL luminance, never an enlarged or sharpened variant.
-            void MeasureQr(ResultPoint[]? points, int width, int height, Area area, bool decoded, int dimension = 0)
+            ScannerQrQuality? MeasureQr(ResultPoint[]? points, int width, int height, Area area, bool decoded, int dimension = 0)
             {
-                if (points is null || points.Length < 3) return;
+                if (points is null || points.Length < 3) return null;
                 var p = points.Take(3).ToArray();
                 double Distance(ResultPoint a, ResultPoint b) => Math.Sqrt(Math.Pow((a.X-b.X)*area.W/width,2)+Math.Pow((a.Y-b.Y)*area.H/height,2));
                 double sideA=Distance(p[0],p[1]), sideB=Distance(p[1],p[2]);
@@ -96,11 +96,11 @@ internal static class ScannerDecoder
                     dimension=21+4*(int)Math.Round((approx-21)/4);
                     if(dimension<21||dimension>177)dimension=0;
                 }
-                if(dimension<21||dimension>177||(dimension-21)%4!=0)return;
+                if(dimension<21||dimension>177||(dimension-21)%4!=0)return null;
                 double module=Math.Min(sideA,sideB)/(dimension-7);
-                if(!double.IsFinite(module)||module<=0)return;
+                if(!double.IsFinite(module)||module<=0)return null;
                 var bounds=Bounds(points,width,height,area,w,h);
-                if(bounds is not { } r)return;
+                if(bounds is not { } r)return null;
                 // Measure inside the finder-center quadrilateral bounding box, excluding the large outer padding.
                 float x4=p[0].X+p[2].X-p[1].X,y4=p[0].Y+p[2].Y-p[1].Y;
                 var inner=ToArea(new ScannerSearchRegion(
@@ -114,6 +114,7 @@ internal static class ScannerDecoder
                 // Prefer decoded geometry, then sampled dimensions over finder-only guesses; within one class report the smaller module.
                 if(qr is null || (decoded&&!qr.Decoded) || (decoded==qr.Decoded && !estimated&&qr.EstimatedDimension) ||
                     (decoded==qr.Decoded && estimated==qr.EstimatedDimension && module<qr.ModulePixels))qr=candidate;
+                return candidate;
             }
 
             void Try(byte[] data, int width, int height, Area area, ScanPass method, bool global = false)
@@ -166,10 +167,16 @@ internal static class ScannerDecoder
                     var region = Bounds(result.ResultPoints,width,height,area,w,h);
                     if (region is not { } r) continue;
                     located = true; successfulPass ??= method;
-                    MeasureQr(result.ResultPoints,width,height,area,true);
+                    var quality=MeasureQr(result.ResultPoints,width,height,area,true);
                     foreach (var fp in result.ResultPoints.OfType<FinderPattern>()) modulePixels = Math.Max(modulePixels, fp.EstimatedModuleSize * area.W / width);
-                    var hit = ToHit(result,r,w,h);
-                    if (hits.Any(existing => Same(existing,hit))) hit.Dispose(); else hits.Add(hit);
+                    var hit = ToHit(result,r,w,h);hit.Quality=quality;
+                    var existing=hits.FirstOrDefault(h=>Same(h,hit));
+                    if(existing is not null)
+                    {
+                        if(quality is not null&&(existing.Quality is null||existing.Quality.EstimatedDimension&&!quality.EstimatedDimension))existing.Quality=quality;
+                        hit.Dispose();
+                    }
+                    else hits.Add(hit);
                 }
                 progress?.Invoke(Snapshot(false));
             }

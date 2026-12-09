@@ -135,8 +135,8 @@ internal sealed class VideoStreamJournal
         internal int Generation {get;}
         internal bool Collecting=>_owner.Collecting;
         internal Session(VideoStreamJournal owner,long id,int generation){_owner=owner;Id=id;Generation=generation;}
-        internal void Configuration(int fps,int timeout,int? latency)
-        {lock(_owner._gate)if(_owner.Active(this)){_owner._configuration=FormattableString.Invariant($"output FPS={(fps==0?"auto":fps.ToString(CultureInfo.InvariantCulture))}; timeout={timeout} s; SRT latency={latency?.ToString(CultureInfo.InvariantCulture)??"n/a"} ms");_owner.Add(this,"CONFIG",_owner._configuration);}}
+        internal void Configuration(int fps,int timeout,int? latency,long? packetTimeoutMs=null,long? pictureTimeoutMs=null)
+        {lock(_owner._gate)if(_owner.Active(this)){_owner._configuration=FormattableString.Invariant($"output FPS={(fps==0?"auto":fps.ToString(CultureInfo.InvariantCulture))}; connect timeout={timeout} s; packet timeout={packetTimeoutMs?.ToString(CultureInfo.InvariantCulture)??"n/a"} ms; picture timeout={pictureTimeoutMs?.ToString(CultureInfo.InvariantCulture)??"n/a"} ms; SRT latency={latency?.ToString(CultureInfo.InvariantCulture)??"n/a"} ms");_owner.Add(this,"CONFIG",_owner._configuration);}}
         internal void End(){lock(_owner._gate)if(_owner.Active(this)){_owner._stoppedRates=_owner._rates.Read(Environment.TickCount64);_owner._lastState="Stopped";_owner.Add(this,"STOP","Camera stopped");_owner._current=null;}}
         internal void Attempt(int retry){lock(_owner._gate)if(_owner.Active(this)){_owner._attempts++;_owner.ResetMeasurements();_owner._lastLost=_owner._lastRetransmitted=_owner._lastDropped=0;_owner.Add(this,"ATTEMPT",FormattableString.Invariant($"reconnect index {retry}"));}}
         internal void State(NetworkCameraState state,int retry)

@@ -268,7 +268,7 @@ public sealed class ScannerView : UserControl
         _cameraActions.Children.Add(_devices);
         Grid.SetColumn(_network,1);_cameraActions.Children.Add(_network);
         int diagnosticColumn=2;
-        foreach(var button in new[]{_videoDiagnostics,_decoderDiagnostics})
+        foreach(var button in new[]{_decoderDiagnostics,_videoDiagnostics})
         {
             button.Classes.Add("preview-tool");button.VerticalAlignment=VerticalAlignment.Center;
             Grid.SetColumn(button,diagnosticColumn++);_cameraActions.Children.Add(button);
@@ -296,6 +296,9 @@ public sealed class ScannerView : UserControl
         statusRow.Children.Add(_sourceIcon);Grid.SetColumn(_sourceInfo,1);statusRow.Children.Add(_sourceInfo);
         _transportStatus.Children.Add(_networkProtection);Grid.SetColumn(_transportText,1);_transportStatus.Children.Add(_transportText);
         _transportStatus.ColumnDefinitions=new ColumnDefinitions("Auto,Auto,Auto");_transportStatus.MaxWidth=double.PositiveInfinity;
+        _transportStatus.HorizontalAlignment=HorizontalAlignment.Right;_transportStatus.VerticalAlignment=VerticalAlignment.Center;
+        _networkProtection.VerticalAlignment=VerticalAlignment.Center;
+        _transportText.TextWrapping=TextWrapping.NoWrap;_transportText.TextTrimming=TextTrimming.CharacterEllipsis;
         Grid.SetColumn(_optimizationStatus,2);_transportStatus.Children.Add(_optimizationStatus);
         Grid.SetColumn(_transportStatus,2);statusRow.Children.Add(_transportStatus);
         _sourceOverview.Children.Add(statusRow);_sourceOverview.Children.Add(_sourceProgress);
@@ -548,9 +551,9 @@ public sealed class ScannerView : UserControl
     }
     internal void Localize()
     {
-        ToolIcon(_videoDiagnostics,Icon.Pulse,T("Диагностика видеопотока…","Діагностика відеопотоку…","Video stream diagnostics…"));
+        ToolIcon(_videoDiagnostics,Icon.DocumentOnePage,T("Журнал видеопотока…","Журнал відеопотоку…","Video stream log…"));
         _settingsTitle.Text=T("Распознавание","Розпізнавання","Recognition");
-        ToolIcon(_decoderDiagnostics,Icon.Settings,T("Настройка декодирования…","Налаштування декодування…","Decoder setup…"));
+        ToolIcon(_decoderDiagnostics,Icon.Pulse,T("Оптимизация декодирования…","Оптимізація декодування…","Decoder optimization…"));
         _optimizationVisual=-1;
         _sourceLabel.Text=T("Источник","Джерело","Source");
         _cameraSource.Content=T("Камера","Камера","Camera");_fileSource.Content=T("Файл","Файл","File");_clipboardSource.Content=T("Буфер обмена","Буфер обміну","Clipboard");
@@ -732,6 +735,7 @@ public sealed class ScannerView : UserControl
         _prev.IsEnabled=ready&&_page>0;_next.IsEnabled=ready&&_pdf is not null&&_page+1<_pdf.Count;
         _pageText.Text=_pdf is null?"":$"{_page+1} / {_pdf.Count}";
         _all.IsEnabled=_sound.IsEnabled=_hide.IsEnabled=_timeout.IsEnabled=_sensitivity.IsEnabled=ready;
+        _dashboard.SourceMode(actions.Camera,SelectedProfile is not null);
         _diagnosticCard.IsVisible=actions.Camera||hasImage;
         UpdateSourceSummary();
     }
@@ -870,8 +874,8 @@ public sealed class ScannerView : UserControl
     }
     private void ShowDiagnostics(ScanDiagnostics? value)
     {
-        _diagnosticsText.IsVisible = value is not null;
-        if (value is not { } d) { _diagnosticsText.Text = ""; return; }
+        _diagnosticsText.IsVisible = true;
+        if (value is not { } d) { _diagnosticsText.Text = "—"; return; }
         string detail=T("Метод","Метод","Method")+": "+PassName(d.Pass)+" · "+T("Попыток","Спроб","Attempts")+$": {d.Attempts} · {d.Milliseconds} ms"+(d.SuccessfulPass is { } success?" · "+T("Успех","Успіх","Success")+": "+PassName(success):"");
         if(_diagnosticsText.Text!=detail)_diagnosticsText.Text=detail;
     }
@@ -1002,7 +1006,7 @@ public sealed class ScannerView : UserControl
         RenderSurface();
         _networkDetail="";_networkProtocol=uri.Scheme.ToUpperInvariant();_networkEngine="libavformat";_networkState=NetworkCameraState.Connecting;_networkTls=false;_networkRetries=0;_networkLastTelemetry=0;
         var session=_videoJournal.Begin(_networkProtocol+" / "+_networkEngine,generation);_videoSession=session;_videoRatesTimer.Start();
-        session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null);
+        session.Configuration(profile.Fps,profile.TimeoutSeconds,profile.Srt?profile.SrtLatencyMs:null,profile.PacketTimeoutMs,profile.PictureTimeoutMs);
         var cancel=new CancellationTokenSource();_networkCancel=cancel;
         Localize();UpdateControls();
         void StartStage(string stage)=>CameraLifecycleLog.Mark("camera "+generation+" / "+stage);
@@ -1108,21 +1112,21 @@ public sealed class ScannerView : UserControl
     {
         var setup=NetworkLive&&!_networkEnded?Volatile.Read(ref _liveSetup):null;var s=setup?.ReadState();
         bool jpeg=NetworkLive&&!_networkEnded&&_decoderStreamSample is { } sample&&sample.Format.Contains("JPEG",StringComparison.OrdinalIgnoreCase);
-        // Report the actual decoding category, never the assigned primary/reserve role.
+        // Show the actual decoder category in a compact, right-aligned indicator.
         int state=s?.Active is { } current?(current.Cpu is null?1:2):jpeg?2:0;
-        _optimizationStatus.IsVisible=_transportStatus.IsVisible&&state!=0;
+        _optimizationStatus.IsVisible=_transportStatus.IsVisible;
         if(_optimizationVisual!=state)
         {
             _optimizationVisual=state;
-            string label=state switch{1=>T("Аппаратный","Апаратний","Hardware"),2=>T("Программный","Програмний","Software"),_=>""};
+            string label=state switch{1=>"GPU",2=>"CPU",_=>"—"};
             var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=3,Margin=new Thickness(6,0,0,0)};
-            row.Children.Add(ActionIconVectors.Create(Icon.Settings,14));row.Children.Add(new TextBlock{Text=label,FontSize=11,VerticalAlignment=VerticalAlignment.Center});_optimizationStatus.Content=row;
+            row.Children.Add(ActionIconVectors.Create(Icon.Pulse,14));row.Children.Add(new TextBlock{Text=label,FontSize=11,VerticalAlignment=VerticalAlignment.Center});_optimizationStatus.Content=row;
         }
         string? detail=s?.Active is { } c?setup!.Label(c):jpeg?"SkiaSharp · JPEG / MJPEG":null;
         if(detail is not null&&s?.Running==true)detail+=" · "+T("Тестирование","Тестування","Testing");
         else if(detail is not null&&s?.OnReserve==true)detail+=" · "+T("Автоматическое переключение на CPU","Автоматичне перемикання на CPU","Automatic CPU fallback");
         else if(detail is not null&&s is {Primary:null,Active:not null})detail+=" · "+T("Начальная конфигурация","Початкова конфігурація","Initial configuration");
-        ToolTip.SetTip(_optimizationStatus,detail);
+        ToolTip.SetTip(_optimizationStatus,detail??T("Декодер не определён","Декодер не визначено","Decoder not established"));
     }
     private void UpdateTransportSummary()
     {
@@ -1133,19 +1137,21 @@ public sealed class ScannerView : UserControl
         string protocol=profile.ProtocolLabel;
         if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;return;}
         bool plain=(protocol is "HTTP" or "RTSP")||protocol=="SRT"&&!profile.SrtEncrypted;
-        bool unverified=protocol=="RTSPS"&&profile.Engine=="ffmpeg";
-        bool verified=!plain&&!unverified&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
-        string configured=protocol=="SRT"?"SRT / AES":"TLS";
+        bool srtProtected=protocol=="SRT"&&profile.SrtEncrypted&&NetworkCameraProfile.ValidSrtPassphrase(profile.SrtPassphrase);
+        bool tlsVerified=(protocol is "HTTPS" or "RTSPS")&&profile.Engine!="ffmpeg"&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
+        // SRT status is the configured security class, not a readout of its receive key state.
+        bool secure=srtProtected||tlsVerified;
         string message=plain?T("Небезопасно","Небезпечно","Unsafe"):
-            verified?T("Безопасно","Безпечно","Secure"):T("Неизв.","Невід.","Unknown");
-        string detail=plain?T("Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Frames and credentials can be intercepted. Demo cards only."):
-            configured+" · "+(verified?T("Защита проверена","Захист перевірено","Protection verified"):T("Защита не подтверждена","Захист не підтверджено","Protection unverified"));
+            secure?T("Безопасно","Безпечно","Secure"):T("Не проверено","Не перевірено","Unverified");
+        string detail=plain?T("Без шифрования. Только демонстрационные карточки.","Без шифрування. Лише демонстраційні картки.","Unencrypted. Demo cards only."):
+            srtProtected?T("SRT/AES: пароль задан, шифрование обязательно. Состояние ключей отдельно не проверяется.","SRT/AES: пароль задано, шифрування обов’язкове. Стан ключів окремо не перевіряється.","SRT/AES: passphrase configured, encryption required. Key state is not independently verified."):
+            tlsVerified?T("TLS проверен","TLS перевірено","TLS verified"):T("Защита не проверена","Захист не перевірено","Protection unverified");
         if(_transportText.Text!=message||_networkProtection.Content is null)
         {
             _transportText.Text=message;
-            var brush=new SolidColorBrush(Color.Parse(verified?"#35A66F":plain?"#C58A24":"#9299A3"));
+            var brush=new SolidColorBrush(Color.Parse(secure?"#35A66F":plain?"#D65050":"#C58A24"));
             _transportText.Foreground=brush;
-            var glyph=ActionIconVectors.Create(plain?Icon.Warning:Icon.Shield,14);glyph.Foreground=brush;
+            var glyph=ActionIconVectors.Create(secure?Icon.Shield:Icon.Warning,14);glyph.Foreground=brush;
             _networkProtection.Content=glyph;
         }
         _networkProtection.IsVisible=true;
@@ -1159,7 +1165,7 @@ public sealed class ScannerView : UserControl
         bool plain=(_networkProtocol is "HTTP" or "RTSP")||_networkProtocol=="SRT"&&SelectedProfile?.SrtEncrypted!=true;bool unverified=_networkProtocol=="RTSPS"&&_networkEngine=="FFmpeg";
         string protection=unverified?T("Защита потока не подтверждена.","Захист потоку не підтверджено.","Transport protection is not verified."):
             plain?T("Без шифрования. Кадры и учётные данные могут быть перехвачены.","Без шифрування. Кадри й облікові дані можуть бути перехоплені.","Unencrypted. Frames and credentials may be intercepted."):
-            _networkProtocol=="SRT"?(_networkTls?T("SRT: шифрование проверено","SRT: шифрування перевірено","SRT: encryption verified"):T("SRT: шифрование ещё не проверено","SRT: шифрування ще не перевірено","SRT: encryption not yet verified")):_networkTls?T("TLS проверен","TLS перевірено","TLS verified"):T("TLS ещё не подтверждён","TLS ще не підтверджено","TLS not yet verified");
+            _networkProtocol=="SRT"?T("SRT/AES: шифрование обязательно по настройкам","SRT/AES: шифрування обов’язкове за налаштуваннями","SRT/AES: encryption required by configuration"):_networkTls?T("TLS проверен","TLS перевірено","TLS verified"):T("TLS ещё не подтверждён","TLS ще не підтверджено","TLS not yet verified");
         // The protocol is already visible in the selector. Only display observed format.
         string format=_networkFormat;
         foreach(string prefix in new[]{_networkProtocol,_networkEngine})
@@ -1881,7 +1887,7 @@ public sealed class ScannerView : UserControl
         try
         {
             if (automatic && _sound.IsChecked == true) ScannerNative.Beep();
-            await ScannerResultDialog.ShowAsync(owner, payload, _settings);
+            await ScannerResultDialog.ShowAsync(owner, payload, _settings, hit.Quality, hit.Quality is null?null:_diagnostics?.Milliseconds);
         }
         catch { if (_active) ReportPreviewError(T("Не удалось открыть результат", "Не вдалося відкрити результат", "Could not open result")); }
         finally { _modal = false; UpdateControls(); }

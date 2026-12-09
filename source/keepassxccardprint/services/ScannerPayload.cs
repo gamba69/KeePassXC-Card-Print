@@ -132,5 +132,6 @@ internal sealed class ScannerPayload : IDisposable
 
 internal sealed record ScannerHit(ScannerPayload Payload, float X, float Y, float Width, float Height) : IDisposable
 {
+    internal ScannerQrQuality? Quality {get;set;}
     public void Dispose() => Payload.Dispose();
 }

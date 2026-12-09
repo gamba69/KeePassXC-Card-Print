@@ -23,7 +23,7 @@ internal static class ScannerResultDialog
     internal static void ClearOwnedClipboard() => ScannerNative.TryClearClipboard(_ownedClipboardSequence);
     internal static string T(string ru, string uk, string en) => Localizer.ResolveLanguage(UiText.Language) switch { "en" => en, "uk" => uk, _ => ru };
 
-    internal static async Task ShowAsync(Window owner, ScannerPayload p, UiSettings settings)
+    internal static async Task ShowAsync(Window owner, ScannerPayload p, UiSettings settings, ScannerQrQuality? quality=null,long? scanMilliseconds=null)
     {
         var title = p.Kind switch
         {
@@ -46,6 +46,27 @@ internal static class ScannerResultDialog
         heading.Children.Add(ActionIconVectors.Create(p.Kind switch { ScannerKind.Totp => Icon.Clock, ScannerKind.Passkey => Icon.Key, ScannerKind.Url => Icon.Link, _ => Icon.DocumentOnePage }, 20));
         heading.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         stack.Children.Add(heading);
+        if(quality is {Decoded:true} q)
+        {
+            var details=new StackPanel{Spacing=4};
+            var label=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5};
+            label.Children.Add(ActionIconVectors.Create(Icon.QrCode,16));
+            label.Children.Add(new TextBlock{Text=T("Качество распознанного QR","Якість розпізнаного QR","Recognized QR quality"),FontWeight=FontWeight.SemiBold});details.Children.Add(label);
+            void Measure(string name,string value)
+            {
+                var row=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
+                row.Children.Add(new TextBlock{Text=name,TextWrapping=TextWrapping.Wrap});
+                var v=new TextBlock{Text=value};Grid.SetColumn(v,1);row.Children.Add(v);details.Children.Add(row);
+            }
+            Measure(T("Модуль","Модуль","Module"),$"{q.ModulePixels:F1} px");
+            Measure(T("Резкость","Різкість","Detail"),$"{q.Detail:F1}");
+            Measure(T("Контраст","Контраст","Contrast"),$"{q.Contrast}");
+            Measure(T("Сторона QR (оценка)","Сторона QR (оцінка)","QR side (estimate)"),$"{q.SidePixels:F0} px");
+            Measure(T("Матрица QR","Матриця QR","QR matrix"),$"{q.Modules} × {q.Modules}"+(q.EstimatedDimension?" · "+T("оценка","оцінка","estimate"):""));
+            Measure(T("Яркость","Яскравість","Brightness"),$"{q.Light:F0}");
+            if(scanMilliseconds is long ms)Measure(T("Время поиска","Час пошуку","Scan time"),$"{ms} ms");
+            var measurementCard=new Border{Padding=new Thickness(8),Child=details};measurementCard.Classes.Add("settings-card");stack.Children.Add(measurementCard);
+        }
         var card = new Border { Margin = new Thickness(12), Padding = new Thickness(12), Child = stack }; card.Classes.Add("settings-card");
         root.Children.Add(new ScrollViewer { Content = card, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
         win.Content = root;

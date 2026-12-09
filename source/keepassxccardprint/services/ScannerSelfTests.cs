@@ -93,6 +93,8 @@ internal static class ScannerSelfTests
             {
                 Require(hits.Count == 2 && hits.Any(h=>h.Payload.Text==denseText) && hits.Any(h=>h.Payload.Text=="scanner self-test"),"multiple QR and deduplication");
                 Require(multiDiagnostics.Complete && multiDiagnostics.Decoded==2 && multiDiagnostics.Located && multiDiagnostics.Attempts>0,"recognition diagnostics");
+                Require(hits.All(h=>h.Quality is null||h.Quality.Decoded),"decoded hit quality never comes from an unrecognized candidate");
+                if(multiDiagnostics.Qr is {Decoded:true})Require(hits.Any(h=>h.Quality is {Decoded:true}),"retain decoded QR measurements on individual hits");
             }
             finally { foreach(var hit in hits) hit.Dispose(); }
             using var blank = new SKBitmap(320,240); blank.Erase(SKColors.White);
@@ -157,6 +159,9 @@ internal static class ScannerSelfTests
             Require(profile.Engine=="avformat"&&profile.UsesFfmpeg,"legacy RTSP uses libavformat");
             var srt=new NetworkCameraProfile{Name="SRT",Address="srt://127.0.0.1:9000",Engine="srt"};
             Require(srt.Validate(out _)&&!srt.SrtEncrypted&&srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"legacy SRT uses libavformat");
+            Require(srt.TimeoutSeconds==10&&srt.LossTimeoutSeconds==3&&srt.PacketTimeoutMs==3000&&srt.PictureTimeoutMs==5000&&srt.InitialPacketTimeoutMs==10000&&srt.InitialPictureTimeoutMs==10000,"separate camera deadlines");
+            srt.SrtLatencyMs=4000;Require(srt.PacketTimeoutMs==9000&&srt.PictureTimeoutMs==11000,"SRT latency-aware deadlines");srt.SrtLatencyMs=500;
+            srt.LossTimeoutSeconds=2;Require(!srt.Validate(out _),"invalid stream loss timeout rejected");srt.LossTimeoutSeconds=3;
             srt.SrtPassphrase="synthetic-password";Require(srt.Validate(out _)&&srt.SrtEncrypted,"SRT encrypted caller");
             srt.Engine="ffmpeg";Require(!srt.Validate(out _),"Retired CLI rejected");
             srt.Engine="avformat";Require(srt.Validate(out _)&&srt.UsesFfmpeg&&srt.UsesNativeVideoDecoder,"AVFormat encrypted SRT caller");
@@ -271,12 +276,12 @@ internal static class ScannerSelfTests
             Require(ScannerDashboard.CardLayout(0)==(1,8)&&ScannerDashboard.CardLayout(196)==(1,8)&&ScannerDashboard.CardLayout(197)==(2,8)&&
                 ScannerDashboard.CardLayout(398)==(2,8)&&ScannerDashboard.CardLayout(399)==(4,8)&&ScannerDashboard.CardLayout(802)==(4,8)&&
                 ScannerDashboard.CardLayout(803)==(8,8)&&ScannerDashboard.CardLayout(840)==(8,8)&&ScannerDashboard.CardLayout(1000)==(8,8),"compact responsive card rows in DIPs");
+            ScannerDashboard.VerifyStableLayout();
             foreach(int width in new[]{220,400,480,720,1000})foreach(int count in Enumerable.Range(0,39))
             {
                 var compact=ScannerDashboard.MeasurementLayout(width,count,false);
                 var all=ScannerDashboard.MeasurementLayout(width,count,true);
-                Require(compact.Count%compact.Columns==0&&compact.Count<=count&&count-compact.Count<compact.Columns,"balanced compact measurement groups");
-                Require(all.Count==count&&all.Count%all.Columns==0,"all measurements without empty rows");
+                Require(compact==all&&all.Count==count&&all.Columns==Math.Min(ScannerDashboard.TableColumns(width),Math.Max(1,count)),"stable measurement grid without discarded metrics");
             }
             var screenLimit=DialogScreenPolicy.ClientLimit(new Avalonia.PixelRect(-1920,0,1920,1040),1.25,new Avalonia.Size(16,40));
             Require(screenLimit.Width==1504&&screenLimit.Height==776,"dialog bounds in target-monitor DIPs");

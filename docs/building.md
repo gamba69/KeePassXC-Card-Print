@@ -69,11 +69,19 @@ security checks); publish continues to use --no-restore. Independent regression
 projects retain their own restore. Native AOT relinks when application inputs
 change; cached libraries do not remove that cost.
 
-The build runs sequentially in the foreground, leaving compiler parallelism to
-MSBuild and MSVC. All compiler and test output is written to the normal console
-with UTF-8 encoding. There are no dashboard tables, hidden build workers or
-custom CPU/RAM scheduler. The local fast mode uses faster ZIP compression, with
-the same payload and updater validation; release/clean retain optimal compression.
+After managed application smoke tests, local release/clean builds can overlap
+application Native AOT publish with the independent Managed / Native AOT regression
+hosts. The policy requires at least 16 logical CPUs, 24 GiB usable physical RAM
+and 14 GiB currently available RAM. Unknown resources, smaller machines and CI
+use sequential builds. The memory threshold is an admission heuristic, not a
+hard memory cap. To compare sequential and overlapping builds, set
+`KPC_BUILD_PARALLEL=off` before running `build.bat`; unset it to restore auto mode.
+Compiler-internal parallelism remains at SDK defaults. The two build graphs
+have separate intermediate and output directories. The application compiler's
+output is buffered while regression progress stays in the foreground; both exit
+codes must succeed before final tests and packaging. All validation is retained.
+The local fast mode uses faster ZIP compression, with the same payload and
+updater validation; release/clean retain optimal compression.
 
 Each build clears only `publish/` and `dist/` before producing new delivery files.
 `clean.bat` also removes the project's bin, obj and `.build-cache` trees; it never

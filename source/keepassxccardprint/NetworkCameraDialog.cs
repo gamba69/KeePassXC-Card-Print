@@ -49,6 +49,7 @@ internal static class NetworkCameraDialog
         var pin=new TextBox{MaxLength=160,PlaceholderText=T("Пусто: системное доверие","Порожньо: системна довіра","Empty: system trust")};
         var ca=new TextBox{IsReadOnly=true,PlaceholderText=T("Пусто: системное доверие","Порожньо: системна довіра","Empty: system trust")};
         var fps=new NumericUpDown{Minimum=0,Maximum=30,Increment=1,Value=0};var timeout=new NumericUpDown{Minimum=3,Maximum=60,Increment=1,Value=10};
+        var lossTimeout=new NumericUpDown{Minimum=3,Maximum=60,Increment=1,Value=3};
         var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap};
         var testDetail=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11};var testDetails=new ScannerView.ScannerSection{Header=T("Подробности проверки","Подробиці перевірки","Test details"),Content=testDetail,IsVisible=false};var security=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12};
         var pinHint=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=11,Text=T("Сверьте отпечаток с сертификатом на телефоне. Полученный из сети отпечаток сам по себе не доказывает подлинность.","Звірте відбиток із сертифікатом на телефоні. Отриманий з мережі відбиток сам по собі не доводить справжність.","Compare with the certificate on the phone. A fingerprint received from the network alone does not establish identity.")};
@@ -101,7 +102,10 @@ internal static class NetworkCameraDialog
         var caBox=new StackPanel{Spacing=4};Field(T("PEM (CA / сертификат)","PEM (CA / сертифікат)","PEM (CA / certificate)"),ca,caBox);
         var caActions=new WrapPanel();var chooseCa=Button(T("Выбрать PEM","Обрати PEM","Choose PEM"),Icon.FolderOpen,caActions);var clearCa=Button(T("Очистить","Очистити","Clear"),Icon.Dismiss,caActions);caBox.Children.Add(caActions);securityBox.Children.Add(caBox);form.Children.Add(Card(securityBox));
         var video=new StackPanel{Spacing=5};Section(T("Видео и подключение","Відео та підключення","Video and connection"),Icon.Video,video);video.Children.Add(engineBox);video.Children.Add(udp);
-        Field(T("Кадров/с (0 — авто)","Кадрів/с (0 — авто)","Output FPS (0 = auto)"),fps,video);Field(T("Тайм-аут, с","Тайм-аут, с","Timeout, s"),timeout,video);video.Children.Add(reconnect);
+        Field(T("Кадров/с (0 — авто)","Кадрів/с (0 — авто)","Output FPS (0 = auto)"),fps,video);
+        Field(T("Подключение, с","Підключення, с","Connect timeout, s"),timeout,video);
+        Field(T("Потеря потока, с","Втрата потоку, с","Stream loss, s"),lossTimeout,video);video.Children.Add(reconnect);
+        ToolTip.SetTip(lossTimeout,T("Ожидание новых пакетов после начала потока. Для SRT учитывается настроенная задержка. Декодеру даётся дополнительное время.","Очікування нових пакетів після початку потоку. Для SRT враховується налаштована затримка. Декодер має додатковий час.","Wait for new packets after the stream begins. SRT latency is accounted for; the decoder gets additional time."));
         form.Children.Add(Card(video));
         ToolTip.SetTip(address,T("URL видеопотока. Профиль хранится локально под DPAPI.","URL відеопотоку. Профіль зберігається локально під DPAPI.","Video stream URL. Profile is stored locally using DPAPI."));
         stack.Children.Add(feedback);stack.Children.Add(testDetails);
@@ -124,11 +128,15 @@ internal static class NetworkCameraDialog
             string? srtPasswordError=srt?SrtPasswordError():null;
             bool invalidSrt=srtPasswordError is not null;
             security.ClearValue(TextBlock.ForegroundProperty);
-            var marker=ActionIconVectors.Create(plain||invalidSrt||srt?Icon.Warning:Icon.Link);
-            if(plain||invalidSrt||srt)marker.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));securityIcon.Content=marker;
-            security.Text=srtPasswordError??(srt&&!plain?T("SRT: шифрование обязательно; проверка состояния ключей пока недоступна. Только демо.","SRT: шифрування обов’язкове; перевірка стану ключів поки недоступна. Лише демо.","SRT: encryption required; receive key-state verification pending. Demo only."):
+            bool srtProtected=srt&&!plain&&!invalidSrt;
+            var marker=ActionIconVectors.Create(srtProtected?Icon.Shield:plain||invalidSrt?Icon.Warning:Icon.Link);
+            if(srtProtected)marker.Foreground=new SolidColorBrush(Color.Parse("#35A66F"));
+            else if(plain||invalidSrt)marker.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));
+            securityIcon.Content=marker;
+            security.Text=srtPasswordError??(srtProtected?T("Безопасно · SRT/AES","Безпечно · SRT/AES","Secure · SRT/AES"):
                 plain?T("Незашифрованное соединение. Кадры и учётные данные могут быть перехвачены. Только демонстрационные карточки.","Незашифроване з’єднання. Кадри й облікові дані можуть бути перехоплені. Лише демонстраційні картки.","Unencrypted connection. Frames and credentials can be intercepted. Demo cards only."):
                 T("TLS: проверка имени и цепочки, системное доверие или локальный PEM. Старый отпечаток нужно подтвердить заново.","TLS: перевірка імені та ланцюжка, системна довіра або локальний PEM. Старий відбиток потрібно підтвердити знову.","TLS: hostname and chain validation, system trust or local PEM. Re-enroll a legacy fingerprint."));
+            ToolTip.SetTip(security,srtProtected?T("Пароль задан, шифрование обязательно. Состояние ключей отдельно не проверяется.","Пароль задано, шифрування обов’язкове. Стан ключів окремо не перевіряється.","Passphrase configured, encryption required. Key state is not independently verified."):null);
         }
         string? SrtPasswordError()
         {
@@ -148,7 +156,7 @@ internal static class NetworkCameraDialog
         }
         void Fill(NetworkCameraProfile p)
         {
-            loading=true;bool retired=p.WebRtc;transport.SelectedIndex=retired?3:(ProtocolIndex(p.Address)<0?3:ProtocolIndex(p.Address));lastAddress=retired?"":p.Address.Trim();lastEngine=p.Engine;receivedPin.Text="";receivedPin.IsVisible=false;id=p.Id;name.Text=p.Name;address.Text=retired?"":p.Address;user.Text=retired?"":p.User;password.Text=retired?"":p.Password;srtPass.Text=p.SrtPassphrase;srtLatency.Value=p.SrtLatencyMs;allow.IsChecked=p.AllowPlaintext;udp.IsChecked=p.RtspUdp;pin.Text=retired?"":p.Pin;ca.Text=retired?"":p.CaFile;fps.Value=p.Fps;timeout.Value=p.TimeoutSeconds;reconnect.IsChecked=p.Reconnect;loading=false;Security();
+            loading=true;bool retired=p.WebRtc;transport.SelectedIndex=retired?3:(ProtocolIndex(p.Address)<0?3:ProtocolIndex(p.Address));lastAddress=retired?"":p.Address.Trim();lastEngine=p.Engine;receivedPin.Text="";receivedPin.IsVisible=false;id=p.Id;name.Text=p.Name;address.Text=retired?"":p.Address;user.Text=retired?"":p.User;password.Text=retired?"":p.Password;srtPass.Text=p.SrtPassphrase;srtLatency.Value=p.SrtLatencyMs;allow.IsChecked=p.AllowPlaintext;udp.IsChecked=p.RtspUdp;pin.Text=retired?"":p.Pin;ca.Text=retired?"":p.CaFile;fps.Value=p.Fps;timeout.Value=p.TimeoutSeconds;lossTimeout.Value=p.LossTimeoutSeconds;reconnect.IsChecked=p.Reconnect;loading=false;Security();
             if(retired)feedback.Text=T("WebRTC удалён. Выберите поддерживаемый протокол и укажите новый адрес видеопотока.","WebRTC вилучено. Виберіть підтримуваний протокол і вкажіть нову адресу відеопотоку.","WebRTC is retired. Select a supported protocol and enter a new video stream URL.");
         }
         NetworkCameraProfile? Read()
@@ -164,12 +172,13 @@ internal static class NetworkCameraDialog
                 if(SrtPasswordError() is { } error){feedback.Text=error;srtPass.Focus();return null;}
                 if(srtLatency.Value is null or <20 or >10000){feedback.Text=T("Задержка SRT: от 20 до 10000 мс.","Затримка SRT: від 20 до 10000 мс.","SRT latency: 20–10000 ms.");srtLatency.Focus();return null;}
                 if(fps.Value is null or <0 or >30){feedback.Text=T("Кадров/с: 0 (авто) или 1–30.","Кадрів/с: 0 (авто) або 1–30.","FPS: 0 (auto) or 1–30.");fps.Focus();return null;}
-                if(timeout.Value is null or <3 or >60){feedback.Text=T("Тайм-аут: от 3 до 60 секунд.","Тайм-аут: від 3 до 60 секунд.","Timeout: 3–60 seconds.");timeout.Focus();return null;}
+                if(timeout.Value is null or <3 or >60){feedback.Text=T("Подключение: от 3 до 60 секунд.","Підключення: від 3 до 60 секунд.","Connect timeout: 3–60 seconds.");timeout.Focus();return null;}
+                if(lossTimeout.Value is null or <3 or >60){feedback.Text=T("Потеря потока: от 3 до 60 секунд.","Втрата потоку: від 3 до 60 секунд.","Stream loss timeout: 3–60 seconds.");lossTimeout.Focus();return null;}
             }
             if(uri is null||uri.Scheme!=SelectedScheme()){feedback.Text=T("Адрес не соответствует выбранному протоколу.","Адреса не відповідає обраному протоколу.","The URL does not match the selected protocol.");return null;}
             bool srt=uri.Scheme=="srt";
             var p=new NetworkCameraProfile{Id=id,Name=name.Text?.Trim()??"",Address=raw,User=srt?"":user.Text??"",Password=srt?"":password.Text??"",SrtPassphrase=srt?srtPass.Text??"":"",SrtLatencyMs=(int)(srtLatency.Value??500),AllowPlaintext=srt?string.IsNullOrEmpty(srtPass.Text):(uri.Scheme is "http" or "rtsp"),
-                Engine="avformat",Pin=uri.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=(uri.Scheme is "https" or "rtsps")?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),Reconnect=reconnect.IsChecked==true,RtspUdp=uri.Scheme=="rtsp"&&udp.IsChecked==true};
+                Engine="avformat",Pin=uri.Scheme is "https" or "rtsps"?NetworkCameraProfile.NormalizePin(pin.Text??""):"",CaFile=(uri.Scheme is "https" or "rtsps")?ca.Text??"":"",Fps=(int)(fps.Value??0),TimeoutSeconds=(int)(timeout.Value??10),LossTimeoutSeconds=(int)(lossTimeout.Value??3),Reconnect=reconnect.IsChecked==true,RtspUdp=uri.Scheme=="rtsp"&&udp.IsChecked==true};
             p.PreviewRotation=initial?.PreviewRotation??0;
             p.PreviewZoom=initial?.PreviewZoom??1;
             if(p.Name.Length==0)p.Name=uri?.Host??"Camera";
@@ -187,7 +196,7 @@ internal static class NetworkCameraDialog
         srtPass.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty){ClearSrtFeedback();Security();}};
         address.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)ClearSrtFeedback();};
         name.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)ClearSrtFeedback();};
-        foreach(var numeric in new[]{srtLatency,fps,timeout})
+        foreach(var numeric in new[]{srtLatency,fps,timeout,lossTimeout})
             numeric.PropertyChanged+=(_,e)=>{if(e.Property==NumericUpDown.ValueProperty)ClearSrtFeedback();};
         transport.SelectionChanged+=(_,_)=>
         {
@@ -351,7 +360,7 @@ internal static class NetworkCameraDialog
                         feedback.Text=T("Сертификат принят. Проверка TLS FFmpeg…","Сертифікат прийнято. Перевірка TLS FFmpeg…","Certificate accepted. Verifying FFmpeg TLS…");
                     }
                 }
-                if(!token.IsCancellationRequested&&sample is { } s)feedback.Text=T("Кадр успешно получен: ","Кадр успішно отримано: ","Frame received: ")+$"{s.Width}×{s.Height} · {s.Format} · {s.Bytes:N0} B · {s.ReceiveMs:F0} ms · "+(s.Tls?T("Защита проверена","Захист перевірено","Protection verified"):p.Srt&&!p.SrtEncrypted?T("Без шифрования","Без шифрування","Unencrypted"):T("Защита не подтверждена","Захист не підтверджено","Protection not verified"));
+                if(!token.IsCancellationRequested&&sample is { } s)feedback.Text=T("Кадр успешно получен: ","Кадр успішно отримано: ","Frame received: ")+$"{s.Width}×{s.Height} · {s.Format} · {s.Bytes:N0} B · {s.ReceiveMs:F0} ms · "+(s.Tls||p.SrtEncrypted?T("Безопасно","Безпечно","Secure"):(p.ProtocolLabel is "HTTP" or "RTSP")||p.Srt?T("Небезопасно","Небезпечно","Unsafe"):T("Не проверено","Не перевірено","Unverified"));
             }
             catch(NetworkCameraException ex){if(!cancel!.IsCancellationRequested){feedback.Text=StateText(ex.State);testDetail.Text=ex.Detail;testDetails.IsVisible=ex.Detail.Length>0;
                 if(ex.State==NetworkCameraState.Certificate&&ex.Detail.Length>0&&pinBox.IsVisible)ShowPinResult(feedback.Text+"\n"+ex.Detail);}}

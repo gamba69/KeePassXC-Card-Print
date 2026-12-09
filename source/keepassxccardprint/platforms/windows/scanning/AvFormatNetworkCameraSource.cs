@@ -346,6 +346,7 @@ internal static class AvFormatNetworkCameraSource
         private readonly NetworkCameraProfile _p;
         private readonly CameraNativeActivity _activity;
         private readonly bool _tls,_rtsp;
+        private readonly long _packetTimeoutMs,_initialPacketTimeoutMs,_pictureTimeoutMs,_initialPictureTimeoutMs;
         private byte[]? _expectedUrl;
         private bool _redirected;
         internal bool IsSnapshot{get;private set;}
@@ -362,6 +363,8 @@ internal static class AvFormatNetworkCameraSource
         internal Input(NetworkCameraProfile p,Uri uri,CancellationToken ct,CameraNativeActivity activity)
         {
             _p=p;_ct=ct;_activity=activity;_tls=uri.Scheme is "https" or "rtsps";_rtsp=uri.Scheme is "rtsp" or "rtsps";
+            _packetTimeoutMs=p.PacketTimeoutMs;_initialPacketTimeoutMs=p.InitialPacketTimeoutMs;
+            _pictureTimeoutMs=p.PictureTimeoutMs;_initialPictureTimeoutMs=p.InitialPictureTimeoutMs;
             _ct.ThrowIfCancellationRequested();
             _activity.SetInput("load input runtime");
             _runtime=FfmpegRuntime.OpenInstalled();
@@ -383,7 +386,7 @@ internal static class AvFormatNetworkCameraSource
                 context->Interrupt=(nint)(delegate* unmanaged[Cdecl]<nint,int>)&Interrupt;
                 context->Opaque=GCHandle.ToIntPtr(_handle);
                 Set("max_streams","16");Set("probesize","524288");Set("analyzeduration","1000000");Set("codec_whitelist","h264,hevc,mjpeg");
-                Set("rw_timeout",(p.TimeoutSeconds*1_000_000L).ToString(CultureInfo.InvariantCulture));
+                Set("rw_timeout",(_initialPacketTimeoutMs*1000L).ToString(CultureInfo.InvariantCulture));
                 string url=uri.AbsoluteUri;
                 bool http=uri.Scheme is "http" or "https";
                 string? demux=p.Srt?"mpegts":_rtsp?"rtsp":null;
@@ -391,7 +394,7 @@ internal static class AvFormatNetworkCameraSource
                 if(p.Srt)
                 {
                     Set("protocol_whitelist","srt");
-                    url=FormattableString.Invariant($"srt://{uri.Authority}?mode=caller&transtype=live&enforced_encryption=1&linger=0&latency={p.SrtLatencyMs*1000L}&connect_timeout={p.TimeoutSeconds*1000L}&timeout={p.TimeoutSeconds*1000000L}");
+                    url=FormattableString.Invariant($"srt://{uri.Authority}?mode=caller&transtype=live&enforced_encryption=1&linger=0&latency={p.SrtLatencyMs*1000L}&connect_timeout={p.TimeoutSeconds*1000L}&timeout={_initialPacketTimeoutMs*1000L}");
                     if(p.SrtEncrypted)Set("passphrase",p.SrtPassphrase);
                 }
                 else
@@ -412,7 +415,7 @@ internal static class AvFormatNetworkCameraSource
                     {
                         Set("protocol_whitelist",_tls?"tls,tcp":"tcp,udp,rtp");
                         Set("rtsp_transport",p.RtspUdp?"udp":"tcp");Set("allowed_media_types","video");
-                        Set("timeout",(p.TimeoutSeconds*1_000_000L).ToString(CultureInfo.InvariantCulture));
+                        Set("timeout",(_initialPacketTimeoutMs*1000L).ToString(CultureInfo.InvariantCulture));
                     }
                     if(_tls)
                     {
@@ -492,6 +495,7 @@ internal static class AvFormatNetworkCameraSource
             finally{CryptographicOperations.ZeroMemory(v);}
         }
         private void ResetDeadline()=>Volatile.Write(ref _deadline,Environment.TickCount64+_p.TimeoutSeconds*1000L);
+        private void ReadDeadline(long lastVideo,bool received)=>Volatile.Write(ref _deadline,lastVideo+(received?_packetTimeoutMs:_initialPacketTimeoutMs));
         private bool Interrupted=>_ct.IsCancellationRequested||Volatile.Read(ref _readerStop)!=0||Environment.TickCount64>=Volatile.Read(ref _deadline);
         [UnmanagedCallersOnly(CallConvs=new[]{typeof(CallConvCdecl)})]
         private static int Interrupt(nint opaque)
@@ -528,14 +532,14 @@ internal static class AvFormatNetworkCameraSource
         }
         private void ReadPackets(PacketPipe pipe,PacketHeaders headers,int index,string codec,int timeNum,int timeDen)
         {
-            long lastVideo=Environment.TickCount64;
+            long lastVideo=Environment.TickCount64;bool receivedVideo=false;
             try
             {
                 while(Volatile.Read(ref _readerStop)==0)
                 {
                     _ct.ThrowIfCancellationRequested();
-                    if(Environment.TickCount64-lastVideo>=_p.TimeoutSeconds*1000L)throw Fail(NetworkCameraState.Timeout,"no video packets");
-                    _activity.SetInput("av_read_frame");ResetDeadline();long start=Stopwatch.GetTimestamp();int rc=_read(_ctx,_packet);
+                    if(Environment.TickCount64-lastVideo>=(receivedVideo?_packetTimeoutMs:_initialPacketTimeoutMs))throw Fail(NetworkCameraState.Timeout,"no video packets");
+                    _activity.SetInput("av_read_frame");ReadDeadline(lastVideo,receivedVideo);long start=Stopwatch.GetTimestamp();int rc=_read(_ctx,_packet);
                     double readMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                     try
                     {
@@ -546,7 +550,7 @@ internal static class AvFormatNetworkCameraSource
                         Check(rc,"read");var packet=(PacketPrefix*)_packet;
                         if(packet->Stream!=index)continue;
                         if(packet->Size<=0||packet->Size>NetworkCameraSource.MaxFrameBytes||packet->Data==0)throw Fail(NetworkCameraState.Unsupported,"packet size");
-                        long now=Environment.TickCount64;lastVideo=now;
+                        long now=Environment.TickCount64;lastVideo=now;receivedVideo=true;
                         long stamp=packet->Dts!=long.MinValue?packet->Dts:codec=="MJPEG"?packet->Pts:long.MinValue;
                         long time=Timestamp(stamp,timeNum,timeDen,long.MinValue);
                         if((packet->Flags&2)!=0){pipe.Corrupt(now,time);continue;}
@@ -591,6 +595,7 @@ internal static class AvFormatNetworkCameraSource
             else polling.Release();
             long ingress=reuseSnapshot?polling.Ingress:0,decoded=reuseSnapshot?polling.Decoded:0,skipped=reuseSnapshot?polling.Skipped:0;
             long nextReport=reuseSnapshot?polling.NextReport:0,lastVideo=Environment.TickCount64,lastPicture=lastVideo;
+            bool receivedVideo=false,receivedPicture=false;
             bool waitingForKey=codec!="MJPEG";
             var pacer=new DirectVideoClock.Pacer(_p.Fps);
             // Dispose in reverse order: queue (all outstanding packet leases),
@@ -636,11 +641,11 @@ internal static class AvFormatNetworkCameraSource
                     if(pipe is not null)
                     {
                         if(reader!.IsFaulted)reader.GetAwaiter().GetResult();
-                        var stats=pipe.Stats(now);if(stats.LastAt!=0)lastVideo=stats.LastAt;
+                        var stats=pipe.Stats(now);if(stats.LastAt!=0){lastVideo=stats.LastAt;receivedVideo=true;}
                         Report(now);
                     }
-                    if(now-lastVideo>=_p.TimeoutSeconds*1000L)throw Fail(NetworkCameraState.Timeout,"no video packets");
-                    if(now-lastPicture>=_p.TimeoutSeconds*1000L)
+                    if(now-lastVideo>=(receivedVideo?_packetTimeoutMs:_initialPacketTimeoutMs))throw Fail(NetworkCameraState.Timeout,"no video packets");
+                    if(now-lastPicture>=(receivedPicture?_pictureTimeoutMs:_initialPictureTimeoutMs))
                     {
                         if(!setup.NoOutput(active,out bool advanced))throw Fail(NetworkCameraState.Timeout,"no decoded picture");
                         if(advanced){ReleaseDecoder();waitingForKey=codec!="MJPEG";}
@@ -655,7 +660,7 @@ internal static class AvFormatNetworkCameraSource
                     }
                     else
                     {
-                        _activity.SetInput("av_read_frame");ResetDeadline();long readStarted=Stopwatch.GetTimestamp();rc=_read(_ctx,_packet);
+                        _activity.SetInput("av_read_frame");ReadDeadline(lastVideo,receivedVideo);long readStarted=Stopwatch.GetTimestamp();rc=_read(_ctx,_packet);
                         receiveMs=Stopwatch.GetElapsedTime(readStarted).TotalMilliseconds;
                     }
                     try
@@ -671,7 +676,7 @@ internal static class AvFormatNetworkCameraSource
                         if(packet->Stream!=index)continue;
                         if(packet->Size<=0||packet->Size>NetworkCameraSource.MaxFrameBytes||packet->Data==0)throw Fail(NetworkCameraState.Unsupported,"packet size");
                         now=Environment.TickCount64;
-                        if(pipe is null){lastVideo=now;ingress++;Report(now);}
+                        if(pipe is null){lastVideo=now;receivedVideo=true;ingress++;Report(now);}
                         if(item is not null)
                         {
                             if(!pipe!.Current(item.Epoch)){pipe.Discard(item,false);continue;}
@@ -734,7 +739,7 @@ internal static class AvFormatNetworkCameraSource
                         {
                             if(!opened){setup.Opened(active);opened=true;}
                             int pictures=decoder.LastPictures;decoded+=pictures;setup.Decoded(active,revision,pictures);
-                            if(pictures>0)lastPicture=Environment.TickCount64;
+                            if(pictures>0){lastPicture=Environment.TickCount64;receivedPicture=true;}
                             var actual=decoder.DirectShape;
                             if(actual.Width>0&&actual.Height>0&&actual.Bits is 8 or 10)
                             {

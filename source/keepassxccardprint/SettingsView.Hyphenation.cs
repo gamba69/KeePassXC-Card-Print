@@ -135,12 +135,9 @@ public partial class SettingsView
                 continue;
             }
             int index = col;
-            var label = new TextBlock { Text = headers[col] + (_hyphenationSort == col ? (_hyphenationDescending ? " ↓" : " ↑") : ""),
-                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-            var header = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
-            header.Classes.Add("table-sort");
-            ToolTip.SetTip(header, headers[col]);
+            var headerCell = new SortableTableHeader(headers[col]);
+            headerCell.SetSort(_hyphenationSort == col, _hyphenationDescending);
+            var header = headerCell.Button;
             header.Click += (_, _) => { _hyphenationDescending = _hyphenationSort == index && !_hyphenationDescending; _hyphenationSort = index; BuildHyphenationTable(); };
             Cell(heading, header, col);
         }

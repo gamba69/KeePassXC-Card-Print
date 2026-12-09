@@ -19,7 +19,7 @@ internal static class ConfigurationMaintenance
         "cloud-sync-errors.log",
         // Scanner credentials, selection and live decoder setup are machine-local.
         // Keep them in AppData regardless of the selected configuration mode.
-        "scanner-network.dpapi", "scanner-network-selection.txt", "video-live-setup.json"
+        "scanner-network.dpapi", "scanner-network-selection.txt", "video-live-setup.json", "video-optimization-policy.json"
     ];
     internal const int RetainedBackups = 3;
 
