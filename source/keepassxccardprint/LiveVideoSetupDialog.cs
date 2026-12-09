@@ -304,7 +304,15 @@ internal static class LiveVideoSetupDialog
         var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return Setup.Inventory();});
         string key=live?.StoreKey??await Task.Run(()=>Setup.Key(profile,cap));
         var saved=Setup.Saved(key);Setup.Report? offline=saved.FirstOrDefault();
-        var win=CreateWindow(owner,T("Настройка декодирования","Налаштування декодування","Decoder setup"),860,590);
+        var win=CreateWindow(owner,T("Настройка декодирования","Налаштування декодування","Decoder setup"),860,590,580,240);
+        // Fit the actual content instead of reserving the old results-table space.
+        // Bound the auto-sized viewport so the body remains scrollable on small screens.
+        var setupScreen=owner.Screens.ScreenFromWindow(owner)??owner.Screens.Primary;
+        if(setupScreen is not null)
+            win.MaxHeight=Math.Max(win.MinHeight,DialogScreenPolicy.ClientLimit(setupScreen.WorkingArea,setupScreen.Scaling,new Size(24,64)).Height);
+        else win.MaxHeight=win.Height;
+        win.Height=double.NaN;
+        win.SizeToContent=SizeToContent.Height;
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
         var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         Button Action(string label,Icon icon){var b=PrintDialogButtons.Create(label,ActionIconVectors.Create(icon));b.Margin=new Thickness(3,3,0,0);footer.Children.Add(b);return b;}
@@ -312,8 +320,16 @@ internal static class LiveVideoSetupDialog
         var remaining=Action(T("Проверить оставшиеся","Перевірити решту","Test remaining"),Icon.ArrowSync);
         var cancel=Action(T("Отменить тест","Скасувати тест","Cancel test"),Icon.DismissCircle);var apply=Action(T("Применить","Застосувати","Apply"),Icon.Checkmark);var close=Action(T("Закрыть","Закрити","Close"),Icon.Dismiss);
         var progress=new StackPanel{Spacing=3,Margin=new Thickness(0,3,0,3)};DockPanel.SetDock(progress,Dock.Bottom);root.Children.Add(progress);
-        var status=Text();progress.Children.Add(status);
-        var bars=new StackPanel{Spacing=3};progress.Children.Add(bars);
+        var status=Text();status.IsVisible=false;progress.Children.Add(status);
+        var bars=new StackPanel{Spacing=3,IsVisible=false};progress.Children.Add(bars);
+        progress.IsVisible=false;
+        void UpdateProgressVisibility()
+        {
+            status.IsVisible=!string.IsNullOrWhiteSpace(status.Text);
+            progress.IsVisible=status.IsVisible||bars.IsVisible;
+        }
+        status.PropertyChanged+=(_,e)=>{if(e.Property==TextBlock.TextProperty)UpdateProgressVisibility();};
+        bars.PropertyChanged+=(_,e)=>{if(e.Property==Visual.IsVisibleProperty)UpdateProgressVisibility();};
         (ProgressBar,TextBlock) Bar(string label)
         {
             var g=new Grid{ColumnDefinitions=new ColumnDefinitions("110,*,132"),ColumnSpacing=7,Height=20};g.Children.Add(Text(label));
@@ -328,9 +344,8 @@ internal static class LiveVideoSetupDialog
             var time=seconds is double s&&double.IsFinite(s)?TimeSpan.FromSeconds(Math.Clamp(Math.Ceiling(s),0,86400)):TimeSpan.Zero;
             line.Text.Text=$"{p:P0} · "+(seconds.HasValue?$"≈{(int)time.TotalMinutes:00}:{time.Seconds:00}":"—");
         }
-        // A finite details viewport grows with the actual client area, unlike an
-        // expander containing a fixed-height text box in an unbounded stack.
-        // Capture controls stay visible even when the table is scrolled.
+        // Capture controls and the footer remain visible if the content reaches
+        // the screen-height limit and the settings body needs scrolling.
         var source=Text();source.FontWeight=FontWeight.SemiBold;var active=Text();var captureStatus=Text();
         var captureError=Text();captureError.IsVisible=false;
         var header=new StackPanel{Spacing=3};var headerRow=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
@@ -341,7 +356,7 @@ internal static class LiveVideoSetupDialog
         captureActions.Children.Add(capture);captureActions.Children.Add(restart);Grid.SetColumn(captureActions,1);headerRow.Children.Add(captureActions);
         header.Children.Add(headerRow);header.Children.Add(active);header.Children.Add(captureError);
         var headerCard=Card(header);headerCard.Margin=new Thickness(0,0,0,7);DockPanel.SetDock(headerCard,Dock.Top);root.Children.Add(headerCard);
-        var body=new StackPanel{Spacing=7,Margin=new Thickness(0,0,12,0)};root.Children.Add(Scroll(body));
+        var body=new StackPanel{Spacing=7,Margin=new Thickness(0,0,0,7)};root.Children.Add(Scroll(body));
         var streamPicker=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch};VideoDiagnosticsUi.Combo(owner,streamPicker);body.Children.Add(streamPicker);
         var selection=new StackPanel{Spacing=6};
         var primary=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};var reserve=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};

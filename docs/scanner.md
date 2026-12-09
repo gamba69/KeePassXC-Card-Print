@@ -72,7 +72,19 @@ than 500 ms locally; a failed QR scan does not roll the live preview back to its
 older analyzed image. Successful annotations intentionally retain their matching
 image for selection. Original-resolution pixels remain available for recognition.
 Local preview delay measures time from the camera callback (USB) or decoded-frame
-callback (network) to updating the preview, not glass-to-glass latency.
+callback (network) to updating the UI preview image, not glass-to-glass latency.
+A high-resolution monotonic clock measures fractional milliseconds; the metric
+does not include later compositor or display latency.
+
+The video-delay card shows the greater available value of (1) time from the
+compressed video packet returned by av_read_frame to the UI preview update,
+matched to the decoded frame by PTS, and (2) additional presentation lag above
+the best observed offset of the current media timeline. It is not an absolute
+capture-to-screen measurement. The initial transport/camera latency is unknown;
+processing excludes libavformat's internal receive buffers. USB processing starts
+at the camera callback. Unmatched or absent timestamps produce no corresponding
+measurement. The detail table retains processing, relative lag and local preview
+latency. A frozen graph also retains the historical dominant component.
 
 Native SRT drains the socket on a dedicated worker and queues at most 128 batches
 of up to 64 KiB. SRT, RTSP and WebRTC restart on excessive compressed queue age
@@ -182,10 +194,14 @@ The source viewport is on the left. The resizable right sidebar contains source
 settings, hardware controls, a recognition status, five large quality indicators
 with 30-second trend graphs, and the full striped measurement table. The table
 shows latest values and nearest-rank P05/P95. The history is bounded to 30 seconds
-and 360 samples per metric. Missing measurements are not zeros. Only numeric
-telemetry is retained, never image data or QR payloads. Reset clears the history;
-source/page/region or hardware changes reset the comparison. Frozen sources retain
-a snapshot; static sources have no inter-frame change measurement.
+and an emergency limit of 8192 samples per metric, enough for 240 FPS. Graphs
+average samples within display columns only; statistics and measured extrema use
+raw samples. Dashed connections mark intervals longer than four seconds without
+measurements (including possible minimized-window interruptions); no missing data
+is fabricated. Live card readings become unavailable when their samples are stale.
+Only numeric telemetry is retained, never image data or QR payloads. Reset clears
+the history; source/page/region or hardware changes reset the comparison. Frozen
+sources retain a snapshot; static sources have no inter-frame change measurement.
 
 The module size and QR side are estimated in original sensor pixels from finder
 geometry and a sampled or inferred QR matrix dimension. A decoded or geometrically

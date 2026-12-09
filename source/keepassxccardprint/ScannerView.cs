@@ -119,7 +119,7 @@ public sealed class ScannerView : UserControl
     private PendingPreview? _waitingPreview;
     private bool _displayPending;
     private PendingDisplay? _waitingDisplay;
-    private sealed record PendingDisplay(ScannerPixels Pixels,int Generation,int Epoch,long ReceivedAt):IDisposable
+    private sealed record PendingDisplay(ScannerPixels Pixels,int Generation,int Epoch,long ReceivedAt,long ReceivedTimestamp,VideoFrameTiming? Timing=null):IDisposable
     {
         internal SKBitmap? ScaledPreview;
         public void Dispose()
@@ -136,7 +136,7 @@ public sealed class ScannerView : UserControl
     private RecognitionMiss? _waitingMiss;
     private int _appliedRecognitionSequence=-1;
     private int _appliedRecognitionGeneration=-1,_appliedRecognitionEpoch=-1;
-    private sealed record PendingPreview(ScannerPixels? Pixels,byte[]? Bytes,int Generation,int Epoch,long ReceivedAt):IDisposable
+    private sealed record PendingPreview(ScannerPixels? Pixels,byte[]? Bytes,int Generation,int Epoch,long ReceivedAt,long ReceivedTimestamp):IDisposable
     {
         public void Dispose(){Pixels?.Dispose();if(Bytes is not null)CryptographicOperations.ZeroMemory(Bytes);}
     }
@@ -1196,6 +1196,7 @@ public sealed class ScannerView : UserControl
     {
         // Ownership is transferred at callback entry, including failure paths.
         // The ready network image does not need the USB compressed-image mailbox.
+        long receivedTimestamp=System.Diagnostics.Stopwatch.GetTimestamp();
         ScannerPixels owner;
         try{owner=new ScannerPixels(bitmap,releaseOnDispatcher:true);}
         catch{ScannerPixels.ClearAndDispose(bitmap);throw;}
@@ -1215,8 +1216,8 @@ public sealed class ScannerView : UserControl
         // wall-clock admission gate rejects valid 30 fps pictures under jitter.
         // The bounded latest-frame mailboxes handle UI/recognition overload.
         if(!Current(generation,epoch)||_modal||(_busy&&!_keepPreview))return;
-        QueueQuality(new PendingDisplay(owned.Share(),generation,epoch,now));
-        QueuePresentation(new PendingDisplay(owned.Share(),generation,epoch,now));
+        QueueQuality(new PendingDisplay(owned.Share(),generation,epoch,now,receivedTimestamp));
+        QueuePresentation(new PendingDisplay(owned.Share(),generation,epoch,now,receivedTimestamp,sample.Timing));
     }
     private bool ReservePreview(int generation,int epoch,long now)
     {
@@ -1257,8 +1258,8 @@ public sealed class ScannerView : UserControl
         {
             if(!Current(input.Generation,input.Epoch))return;
             // Recognition can start from original Y before any color work.
-            QueueQuality(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt));
-            QueuePresentation(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt));
+            QueueQuality(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt,input.ReceivedTimestamp));
+            QueuePresentation(new PendingDisplay(pixels.Share(),input.Generation,input.Epoch,input.ReceivedAt,input.ReceivedTimestamp));
         }
         finally{pixels.Dispose();FinishPreview();}
     }
@@ -1425,8 +1426,9 @@ public sealed class ScannerView : UserControl
             bool rebuild=!reuse||_shownAnalyzed||_surface.Children.Count==0||_surface.Children[0] is not Image||previous is null||previous.Width!=original.Width||previous.Height!=original.Height;
             _displayPixels?.Dispose();_displayPixels=input.Pixels.Share();_shownAnalyzed=false;
             if(rebuild)RenderSurface();else _surface.Children[0].InvalidateVisual();
-            long delay=Environment.TickCount64-input.ReceivedAt;
-            _dashboard.AddPreviewDelay(delay);
+            long presentedTimestamp=System.Diagnostics.Stopwatch.GetTimestamp();
+            double delay=ScannerPreviewTiming.Milliseconds(input.ReceivedTimestamp,presentedTimestamp);
+            _dashboard.AddPreviewDelay(delay,input.Timing,presentedTimestamp,NetworkLive,input.Generation,input.Epoch);
             if(NetworkLive){_videoPreviewTarget.MarkDisplayed();Volatile.Read(ref _liveSetup)?.Previewed(input.Pixels.AnalysisBitmap);}
             var session=Volatile.Read(ref _videoSession);if(session?.Generation==input.Generation)session.Preview(delay);
             if(first)UpdateControls(); // the existing rate timer refreshes the source summary
@@ -1464,10 +1466,11 @@ public sealed class ScannerView : UserControl
     private bool Current(int generation,int epoch) => _active && _cameraLive && !_frozen && generation == Volatile.Read(ref _generation) && epoch == Volatile.Read(ref _freezeEpoch);
     private void OnCameraFrame(PixelBufferScope scope, int generation)
     {
+        long receivedTimestamp=System.Diagnostics.Stopwatch.GetTimestamp();
         int epoch=Volatile.Read(ref _freezeEpoch);long now=Environment.TickCount64;
         var session=Volatile.Read(ref _videoSession);if(session?.Generation==generation)session.LocalFrame();
         if(!ReservePreview(generation,epoch,now))return;
-        try{QueuePreview(new PendingPreview(null,scope.Buffer.CopyImage(),generation,epoch,now));}catch{}
+        try{QueuePreview(new PendingPreview(null,scope.Buffer.CopyImage(),generation,epoch,now,receivedTimestamp));}catch{}
     }
     private void SampleCamera(ScannerPixels pixels,int generation,int epoch,long receivedAt)
     {

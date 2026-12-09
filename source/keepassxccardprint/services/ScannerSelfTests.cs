@@ -119,8 +119,35 @@ internal static class ScannerSelfTests
             var window=new ScannerMetricWindow();
             for(int i=1;i<=100;i++)window.Add(i,i);
             Require(window.Percentile(.05)==5 && window.Percentile(.95)==95,"rolling percentiles");
+            VideoLatencyClock.Verify();
             window.Add(101,null);Require(window.Count==100,"unknown is not zero");
             window.Trim(30_101);Require(window.Count==0 && window.Percentile(.95) is null,"rolling expiry");
+            foreach(int fps in new[]{30,60,120,240})
+            {
+                window.Clear();
+                for(int i=0;i<fps*30;i++)window.Add(i*1000L/fps,i+1);
+                Require(window.Count==fps*30&&window.Points()[0].Time==0,"full 30-second high-rate telemetry");
+                Require(window.Percentile(.95)==(int)Math.Ceiling(fps*30*.95),"percentiles use raw samples");
+                var plot=ScannerMetricWindow.PlotPoints(window.Points(),30_000,180);
+                Require(plot.Length<=181&&plot.All(p=>!p.GapBefore),"dense graph is reduced without false gaps");
+            }
+            window.Clear();window.Add(1_000,2);window.Add(1_010,4);window.Add(10_000,6);
+            var broken=ScannerMetricWindow.PlotPoints(window.Points(),10_000,100);
+            Require(broken.Length==2&&broken[0].Value==3&&broken[1].GapBefore&&broken[1].Value==6,"missing time is not averaged into samples");
+            Require(window.Recent(14_000)&&!window.Recent(14_001),"stale live reading expires");
+            var hoverPoints=window.Points();
+            Require(ScannerMetricWindow.PickSample(hoverPoints,10_000,1_010,100)?.Value==4,"hover uses the original sample, not the plot average");
+            Require(ScannerMetricWindow.PickSample(hoverPoints,10_000,5_000,100) is null,"hover over a missing interval is unknown");
+            Require(ScannerMetricWindow.PickSample(hoverPoints,10_000,0,100) is null,"hover before the first sample is unknown");
+            Require(ScannerMetricWindow.PickSample(hoverPoints,12_000,12_000,100) is null,"hover after the last sample is unknown");
+            Require(ScannerMetricWindow.PickSample([],10_000,10_000,100) is null,"empty hover history is unknown");
+            Require(ScannerMetricWindow.PickSample(hoverPoints,10_000,1_008,100)?.Value==4,"hover selects the nearest timestamp");
+            window.Add(11_000,9);
+            Require(ScannerMetricWindow.PickSample(hoverPoints,10_000,10_000,100)?.Value==6,"hover snapshot is independent of new measurements");
+            window.Clear();for(int i=0;i<ScannerMetricWindow.MaxSamples+1;i++)window.Add(i,1);
+            Require(window.Count==ScannerMetricWindow.MaxSamples,"telemetry emergency memory bound");
+            long ticks=System.Diagnostics.Stopwatch.Frequency/1000;
+            Require(Math.Abs(ScannerPreviewTiming.Milliseconds(100,100+ticks)-1)<.01,"high-resolution preview timing");
             // Manual crop must exclude the other QR and report original-image geometry.
             var roi=new ScannerSearchRegion(0,0,(float)(image.Width+16)/multi.Width,1);
             hits=ScannerDecoder.Decode(multi,ScannerSensitivity.Maximum,false,0,out var roiDiagnostics,selection:roi);

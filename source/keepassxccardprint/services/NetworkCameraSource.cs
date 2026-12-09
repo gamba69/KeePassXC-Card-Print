@@ -10,7 +10,7 @@ using SkiaSharp;
 namespace KeePassXCCardPrint.Services;
 
 internal enum NetworkCameraState { Connecting, Receiving, Retrying, Stopped, Authentication, Certificate, DecoderMissing, SystemCodecMissing, VideoInitializationFailed, VideoDecodeFailed, Unsupported, Timeout, Error }
-internal sealed record NetworkCameraSample(int Bytes, double ReceiveMs, double? IntervalMs, double? Fps, double? Kbps, int Reconnects, string Format, bool Tls, int Width, int Height, double? DecodeMs=null);
+internal sealed record NetworkCameraSample(int Bytes, double ReceiveMs, double? IntervalMs, double? Fps, double? Kbps, int Reconnects, string Format, bool Tls, int Width, int Height, double? DecodeMs=null,VideoFrameTiming? Timing=null);
 internal sealed class NetworkCameraException(NetworkCameraState state,string detail="") : IOException { internal NetworkCameraState State { get; } = state; internal string Detail { get; } = detail; internal string? RejectedHttpsLeafPin { get; init; } }
 
 internal static class NetworkCameraSource
@@ -42,7 +42,7 @@ internal static class NetworkCameraSource
             var watch = Stopwatch.StartNew();
             try
             {
-                bool Emit(SKBitmap bitmap, int payloadBytes, string format, double elapsed, double? decodeMs)
+                bool Emit(SKBitmap bitmap, int payloadBytes, string format, double elapsed, double? decodeMs, VideoFrameTiming timing)
                 {
                     bool handedOff = false;
                     try
@@ -58,7 +58,7 @@ internal static class NetworkCameraSource
                         received = true;
                         // Native SRT requires matching encryption, but libavformat does not
                         // expose receive KM state. Keep the existing real-secret gate fail-closed.
-                        var sample=new NetworkCameraSample(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,tls,w,h,decodeMs);
+                        var sample=new NetworkCameraSample(payloadBytes,elapsed,interval,fps,kbps,reconnects,format,tls,w,h,decodeMs,timing);
                         journal?.Frame(sample);
                         // The callback owns the bitmap from entry, including exceptional exits.
                         // Disposing it here after a callback error can destroy a queued frame.

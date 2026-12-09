@@ -1,5 +1,22 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <ControlTheme x:Key="KpTableSortTheme" TargetType="Button">
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent">
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Background="Transparent" BorderThickness="0"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Padding="{TemplateBinding Padding}"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </Styles.Resources>
   <!-- One compact desktop style for both palette variants; DynamicResource keeps
        every surface synchronized when Light -> Dark -> Light is selected. -->
   <Style Selector="Window">
@@ -489,44 +506,34 @@
   <Style Selector="Border.hyphenation-row:pointerover">
     <Setter Property="Background" Value="{DynamicResource KpRowHoverBrush}" />
   </Style>
-  <!-- Flat, shared sortable header. The template contains no state-dependent
-       chrome. Preserve Button keyboard activation and automation semantics. -->
+  <!-- Header cells are text actions, not toolbar buttons. Hover changes only
+       the text; the sort glyph is the sole persistent sort indicator. -->
   <Style Selector="Button.table-sort">
+    <Setter Property="Theme" Value="{StaticResource KpTableSortTheme}" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="MinWidth" Value="0" />
     <Setter Property="Padding" Value="0" />
-    <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="0" />
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="FocusAdorner" Value="{x:Null}" />
     <Setter Property="Cursor" Value="Hand" />
-    <Setter Property="Template">
-      <ControlTemplate>
-        <ContentPresenter Name="PART_ContentPresenter"
-                          Background="Transparent" BorderThickness="0"
-                          Content="{TemplateBinding Content}"
-                          ContentTemplate="{TemplateBinding ContentTemplate}"
-                          Padding="{TemplateBinding Padding}"
-                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-      </ControlTemplate>
-    </Setter>
   </Style>
-  <Style Selector="Button.table-sort:pointerover">
+  <Style Selector="Button.table-sort:disabled /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
-  <Style Selector="Button.table-sort:pressed">
-    <Setter Property="Background" Value="Transparent" />
+  <Style Selector="TextBlock.table-sort-label">
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="Button.table-sort:pointerover TextBlock.table-sort-label">
-    <Setter Property="Foreground" Value="{DynamicResource KpHeaderSubtleBrush}" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="TextDecorations" Value="Underline" />
   </Style>
   <Style Selector="Button.table-sort:pressed TextBlock.table-sort-label">
-    <Setter Property="Foreground" Value="{DynamicResource KpHeaderSubtleBrush}" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="TextDecorations" Value="Underline" />
   </Style>
   <Style Selector="Button.table-sort:focus-visible TextBlock.table-sort-label">
-    <Setter Property="Foreground" Value="{DynamicResource KpHeaderSubtleBrush}" />
+    <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="TextDecorations" Value="Underline" />
   </Style>
   <Style Selector="Border.table-row">
@@ -537,7 +544,7 @@
   </Style>
   <Style Selector="Border.table-header">
     <Setter Property="Height" Value="27" />
-    <Setter Property="Background" Value="{DynamicResource KpButtonBrush}" />
+    <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
     <Setter Property="BorderBrush" Value="{DynamicResource KpBorderBrush}" />
   </Style>

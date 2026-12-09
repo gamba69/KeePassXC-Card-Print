@@ -23,17 +23,19 @@ internal sealed class SortableTableHeader
         };
         var label=new TextBlock
         {
-            Text=title,FontSize=11,FontWeight=FontWeight.SemiBold,
+            Text=title,FontSize=11,
             TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,
             TextAlignment=numeric?TextAlignment.Right:TextAlignment.Left,
             VerticalAlignment=VerticalAlignment.Center
         };
-        label.Classes.Add("table-sort-label");content.Children.Add(label);
+        label.Classes.Add("table-sort-label");Grid.SetColumn(label,0);content.Children.Add(label);
         _arrow=ActionIconVectors.Create(Icon.ChevronUp,12);
         _arrow.Opacity=0;_arrow.IsHitTestVisible=false;
         Grid.SetColumn(_arrow,1);content.Children.Add(_arrow);
         Button=new Button
         {
+            // Local transparent chrome is immune to the global Button hover/pressed styles.
+            Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,BorderThickness=new Avalonia.Thickness(0),
             Content=content,HorizontalAlignment=HorizontalAlignment.Stretch,
             VerticalAlignment=VerticalAlignment.Stretch,
             HorizontalContentAlignment=HorizontalAlignment.Stretch,
@@ -41,6 +43,7 @@ internal sealed class SortableTableHeader
         };
         Button.Classes.Add("table-sort");
         Avalonia.Automation.AutomationProperties.SetName(Button,title);
+        ToolTip.SetTip(Button,title);
     }
 
     internal void SetSort(bool active,bool descending)

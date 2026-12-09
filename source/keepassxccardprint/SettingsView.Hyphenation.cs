@@ -131,6 +131,7 @@ public partial class SettingsView
             if (col == 7)
             {
                 Cell(heading, new TextBlock { Text = headers[col], VerticalAlignment = VerticalAlignment.Center,
+                    FontSize = 11, FontWeight = Avalonia.Media.FontWeight.SemiBold,
                     TextTrimming = TextTrimming.CharacterEllipsis }, col);
                 continue;
             }

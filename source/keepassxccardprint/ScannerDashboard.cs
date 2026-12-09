@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FluentIcons.Common;
@@ -13,7 +14,7 @@ internal sealed class ScannerDashboard : StackPanel
     private enum Grade { Unknown, Poor, Fair, Good }
     private enum Metric { Module, Detail, Contrast, Light, Change, Side, Modules, QrLight, QrEdge,
         AreaDetail, AreaContrast, AreaLight, AreaEdge, FrameDetail, FrameContrast, FrameLight, FrameEdge, Dark, Bright, Attempts, DecodeMs,
-        Finders, Located, Decoded, Eligible, Invalid, Burst, SelectedDetail, RawModule, DecoderDetail, DecoderContrast, NetFps, NetKbps, NetReceive, VideoDecodeMs, NetInterval, NetBytes, NetRetries, PreviewDelay, RecognitionFps, PreviewFps }
+        Finders, Located, Decoded, Eligible, Invalid, Burst, SelectedDetail, RawModule, DecoderDetail, DecoderContrast, NetFps, NetKbps, NetReceive, VideoDecodeMs, NetInterval, NetBytes, NetRetries, PreviewDelay, RecognitionFps, PreviewFps, VideoDelay, VideoProcessing, VideoLag }
     private sealed record Definition(Metric Id,string Ru,string Uk,string En,string Unit,double GraphMax,
         Func<double,Grade>? Evaluate = null,bool Main = false);
     private static Grade High(double v,double bad,double good) => v<bad?Grade.Poor:v<good?Grade.Fair:Grade.Good;
@@ -61,13 +62,18 @@ internal sealed class ScannerDashboard : StackPanel
         new(Metric.NetInterval,"Сеть: интервал кадров","Мережа: інтервал кадрів","Network: frame interval","ms",0),
         new(Metric.NetBytes,"Размер пакета / кадра","Розмір пакета / кадру","Packet / frame size","MiB",0),
         new(Metric.NetRetries,"Сеть: переподключения","Мережа: перепідключення","Network: reconnects","",0),
-        new(Metric.PreviewDelay,"Задержка предпросмотра","Затримка попереднього перегляду","Local preview delay","ms",250)
+        new(Metric.PreviewDelay,"Задержка предпросмотра","Затримка попереднього перегляду","Local preview delay","ms",250),
+        new(Metric.VideoDelay,"Задержка видео","Затримка відео","Video delay","ms",500),
+        new(Metric.VideoProcessing,"Видео: обработка","Відео: обробка","Video: processing","ms",500),
+        new(Metric.VideoLag,"Видео: отставание","Відео: відставання","Video: relative lag","ms",500)
     ];
     private sealed class Entry(Definition definition)
     {
         internal Definition Def=definition;
         internal ScannerMetricWindow Window=new();
         internal double? Value;
+        internal double? DisplayValue;
+        internal ScannerMetricWindow? Dominance;
         internal TextBlock Name=new(){TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,FontSize=11};
         internal TextBlock Current=new(){FontSize=11,HorizontalAlignment=HorizontalAlignment.Right};
         internal TextBlock P05=new(){FontSize=11,HorizontalAlignment=HorizontalAlignment.Right};
@@ -97,14 +103,16 @@ internal sealed class ScannerDashboard : StackPanel
     private Metric[] _shownMetrics=[];
     private Metric[] _shownCards=[];
     private bool _camera=true,_network;
-    private static readonly Metric[] LiveCards=[Metric.NetFps,Metric.PreviewFps,Metric.RecognitionFps,Metric.PreviewDelay,
+    private readonly VideoLatencyClock _latencyClock=new();
+    private int _videoDominant;
+    private static readonly Metric[] LiveCards=[Metric.NetFps,Metric.PreviewFps,Metric.RecognitionFps,Metric.VideoDelay,
         Metric.Light,Metric.FrameContrast,Metric.FrameDetail,Metric.Change];
     private static readonly Metric[] StaticCards=[Metric.Light,Metric.FrameContrast,Metric.FrameDetail,Metric.DecodeMs];
     // Schema depends on source type and the explicit details switch, never on measurements.
     private static readonly Metric[] FrameRows=[Metric.FrameDetail,Metric.FrameContrast,Metric.Light,Metric.FrameEdge,Metric.Dark,Metric.Bright];
     private static readonly Metric[] ScanRows=[Metric.Attempts,Metric.DecodeMs,Metric.Finders,Metric.Located,Metric.Decoded,Metric.Eligible,Metric.Invalid];
-    private static readonly Metric[] CameraRows=[Metric.NetFps,Metric.PreviewFps,Metric.RecognitionFps,Metric.PreviewDelay,Metric.Change];
-    private static readonly Metric[] NetworkRows=[Metric.NetKbps,Metric.NetReceive,Metric.VideoDecodeMs,Metric.NetInterval,Metric.NetBytes,Metric.NetRetries];
+    private static readonly Metric[] CameraRows=[Metric.NetFps,Metric.PreviewFps,Metric.RecognitionFps,Metric.VideoProcessing,Metric.PreviewDelay,Metric.Change];
+    private static readonly Metric[] NetworkRows=[Metric.VideoLag,Metric.NetKbps,Metric.NetReceive,Metric.VideoDecodeMs,Metric.NetInterval,Metric.NetBytes,Metric.NetRetries];
     private static readonly Metric[] ExtraRows=[Metric.AreaDetail,Metric.AreaContrast,Metric.AreaLight,Metric.AreaEdge,Metric.Burst,Metric.SelectedDetail,Metric.RawModule,Metric.DecoderDetail,Metric.DecoderContrast];
     private ScanDiagnostics? _completed;
     private ScannerImageQuality? _frame;
@@ -116,7 +124,7 @@ internal sealed class ScannerDashboard : StackPanel
     {Grade.Poor=>"#D65050",Grade.Fair=>"#C58A24",Grade.Good=>"#299B68",_=>"#929AA4"}));
     private static string GradeText(Grade grade)=>grade switch
     {Grade.Poor=>T("Плохо","Погано","Poor"),Grade.Fair=>T("Погранично","Гранично","Marginal"),Grade.Good=>T("Хорошо","Добре","Good"),_=>T("Нет оценки","Немає оцінки","Unknown")};
-    private static string Number(double? value,Definition def)=>value is double v ? (def.Id==Metric.NetBytes?(v/(1024*1024)).ToString("F2"):def.Id is Metric.Module or Metric.Detail or Metric.Change or Metric.FrameDetail or Metric.FrameEdge or Metric.QrEdge or Metric.SelectedDetail or Metric.RawModule or Metric.DecoderDetail or Metric.AreaDetail or Metric.AreaEdge or Metric.NetFps or Metric.RecognitionFps or Metric.PreviewFps ? v.ToString("F1") : v.ToString("F0")) : "—";
+    private static string Number(double? value,Definition def)=>value is double v ? (def.Id is Metric.PreviewDelay or Metric.VideoDelay or Metric.VideoProcessing or Metric.VideoLag?(v is >0 and <.01?"<0.01":v.ToString(v<1?"F2":"F1")):def.Id==Metric.NetBytes?(v/(1024*1024)).ToString("F2"):def.Id is Metric.Module or Metric.Detail or Metric.Change or Metric.FrameDetail or Metric.FrameEdge or Metric.QrEdge or Metric.SelectedDetail or Metric.RawModule or Metric.DecoderDetail or Metric.AreaDetail or Metric.AreaEdge or Metric.NetFps or Metric.RecognitionFps or Metric.PreviewFps ? v.ToString("F1") : v.ToString("F0")) : "—";
     private static Grade Rate(Entry e,double? v)=>v is double n&&e.Def.Evaluate is { } f?f(n):Grade.Unknown;
     internal ScannerDashboard(TextBlock progress)
     {
@@ -136,7 +144,9 @@ internal sealed class ScannerDashboard : StackPanel
             e.Large.Height=24;e.Large.TextWrapping=TextWrapping.NoWrap;e.Large.TextTrimming=TextTrimming.CharacterEllipsis;
             e.Rating.Height=16;e.Rating.TextWrapping=TextWrapping.NoWrap;e.Rating.TextTrimming=TextTrimming.CharacterEllipsis;
             content.Children.Add(e.Title);content.Children.Add(e.Large);content.Children.Add(e.Rating);
-            e.Graph=new Sparkline{Height=32,Scale=e.Def.GraphMax};content.Children.Add(e.Graph);
+            var graph=new Sparkline{Height=32,Scale=e.Def.GraphMax};e.Graph=graph;
+            graph.InspectionChanged+=()=>{if(graph.IsInspecting)UpdateCardReading(e);else Refresh(true);};
+            content.Children.Add(graph);
             e.GraphRange=new TextBlock{FontSize=10,Height=14,TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,Foreground=new SolidColorBrush(Color.Parse("#929AA4"))};content.Children.Add(e.GraphRange);
             var card=new Border{Padding=new Thickness(5),Child=content};card.Classes.Add("settings-card");e.Card=card;_cards.Children.Add(card);
         }
@@ -164,7 +174,7 @@ internal sealed class ScannerDashboard : StackPanel
             _cards.ColumnDefinitions=new ColumnDefinitions(string.Join(",",Enumerable.Repeat("*",columns)));
             _cards.RowDefinitions.Clear();
             for(int i=0;i<cards.Length/columns;i++)_cards.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-            foreach(var e in _entries.Values)if(e.Card is { } card)card.IsVisible=false;
+            foreach(var e in _entries.Values)if(e.Card is { } card){e.Graph?.CancelInspection();card.IsVisible=false;}
             for(int i=0;i<cards.Length;i++)
             {
                 var card=_entries[cards[i]].Card!;card.IsVisible=true;
@@ -267,8 +277,19 @@ internal sealed class ScannerDashboard : StackPanel
         Set(Metric.Burst,burst>0?burst:null,now,true);Set(Metric.SelectedDetail,selected?.Detail,now,true);
         Set(Metric.RawModule,d.ModulePixels>0?d.ModulePixels:null,now,true);Set(Metric.DecoderDetail,d.Sharpness,now,true);Set(Metric.DecoderContrast,d.Contrast,now,true);Refresh(true);
     }
-    internal void AddPreviewDelay(long delayMs)
-    {Set(Metric.PreviewDelay,Math.Max(0,delayMs),Environment.TickCount64,true);Refresh(false);}
+    internal void AddPreviewDelay(double delayMs,VideoFrameTiming? timing,long presented,bool network,int generation,int epoch)
+    {
+        long now=Environment.TickCount64;
+        double? preview=VideoLatencyClock.Valid(delayMs);
+        var (processing,lag)=network?_latencyClock.Measure(timing,presented,generation,epoch):(preview,(double?)null);
+        Set(Metric.PreviewDelay,preview,now,true);
+        Set(Metric.VideoProcessing,processing,now,true);
+        Set(Metric.VideoLag,lag,now,true);
+        var (maximum,kind)=VideoLatencyClock.Maximum(processing,lag);_videoDominant=kind;
+        Set(Metric.VideoDelay,maximum,now,true);
+        var entry=_entries[Metric.VideoDelay];(entry.Dominance??=new ScannerMetricWindow()).Add(now,maximum.HasValue?kind:null);
+        Refresh(false);
+    }
     internal void AddVideoRates(double receive,double recognition,double preview)
     {
         long now=Environment.TickCount64;Set(Metric.NetFps,receive,now,true);Set(Metric.RecognitionFps,recognition,now,true);Set(Metric.PreviewFps,preview,now,true);Refresh(false);
@@ -278,8 +299,8 @@ internal sealed class ScannerDashboard : StackPanel
         long now=Environment.TickCount64;Set(Metric.NetKbps,sample.Kbps,now,true);Set(Metric.NetReceive,sample.ReceiveMs,now,true);
         Set(Metric.VideoDecodeMs,sample.DecodeMs,now,true);Set(Metric.NetInterval,sample.IntervalMs,now,true);Set(Metric.NetBytes,sample.Bytes,now,true);Set(Metric.NetRetries,sample.Reconnects,now,true);Refresh(false);
     }
-    internal void ResetHistory(){foreach(var e in _entries.Values)e.Window.Clear();Refresh(true);}
-    internal void Clear(){_completed=null;_frame=null;foreach(var e in _entries.Values)e.Value=null;ResetHistory();}
+    internal void ResetHistory(){foreach(var e in _entries.Values){e.Graph?.CancelInspection();e.Window.Clear();e.Dominance?.Clear();}Refresh(true);}
+    internal void Clear(){_latencyClock.Reset();_videoDominant=0;_completed=null;_frame=null;foreach(var e in _entries.Values)e.Value=null;ResetHistory();}
     internal void FilterChanged(int eligible,int invalid){Set(Metric.Eligible,_completed is null?null:eligible,0,false);Set(Metric.Invalid,_completed is null?null:invalid,0,false);Refresh(true);}
     internal void Refresh(bool force)
     {
@@ -287,9 +308,11 @@ internal sealed class ScannerDashboard : StackPanel
         foreach(var e in _entries.Values)
         {
             // Frozen/static sources retain the snapshot; a live history is strictly rolling.
-            if(_live&&!_frozen)e.Window.Trim(now);
-            var grade=Rate(e,e.Value);var brush=ColorFor(grade);
-            e.Current.Text=Number(e.Value,e.Def);if(e.Def.Evaluate is null&&e.Value.HasValue)e.Current.ClearValue(TextBlock.ForegroundProperty);else e.Current.Foreground=brush;
+            if(_live&&!_frozen){e.Window.Trim(now);e.Dominance?.Trim(now);}
+            // Do not report an old displayed frame as a current live measurement.
+            double? current=_live&&!_frozen&&(LiveCards.Contains(e.Def.Id)||e.Def.Id is Metric.VideoProcessing or Metric.VideoLag or Metric.PreviewDelay)&&!e.Window.Recent(now)?null:e.Value;
+            var grade=Rate(e,current);var brush=ColorFor(grade);
+            e.Current.Text=Number(current,e.Def);if(e.Def.Evaluate is null&&current.HasValue)e.Current.ClearValue(TextBlock.ForegroundProperty);else e.Current.Foreground=brush;
             var p05=e.Window.Percentile(.05);var p95=e.Window.Percentile(.95);
             e.P05.Text=Number(p05,e.Def);e.P95.Text=Number(p95,e.Def);
             if(e.Def.Evaluate is null&&p05.HasValue)e.P05.ClearValue(TextBlock.ForegroundProperty);else e.P05.Foreground=ColorFor(Rate(e,p05));
@@ -299,22 +322,12 @@ internal sealed class ScannerDashboard : StackPanel
                 var display=e;
                 e.Title.Text=T(display.Def.Ru,display.Def.Uk,display.Def.En);
                 ToolTip.SetTip(e.Title,e.Title.Text);
-                var displayGrade=Rate(display,display.Value);var displayBrush=ColorFor(displayGrade);
-                e.Large.Text=Number(display.Value,display.Def)+(display.Value.HasValue&&display.Def.Unit.Length>0?" "+display.Def.Unit:"");e.Large.Foreground=displayBrush;
-                e.Rating.Text=display.Def.Evaluate is null?"":GradeText(displayGrade);e.Rating.Foreground=displayBrush;
-                if(display.Def.Evaluate is null&&display.Value.HasValue)e.Large.ClearValue(TextBlock.ForegroundProperty);
-                if(display.Def.Id==Metric.FrameDetail&&display.Value.HasValue)
-                {
-                    e.Large.ClearValue(TextBlock.ForegroundProperty);
-                    e.Rating.Text=T("Зависит от сцены","Залежить від сцени","Scene-dependent");
-                    ToolTip.SetTip(e.Title,T("Перепады яркости по всему кадру зависят от содержимого. Это не самостоятельная оценка фокуса или смаза.","Перепади яскравості всього кадру залежать від вмісту. Це не самостійна оцінка фокуса або розмиття.","Whole-frame intensity changes depend on scene content; this alone does not measure focus or blur."));
-                }
-                if(display.Def.Id==Metric.DecodeMs&&display.Value.HasValue)
-                {
-                    e.Large.ClearValue(TextBlock.ForegroundProperty);e.Rating.Text="";
-                }
-                graph.Set(display.Window.Points(),now,displayGrade==Grade.Unknown?new SolidColorBrush(Color.Parse("#6489BB")):displayBrush,_live&&!_frozen);
-                if(e.GraphRange is { } axis)axis.Text=graph.RangeLabel;
+                if(display.Def.Id==Metric.VideoDelay)
+                    ToolTip.SetTip(e.Title,T("Максимум обработки (от демультиплексора/USB callback до обновления превью) и дополнительного отставания по PTS. Не полная задержка от захвата.","Максимум обробки (від демультиплексора/USB callback до оновлення прев’ю) і додаткового відставання за PTS. Не повна затримка від захоплення.","Maximum of processing (demux/USB callback to preview update) and additional PTS lag. Not absolute capture latency."));
+                e.DisplayValue=current;
+                var displayGrade=Rate(e,current);
+                graph.Set(e.Window.Points(),now,displayGrade==Grade.Unknown?new SolidColorBrush(Color.Parse("#6489BB")):ColorFor(displayGrade),_live&&!_frozen,e.Dominance?.Points());
+                UpdateCardReading(e);
             }
         }
         var q=_completed?.Qr;var tips=new List<string>();
@@ -343,59 +356,127 @@ internal sealed class ScannerDashboard : StackPanel
         ToolTip.SetTip(_windowLabel,T("Размер модуля в исходных пикселях, без цифрового увеличения. Стоп-кадр сохраняет статистику.","Розмір модуля у вихідних пікселях, без цифрового збільшення. Стоп-кадр зберігає статистику.","Module size in original pixels, without digital zoom. Freeze retains statistics."));
         _windowLabel.Text=T("Последние 30 с · Сейчас / P₀₅ / P₉₅","Останні 30 с · Зараз / P₀₅ / P₉₅","Last 30 s · Now / P05 / P95")+" · "+T("Кадров / поисков","Кадрів / пошуків","Frames / scans")+$": {_entries[Metric.FrameDetail].Window.Count} / {_entries[Metric.Attempts].Window.Count}";
     }
+    // Inspection changes only the large value and rating of this card. The
+    // measurement table, rolling windows and other cards remain live.
+    private void UpdateCardReading(Entry e)
+    {
+        if(e.Graph is not { } graph)return;
+        double? value=graph.IsInspecting?graph.SelectedSample?.Value:e.DisplayValue;
+        var grade=Rate(e,value);var brush=ColorFor(grade);
+        e.Large.Text=Number(value,e.Def)+(value.HasValue&&e.Def.Unit.Length>0?" "+e.Def.Unit:"");
+        e.Large.Foreground=brush;
+        if(e.Def.Evaluate is null&&value.HasValue)e.Large.ClearValue(TextBlock.ForegroundProperty);
+        e.Rating.Foreground=brush;
+        e.Rating.Text=e.Def.Evaluate is null?"":GradeText(grade);
+        if(e.Def.Id==Metric.VideoDelay&&value.HasValue)
+        {
+            int kind=graph.IsInspecting?graph.SelectedKind:_videoDominant;
+            e.Rating.Text=kind==2?T("Отставание потока","Відставання потоку","Stream lag"):
+                kind==1?T("Обработка","Обробка","Processing"):"";
+        }
+        if(e.Def.Id==Metric.FrameDetail&&value.HasValue)
+        {
+            e.Large.ClearValue(TextBlock.ForegroundProperty);
+            e.Rating.Text=T("Зависит от сцены","Залежить від сцени","Scene-dependent");
+            ToolTip.SetTip(e.Title,T("Перепады яркости по всему кадру зависят от содержимого. Это не самостоятельная оценка фокуса или смаза.","Перепади яскравості всього кадру залежать від вмісту. Це не самостійна оцінка фокуса або розмиття.","Whole-frame intensity changes depend on scene content; this alone does not measure focus or blur."));
+        }
+        if(graph.IsInspecting&&!value.HasValue)e.Rating.Text=T("Нет данных","Немає даних","No data");
+        if(e.GraphRange is { } axis)axis.Text=graph.IsInspecting?graph.InspectionLabel:graph.RangeLabel;
+    }
     private sealed class Sparkline : Control
     {
         private (long Time,double Value)[] _points=[];private long _right;private IBrush _brush=Brushes.Gray;
         private double _low,_high=1;
+        private long _cursorTime;
+        internal bool IsInspecting {get;private set;}
+        internal (long Time,double Value)? SelectedSample {get;private set;}
+        private (long Time,double Value)[] _kinds=[];
+        internal int SelectedKind
+        {
+            get
+            {
+                if(SelectedSample is not { } sample||_kinds.Length!=_points.Length)return 0;
+                int i=Array.FindLastIndex(_points,p=>p==sample);
+                return i>=0&&_kinds[i].Time==sample.Time?(int)_kinds[i].Value:0;
+            }
+        }
+        internal event Action? InspectionChanged;
+        internal string InspectionLabel=>T("История","Історія","History")+" · −"+
+            ((_right-(SelectedSample?.Time??_cursorTime))/1000d).ToString("0.0")+" "+T("с","с","s");
+        internal Sparkline()
+        {
+            PointerEntered+=(_,e)=>Inspect(e.GetPosition(this).X);
+            PointerMoved+=(_,e)=>Inspect(e.GetPosition(this).X);
+            PointerExited+=(_,_)=>{if(IsInspecting){CancelInspection();InspectionChanged?.Invoke();}};
+        }
+        private void Inspect(double x)
+        {
+            double width=Bounds.Width-4;if(width<=0)return;
+            IsInspecting=true;
+            // Keep this graph's numeric snapshot and right-hand timestamp fixed
+            // until exit. A stationary pointer must not drift through history.
+            _cursorTime=_right-(long)Math.Round(ScannerMetricWindow.WindowMs*(1-Math.Clamp((x-2)/width,0,1)));
+            long tolerance=(long)Math.Clamp(ScannerMetricWindow.WindowMs*2/width,1,500);
+            SelectedSample=ScannerMetricWindow.PickSample(_points,_right,_cursorTime,tolerance);
+            ToolTip.SetTip(this,null);
+            InvalidateVisual();InspectionChanged?.Invoke();
+        }
+        internal void CancelInspection()
+        {
+            IsInspecting=false;SelectedSample=null;InvalidateVisual();
+        }
         internal double Scale=1;
         internal string RangeLabel {get;private set;}="—";
-        internal void Set((long Time,double Value)[] points,long now,IBrush brush,bool rolling)
+        private static string RangeNumber(double v)=>v is >0 and <.01?"<0.01":v.ToString("0.##");
+        internal void Set((long Time,double Value)[] points,long now,IBrush brush,bool rolling,(long Time,double Value)[]? kinds=null)
         {
+            if(IsInspecting)return;
+            _kinds=kinds??[];
             _points=points;_right=rolling||points.Length==0?now:points[^1].Time;_brush=brush;
             double min=double.PositiveInfinity,max=double.NegativeInfinity;
             foreach(var p in points)if(p.Time<=_right&&_right-p.Time<=ScannerMetricWindow.WindowMs&&double.IsFinite(p.Value)){min=Math.Min(min,p.Value);max=Math.Max(max,p.Value);}
             if(double.IsFinite(min)&&double.IsFinite(max))
             {
-                // A bounded local scale reveals real variation without magnifying numerical noise.
-                double span=Math.Max(Math.Max(1,Scale*.06),Math.Max(Math.Abs(min),Math.Abs(max))*.03);
+                // Keep a modest margin, without forcing a zero baseline on small positive delays.
+                double span=Math.Max(.1,Math.Max(Math.Abs(min),Math.Abs(max))*.05);
                 double margin=Math.Max(span,(max-min)*.2)/2;
                 _low=Math.Max(0,min-margin);_high=Math.Max(max+margin,_low+span);
-                RangeLabel=$"{_low:0.#} – {_high:0.#}";
+                RangeLabel=$"{RangeNumber(min)} – {RangeNumber(max)}";
             }
             else{_low=0;_high=Math.Max(1,Scale);RangeLabel="—";}
-            ToolTip.SetTip(this,T("Последние 30 с; локальная шкала: ","Останні 30 с; локальна шкала: ","Last 30 s; local axis: ")+RangeLabel);
+            ToolTip.SetTip(this,T("30 с; фактические минимум–максимум. Пунктир — нет измерений.","30 с; фактичні мінімум–максимум. Пунктир — немає вимірювань.","30 s; measured minimum–maximum. Dashed line: no measurements."));
             InvalidateVisual();
         }
         public override void Render(DrawingContext context)
         {
             base.Render(context);double w=Bounds.Width,h=Bounds.Height;if(w<5||h<5)return;
+            // Transparent geometry makes the entire plot, not just its strokes,
+            // a pointer hit target (including missing-data regions).
+            context.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,w,h));
             var guide=new Pen(new SolidColorBrush(Color.FromArgb(45,128,145,165)),1);
             foreach(double level in new[]{.2,.5,.8})context.DrawLine(guide,new Point(0,h*level),new Point(w,h*level));
-            var color=_brush is ISolidColorBrush solid?solid.Color:Color.Parse("#6489BB");
-            var fill=new SolidColorBrush(Color.FromArgb(42,color.R,color.G,color.B));
-            var pen=new Pen(_brush,1.8);Point? last=null;long previousTime=0;
-            var line=new StreamGeometry();var area=new StreamGeometry();
-            using(var stroke=line.Open())using(var shade=area.Open())
+            var pen=new Pen(_brush,1.5);
+            var gapPen=new Pen(new SolidColorBrush(Color.FromArgb(150,146,154,164)),1,DashStyle.Dash);
+            Point Position(long time,double value)=>new(2+(w-4)*(1-(_right-time)/(double)ScannerMetricWindow.WindowMs),
+                2+(h-4)*(1-Math.Clamp((value-_low)/(_high-_low),0,1)));
+            Point? last=null;
+            foreach(var p in ScannerMetricWindow.PlotPoints(_points,_right,(int)Math.Max(1,w-4)))
             {
-                bool open=false;
-                void EndSegment()
-                {
-                    if(!open||last is not { } end)return;
-                    stroke.EndFigure(false);shade.LineTo(new Point(end.X,h-2));shade.EndFigure(true);open=false;
-                }
-                foreach(var p in _points)
-                {
-                    double x=2+(w-4)*(1-(_right-p.Time)/(double)ScannerMetricWindow.WindowMs);
-                    if(x<2||x>w-2){EndSegment();continue;}
-                    var next=new Point(x,2+(h-4)*(1-Math.Clamp((p.Value-_low)/(_high-_low),0,1)));
-                    if(!open||p.Time-previousTime>4000)
-                    {EndSegment();stroke.BeginFigure(next,false);shade.BeginFigure(new Point(x,h-2),true);shade.LineTo(next);open=true;}
-                    else{stroke.LineTo(next);shade.LineTo(next);}
-                    last=next;previousTime=p.Time;
-                }
-                EndSegment();
+                var next=Position(p.Time,p.Value);
+                if(last is { } previous)context.DrawLine(p.GapBefore?gapPen:pen,previous,next);
+                if(last is null||p.GapBefore)context.DrawEllipse(_brush,null,next,1.5,1.5);
+                last=next;
             }
-            if(last is { } end){context.DrawGeometry(fill,null,area);context.DrawGeometry(null,pen,line);context.DrawEllipse(_brush,null,end,2.2,2.2);}
+            if(last is { } end)context.DrawEllipse(_brush,null,end,2,2);
+            if(IsInspecting)
+            {
+                var selected=SelectedSample;
+                double x=Position(selected?.Time??_cursorTime,_low).X;
+                var cursor=new Pen(new SolidColorBrush(Color.FromArgb(210,146,154,164)),1);
+                context.DrawLine(cursor,new Point(x,1),new Point(x,h-1));
+                if(selected is { } sample)
+                    context.DrawEllipse(_brush,cursor,Position(sample.Time,sample.Value),3,3);
+            }
         }
     }
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## [12.2.69] - 2026-12-09
+
+- Show one video-delay card using the maximum of measured demux-to-preview processing time and relative presentation lag; retain all three individual timings in the measurement table. Match native decoder output to ingress PTS, reset timeline on discontinuities, and preserve the dominant component during historical graph inspection. Missing measurements stay unknown; this is not absolute capture-to-screen latency.
+
+## [12.2.68] - 2026-12-09
+
+- Inspect individual scanner trend graphs by hovering: freeze the graph snapshot, show the nearest original measurement and its time, mark the selection, and resume live display on exit without interrupting statistics. Missing data stays unknown.
+
+## [12.2.67] - 2026-12-09
+
+- Fit decoder setup to visible content with a screen-bounded scrolling body and no empty progress area.
+- Use bold underlined sortable header text on hover and keyboard focus without background highlighting; always place the Fluent sort indicator after the label.
+
+## [12.2.66] - 2026-12-09
+
+- Remove button-colored header backgrounds and hover/pressed highlighting from shared sortable tables; isolate header controls from Fluent button chrome, retain keyboard focus and align numeric column labels with their values.
+
+## [12.2.65] - 2026-12-09
+
+- Measure local preview latency with a high-resolution monotonic clock and retain fractional milliseconds throughout the dashboard and video journal.
+- Preserve the full 30-second diagnostic history at normal video frame rates, render dense trends without opaque bands, show measured extrema, and distinguish missing intervals and stale readings from actual measurements.
+
 ## [12.2.64] - 2026-12-09
 
 - Unify sortable decoder and hyphenation table headers: flat, non-highlighted surfaces, fixed-size Fluent sort indicators and subtle text-only hover feedback.
