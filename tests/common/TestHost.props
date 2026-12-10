@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(KpcProductDirectory)KeePassXCCardPrint.csproj" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="common/%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="RequireIsolatedTestBuild" BeforeTargets="PrepareForBuild">

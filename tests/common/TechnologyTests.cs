@@ -3,7 +3,7 @@ using System.Formats.Cbor;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using DgNet.Keepass;
+using KeePassXC.Kdbx;
 using KeePassXCCardPrint.Services;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -18,11 +18,11 @@ internal static class TechnologyTests
     // Public password for synthetic fixtures only; never use for real vaults.
     internal const string FixturePassword = "123";
     internal static readonly int[] Sizes = [292, 394, 482, 565, 624, 704, 715];
-    internal static readonly string[] Names = ["KDBX round-trip", "CBOR", "Brotli", "Argon2id", "HKDF / AES-GCM / SHA-256", "Binary QR / scanner", "Reed-Solomon (reference)", "Resource checks", "Typical record compression", "Repeated Argon2id / memory", "RS candidate and physical layout", "Fragment planning / envelope tamper"];
+    internal static readonly string[] Names = ["KDBX round-trip", "CBOR", "Brotli", "Argon2id", "HKDF / AES-GCM / SHA-256", "Binary QR / scanner", "Reed-Solomon (reference)", "Resource checks", "Typical record compression", "Repeated Argon2id / memory", "RS candidate and physical layout", "Fragment planning / envelope tamper", "KDBX Card Print integration", "KDBX archive source model", "KDBX archive recovery writer", "KDBX independent KeePassXC CLI"];
     internal static string Run(int index, string folder, CancellationToken token) => index switch
     {
         0 => Vault(folder), 1 => Cbor(), 2 => Compress(), 3 => Argon(token), 4 => Crypto(),
-        5 => Qr(token), 6 => ReferenceRs.Test(token), 7 => Limits(), 8 => ExtendedProbes.Compression(token), 9 => ExtendedProbes.KdfMemory(token), 10 => ReferenceRs.Extended(token), 11 => ExtendedProbes.Fragments(token), _ => throw new ArgumentOutOfRangeException(nameof(index))
+        5 => Qr(token), 6 => ReferenceRs.Test(token), 7 => Limits(), 8 => ExtendedProbes.Compression(token), 9 => ExtendedProbes.KdfMemory(token), 10 => ReferenceRs.Extended(token), 11 => ExtendedProbes.Fragments(token), 12 => KdbxMigrationTests.Run(folder, token), 13 => ArchiveSourceTests.Run(folder, token), 14 => ArchiveWriterTests.Run(folder, token), 15 => KdbxCliTests.Run(folder, token), _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
     internal static void Require(bool ok, string check)
     {
@@ -56,7 +56,7 @@ internal static class TechnologyTests
         using var iconImage = SKImage.FromBitmap(iconBitmap); using var iconData = iconImage.Encode(SKEncodedImageFormat.Png, 100);
         var iconBytes = iconData.ToArray();
         var groupId = Guid.NewGuid(); var parentId = Guid.NewGuid();
-        using (var db = Database.Create(FixturePassword))
+        using (var db = KdbxDatabase.Create(FixturePassword))
         {
             var parent = new Group { Uuid = parentId, Name = "Parent" };
             var group = new Group { Uuid = groupId, Name = "Nested/Group" };
@@ -74,8 +74,8 @@ internal static class TechnologyTests
             group.Times = MakeTimes(); e.Times = MakeTimes(); e.AutoType = MakeAutoType();
             db.SaveAs(first);
         }
-        using (var input = Database.Open(first, FixturePassword))
-        using (var output = Database.Create(FixturePassword))
+        using (var input = KdbxDatabase.Open(first, FixturePassword))
+        using (var output = KdbxDatabase.Create(FixturePassword))
         {
             var src = input.FindEntry("Synthetic") ?? throw new InvalidDataException("Source entry missing");
             Check(src, input);
@@ -88,13 +88,12 @@ internal static class TechnologyTests
             var e = CopyEntry(src);
             g.AddEntry(e); g.Times = CopyTimes(sourceGroup.Times); e.Times = CopyTimes(src.Times); output.SaveAs(second);
         }
-        using (var restored = Database.Open(second, FixturePassword))
+        using (var restored = KdbxDatabase.Open(second, FixturePassword))
             Check(restored.FindEntry("Synthetic") ?? throw new InvalidDataException("Restored entry missing"), restored);
-        // DgNet 0.2.0 writes a nonstandard Argon2id UUID. Normalize only the
-        // newly generated synthetic fixtures, AFTER its own round-trip checks.
-        FixtureKdbxHeader.Normalize(first, FixturePassword);
-        FixtureKdbxHeader.Normalize(second, FixturePassword);
-        return "KDBX creation and independent reconstruction: UUID, nested groups, standard fields, case-sensitive custom fields, protection, TOTP/passkey attributes, tags, attachment. History (including attachment), custom icons, group properties, Times and Auto-Type checked against original fixture. Synthetic export headers normalized to standard Argon2id UUID and end marker; original header and all block HMACs verified before normalization. Independent KeePassXC check pending.\nFiles: " + Path.GetFileName(first) + ", " + Path.GetFileName(second);
+        // Verify standard wire identifiers and authentication without altering either file.
+        FixtureKdbxHeader.Verify(first, FixturePassword);
+        FixtureKdbxHeader.Verify(second, FixturePassword);
+        return "KDBX creation and independent reconstruction: UUID, nested groups, standard fields, case-sensitive custom fields, protection, TOTP/passkey attributes, tags, attachment. History (including attachment), custom icons, group properties, Times and Auto-Type checked against original fixture. Standard Argon2id UUID and end marker, header SHA-256/HMAC and all block HMACs verified; no fixture rewriting. Independent KeePassXC check pending.\nFiles: " + Path.GetFileName(first) + ", " + Path.GetFileName(second);
         Times MakeTimes() => new() { CreationTime = date, LastModificationTime = date.AddDays(1), LastAccessTime = date.AddDays(2), ExpiryTime = date.AddYears(5), LocationChanged = date.AddDays(3), Expires = true, UsageCount = 17 };
         AutoType MakeAutoType() => new() { Enabled = false, DefaultSequence = "{USERNAME}{TAB}{PASSWORD}", DataTransferObfuscation = 1,
             Associations = [new() { Window = "Synthetic window", Sequence = "{USERNAME}" }, new() { Window = "Second window", Sequence = "{PASSWORD}" }] };
@@ -113,7 +112,7 @@ internal static class TechnologyTests
         {
             var x = MakeTimes(); Require(t.CreationTime == x.CreationTime && t.LastModificationTime == x.LastModificationTime && t.LastAccessTime == x.LastAccessTime && t.ExpiryTime == x.ExpiryTime && t.LocationChanged == x.LocationChanged && t.Expires == x.Expires && t.UsageCount == x.UsageCount, label + " timestamps");
         }
-        void Check(Entry e, Database database)
+        void Check(Entry e, KdbxDatabase database)
         {
             CheckTimes(e.Times, "Entry");
             var a = e.AutoType; var expected = MakeAutoType();

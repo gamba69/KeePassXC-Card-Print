@@ -84,8 +84,8 @@ internal sealed class WorkbenchWindow : Window
             finally { Busy(false); }
         }));
         root.Children.Add(manual);
-        root.Children.Add(new TextBlock { Text = "PDF: печатать в масштабе 100%, без подгонки. Сфотографировать тестовые карточки и проверить фото. KDBX: пароль «" + TechnologyTests.FixturePassword + "». Открыть созданные source/restored в KeePassXC. Камера: экран или бумага, отдельные попытки. Реальная авторизация Passkey проверяется отдельно.", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-        var notes = new TextBox { PlaceholderText = "Результат ручной проверки KeePassXC, камеры, принтера (без секретов)" };
+        root.Children.Add(new TextBlock { Text = "PDF: печатать в масштабе 100%, без подгонки. Сфотографировать тестовые карточки и проверить фото. Совместимость KDBX проверяется автоматически тестом KDBX independent KeePassXC CLI. Камера: экран или бумага, отдельные попытки. Реальная авторизация Passkey проверяется отдельно.", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        var notes = new TextBox { PlaceholderText = "Результат ручной проверки камеры, принтера, аппаратного ключа (без секретов)" };
         root.Children.Add(notes);
         root.Children.Add(Action("Добавить примечание", () => { if (!string.IsNullOrWhiteSpace(notes.Text)) { _manual.Add("Manual note: " + notes.Text); notes.Text = ""; Refresh(); Save(); } return Task.CompletedTask; }));
         root.Children.Add(new TextBlock { Text = "Протокол", FontSize = 17 }); root.Children.Add(_report);
@@ -148,7 +148,7 @@ internal sealed class WorkbenchWindow : Window
         for (int i = 0; i < _results.Length; i++) { b.AppendLine(); b.AppendLine("## " + TechnologyTests.Names[i]); b.AppendLine(_results[i]); }
         b.AppendLine("\n## Manual checks (not automatically certified)");
         foreach (var line in _manual) b.AppendLine(line);
-        b.AppendLine("\nStage 0 is not complete until independent KDBX compatibility, physical QR and production RS library are validated.");
+        b.AppendLine("\nStage 0 is not complete until the independent KDBX CLI test passes and physical QR and production RS library are validated.");
         _report.Text = b.ToString();
     }
     private void Save()

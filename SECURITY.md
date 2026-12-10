@@ -7,6 +7,19 @@ purpose of creating physical cards and exports. Its security depends on the
 host machine, operating system, KDBX protection, printer, document handling
 and the user's operational practices.
 
+## KDBX access
+
+Card Print opens source databases read-only through the published
+`KeePassXC.Kdbx` package. The package owns KDBX parsing, authentication, key-file
+handling, resource limits and composite-key derivation. Hardware challenge
+responses are passed in memory via its public provider interface; the host
+handles the device transport. No temporary key files or private library fields
+are used. The caller-owned composite key and database snapshot are disposed
+once the existing print projection is built. Managed strings and printed
+material cannot be guaranteed erased. The application does not save the source
+database. See the library's [security policy](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.4.5/SECURITY.md)
+for the limits of its development release and interoperability evidence.
+
 ## Protecting sensitive data
 
 - Keep KDBX databases, key files and master passwords private.

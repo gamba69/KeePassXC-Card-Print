@@ -8,12 +8,49 @@ redistributors must review all applicable upstream licenses and notices.
 
 The project currently declares Avalonia, Avalonia Desktop/Win32/Skia/HarfBuzz,
 Avalonia Fluent theme, SkiaSharp, HarfBuzzSharp, FluentIcons.Avalonia,
-DgNet.Keepass, Yubico.YubiKey SDK, QRCoder, ZXing.Net (Apache-2.0), FlashCap
+KeePassXC.Kdbx (MIT), Yubico.YubiKey SDK, QRCoder, ZXing.Net (Apache-2.0), FlashCap
 and bblanchon.PDFium.Win32 (PDFium and bundled third-party components).
 The exact NuGet package versions are generated into the About tab from the project references.
 Find upstream package license information and redistribution requirements in
 the corresponding official NuGet packages and repositories. This file does
 not purport to relicense any dependency.
+
+KeePassXC.Kdbx is the independently maintained KDBX library distributed via
+NuGet. Its package includes the original and modification copyright notices,
+MIT license and upstream attribution. BouncyCastle.Cryptography is a transitive
+cryptographic dependency; consult its license and the library's notices.
+See [KeePassXC-Kdbx 0.4.5](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.4.5)
+and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.4.5/LICENSE).
+
+<details>
+<summary>KeePassXC.Kdbx MIT license</summary>
+
+```text
+MIT License
+
+Copyright (c) 2026 pidamg
+Copyright (c) 2026 gamba69 (modifications)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
 
 Network video uses the separately installed, unmodified LGPL shared FFmpeg
 component through its native libraries, including libavformat and libavcodec.

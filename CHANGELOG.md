@@ -1,5 +1,40 @@
 # Changelog
 
+## [12.3.6] - 2026-12-10
+
+- Fix independent CLI fixture cleanup on Windows: KeePassXC generates read-only key files. Remove the read-only attribute only from the generated test key after all checks, test cleanup explicitly, and retain the original assertion failure if cleanup also fails.
+
+## [12.3.5] - 2026-12-10
+
+- Add mandatory independent KeePassXC CLI interoperability regression for source reading and recovered KDBX, with a pinned test-only portable executable, verified provisioning and isolated synthetic fixtures.
+- Check both managed and Native AOT modes through the existing full build and CI; no dependency or UI change in the production application.
+
+## [12.3.4] - 2026-12-10
+
+- Add a detached-source KDBX recovery writer with explicit new credentials, KDBX 4.1, AES-256 and Argon2id. Reopen encrypted staging output and compare the complete represented model before a non-overwriting commit. Refuse incompatible or ambiguous data without silent conversion.
+- Add managed and Native AOT recovery regression scenarios for full round-trip fidelity, format conversion, credentials, cancellation, tampering, destination conflicts and cleanup.
+
+## [12.3.3] - 2026-12-10
+
+- Capture a detached, in-memory KDBX source model with exact field names and protection, hierarchy, stored metadata, attachments, history, custom icons and explicit opaque-content flags. Keep the existing print projection and source read-only.
+- Release the archive snapshot when the vault closes or is replaced; zero its owned binary buffers. Add automated typed-source and read-only regression checks in managed and Native AOT hosts.
+
+## [12.3.2] - 2026-12-10
+
+- Update System.Formats.Cbor to 10.0.16 to address CVE-2026-128145 (GHSA-jhxf-6qff-p2jg). Retain .NET 10 and the existing NuGet vulnerability audit policy.
+
+## [12.3.1] - 2026-12-10
+
+- Mark the synthetic KDBX migration entry password with the repository-approved prefix in both fixture creation and assertions; retain the privacy guard unchanged.
+
+## [12.3.0] - 2026-12-10
+
+- Replace the KDBX dependency with the published KeePassXC.Kdbx 0.4.5 NuGet package and preserve the existing read-only Card Print projection.
+- Use the library's key-file parser, disposable composite keys, challenge-response provider, authenticated security settings and structured error codes. Remove private-field access and duplicate production header parsing.
+- Apply KeePassXC USB challenge padding in normal mode and retain the explicit LT64 preference. The library handles KDBX 3 and 4 challenge composition.
+- Migrate synthetic round-trip tests to the new library, verify standard headers and HMACs without rewriting files, and add automatic Card Print credential/projection regressions using a simulated hardware key. Physical device and independent KeePassXC checks remain separate.
+- Update About, localization and dependency notices. Production recovery writing and the full archive model are outside this migration.
+
 ## [12.2.76] - 2026-12-10
 
 - Start the saved camera decoder on the first random-access picture using known stream parameters and a provisional compatible saved report when metadata is incomplete. Confirm actual format and cadence without reopening an unchanged decoder, preserve CPU fallback, and fall back on a configured GPU picture timeout with continuing packet ingress.

@@ -219,6 +219,7 @@ public sealed partial class ShellViewModel
             : null;
         var retainedText = _filterText;
         var retainedMode = _recordQuickFilter;
+        VaultSnapshot? pendingSnapshot = null;
         try
         {
             var input = new VaultCredentials(DatabasePath, password, string.IsNullOrWhiteSpace(KeyFilePath) ? null : KeyFilePath,
@@ -226,8 +227,10 @@ public sealed partial class ShellViewModel
                                              string.IsNullOrWhiteSpace(YubiSerial) || YubiSerial == "без номера" ? null : YubiSerial);
             var snapshot = await _reader.ReadAsync(input,
                 message => Dispatcher.UIThread.Post(() => { if (Busy) VaultStatus = message; }));
+            pendingSnapshot = snapshot;
             ClearVault();
             _snapshot = snapshot;
+            pendingSnapshot = null; // ownership transferred to the view model
             _lastVaultUsedPassword = !string.IsNullOrEmpty(password);
             if (preserveCurrentView && retainedSelection is not null)
             {
@@ -278,6 +281,7 @@ public sealed partial class ShellViewModel
         }
         finally
         {
+            pendingSnapshot?.ReleaseArchive();
             PasswordInput = "";
             Busy = false;
         }
@@ -367,6 +371,7 @@ public sealed partial class ShellViewModel
 
     public void ClearVault()
     {
+        _snapshot?.ReleaseArchive();
         _selectionSaveTimer.Stop();
         CloseCardPreview();
         foreach (var r in VaultRecords)

@@ -43,6 +43,16 @@ public sealed class VaultRecord : INotifyPropertyChanged
 
 public sealed class VaultSnapshot
 {
+    // Internal only: never serialized as UI preferences, history or cloud data.
+    // Demo snapshots do not have a real archive source.
+    internal ArchiveDatabase? Archive { get; set; }
+
+    internal void ReleaseArchive()
+    {
+        Archive?.Dispose();
+        Archive = null;
+    }
+
     public Guid RootUuid { get; init; }
     public string DisplayName { get; init; } = "";
     public string CipherName { get; init; } = "?";

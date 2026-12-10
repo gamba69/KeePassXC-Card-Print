@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using KeePassXCCardPrint.Models;
 using KeePassXCCardPrint.Services;
+using Kdbx = KeePassXC.Kdbx;
 using SkiaSharp;
 
 namespace KeePassXCCardPrint.Rendering;
@@ -56,59 +57,32 @@ internal static class CardEngineSelfTests
     }
     private static void TestPublicKdbxHeaderMetadata()
     {
-        // Artificial public headers only: no keys, passwords, salts or database files.
-        static byte[] Fixture(int major, string cipherHex, string? kdfHex)
+        // Synthetic settings only; the library owns header parsing and verification.
+        var seed = new byte[32];
+        var settings = new Kdbx.KdbxSettings
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-            writer.Write(0x9AA2D903u);
-            writer.Write(0xB54BFB67u);
-            writer.Write((ushort)(major == 4 ? 1 : 1));
-            writer.Write((ushort)major);
-            void Field(byte id, byte[] data)
-            {
-                writer.Write(id);
-                if (major == 3) writer.Write((ushort)data.Length);
-                else writer.Write(data.Length);
-                writer.Write(data);
-            }
-            Field(2, Convert.FromHexString(cipherHex));
-            if (major == 4 && kdfHex is not null)
-            {
-                using var values = new MemoryStream();
-                using (var variants = new BinaryWriter(values, Encoding.UTF8, leaveOpen: true))
-                {
-                    variants.Write((ushort)0x0100);
-                    variants.Write((byte)0x42);
-                    variants.Write(5); // "$UUID" in UTF-8.
-                    variants.Write(Encoding.UTF8.GetBytes("$UUID"));
-                    variants.Write(16);
-                    variants.Write(Convert.FromHexString(kdfHex));
-                    variants.Write((byte)0);
-                }
-                Field(11, values.ToArray());
-            }
-            Field(0, major == 4 ? new byte[] {13, 10, 13, 10} : Array.Empty<byte>());
-            writer.Flush();
-            return stream.ToArray();
-        }
-        const string aesCipher = "31C1F2E6BF714350BE5805216AFC5AFF";
-        const string chachaCipher = "D6038A2B8B6F4CB5A524339A31DBB59A";
-        const string argon2id = "9E298B1956DB4773B23DFC3EC6F0A1E6";
-        const string argon2d = "EF636DDF8C29444B91F7A9A403E30A0C";
-        const string aesKdf = "C9D9F39A628A4460BF740D08C18A4FEA";
-        using var kdbx3 = new MemoryStream(Fixture(3, aesCipher, null));
-        var old = KdbxHeaderInfo.Read(kdbx3);
-        Check(old.Cipher == "AES-256" && old.Kdf == "AES-KDF", "public KDBX3 header identifiers");
-        using var modern = new MemoryStream(Fixture(4, chachaCipher, argon2id));
-        var current = KdbxHeaderInfo.Read(modern);
-        Check(current.Cipher == "ChaCha20" && current.Kdf == "Argon2id", "public KDBX4 header identifiers");
-        using var argonD = new MemoryStream(Fixture(4, aesCipher, argon2d));
-        Check(KdbxHeaderInfo.Read(argonD).Kdf == "Argon2d", "Argon2d must not be called Argon2id");
-        using var aes = new MemoryStream(Fixture(4, aesCipher, aesKdf));
-        Check(KdbxHeaderInfo.Read(aes).Kdf == "AES-KDF", "KDBX4 AES-KDF label");
-        using var unknown = new MemoryStream(Fixture(4, new string('A', 32), new string('F', 32)));
-        var unsupported = KdbxHeaderInfo.Read(unknown);
+            Format = Kdbx.KdbxFormat.Kdbx3,
+            Cipher = Kdbx.CipherAlgorithm.Aes256Cbc,
+            Kdf = new Kdbx.AesKdf(seed, 1000)
+        };
+        var old = KdbxHeaderInfo.FromSettings(settings);
+        Check(old.Cipher == "AES-256" && old.Kdf == "AES-KDF", "KDBX3 security labels");
+        settings.Format = Kdbx.KdbxFormat.Kdbx4;
+        settings.Cipher = Kdbx.CipherAlgorithm.ChaCha20;
+        settings.Kdf = new Kdbx.Argon2Kdf(seed, 1, 32, 1, Kdbx.Argon2Type.Id);
+        var current = KdbxHeaderInfo.FromSettings(settings);
+        Check(current.Cipher == "ChaCha20" && current.Kdf == "Argon2id", "KDBX4 security labels");
+        settings.Kdf = new Kdbx.Argon2Kdf(seed, 1, 32, 1, Kdbx.Argon2Type.D);
+        Check(KdbxHeaderInfo.FromSettings(settings).Kdf == "Argon2d", "Argon2d must not be called Argon2id");
+        settings.Kdf = new Kdbx.AesKdf(seed, 1000);
+        settings.Cipher = Kdbx.CipherAlgorithm.Aes128Cbc;
+        var aes128 = KdbxHeaderInfo.FromSettings(settings);
+        Check(aes128.Cipher == "AES-128" && aes128.Kdf == "AES-KDF", "KDBX4 AES-KDF and AES-128 labels");
+        settings.Cipher = Kdbx.CipherAlgorithm.Twofish256Cbc;
+        Check(KdbxHeaderInfo.FromSettings(settings).Cipher == "Twofish-256", "Twofish security label");
+        settings.Cipher = (Kdbx.CipherAlgorithm)int.MaxValue;
+        settings.Kdf = null!;
+        var unsupported = KdbxHeaderInfo.FromSettings(settings);
         Check(unsupported.Cipher == "?" && unsupported.Kdf == "?", "unknown algorithms are never guessed");
     }
 

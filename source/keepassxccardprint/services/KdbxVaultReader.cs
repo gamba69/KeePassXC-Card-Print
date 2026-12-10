@@ -1,10 +1,7 @@
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
-using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using System.Text;
-using DgNet.Keepass;
+using KeePassXC.Kdbx;
 using KeePassXCCardPrint.Models;
 using KeePassXCCardPrint.Platforms;
 
@@ -20,10 +17,15 @@ public interface IKdbxReader
 
 public sealed class KdbxVaultReader : IKdbxReader
 {
+    private readonly ISecurityKeyService? _securityKeys;
+
+    public KdbxVaultReader() { }
+    internal KdbxVaultReader(ISecurityKeyService securityKeys) => _securityKeys = securityKeys;
+
     public Task<VaultSnapshot> ReadAsync(VaultCredentials input, Action<string>? status = null)
         => Task.Run(() => Read(input, status));
 
-    private static VaultSnapshot Read(VaultCredentials input, Action<string>? status)
+    private VaultSnapshot Read(VaultCredentials input, Action<string>? status)
     {
         if (!File.Exists(input.Path))
             throw new VaultOpenException("DB_MISSING", "Файл базы KDBX не найден.");
@@ -32,105 +34,84 @@ public sealed class KdbxVaultReader : IKdbxReader
         if (string.IsNullOrEmpty(input.Password) && string.IsNullOrWhiteSpace(input.KeyFile) && !input.UseYubiKey)
             throw new VaultOpenException("NO_KEY", "Укажите пароль, файл-ключ или YubiKey.");
 
-        // Package version is deliberately pinned. See SECURITY.md about the internal bridge.
-        var key = new CompositeKey();
-        if (!string.IsNullOrEmpty(input.Password)) key.AddPassword(input.Password);
+        // The database takes its own key snapshot. Both owners are disposed after projection.
+        using var key = new CompositeKey();
+        try
+        {
+            if (!string.IsNullOrEmpty(input.Password)) key.AddPassword(input.Password);
+        }
+        catch (KdbxException ex) { throw KdbxOpenErrorClassifier.FromCode(ex.Code); }
         if (!string.IsNullOrWhiteSpace(input.KeyFile))
         {
             status?.Invoke("Проверка файла-ключа…");
-            // DgNet.Keepass 0.2.0 incorrectly hashes XML v2 key files in full.
-            // Extract the real 32-byte key first, verifying XML v2 checksum.
-            var keyFileComponent = KeePassKeyFile.Read(input.KeyFile);
-            try { CompositeKeyBridge.AddKeyComponent(key, keyFileComponent); }
-            finally { CryptographicOperations.ZeroMemory(keyFileComponent); }
+            // Keep the existing application size policy; the library validates and composes the key.
+            if (new FileInfo(input.KeyFile).Length is < 1 or > 64L * 1024 * 1024)
+                throw new VaultOpenException("KEY_SIZE", "Файл-ключ пустой или слишком большой (более 64 МБ).");
+            try { key.AddKeyFile(input.KeyFile); }
+            catch (KdbxException ex)
+            {
+                if (ex.Code == KdbxErrorCode.Credential)
+                    throw new VaultOpenException("KEY_XML", "Некорректный файл-ключ или неподдерживаемый формат ключа.");
+                throw KdbxOpenErrorClassifier.FromCode(ex.Code);
+            }
         }
 
+        KdbxChallengeResponseAdapter? provider = null;
         if (input.UseYubiKey)
         {
-            status?.Invoke("Ожидание YubiKey; при необходимости коснитесь ключа…");
-            byte[] challenge;
-            try { challenge = Kdbx4Challenge.ReadKdfSeed(input.Path); }
-            catch (NotSupportedException)
-            {
-                throw new VaultOpenException("YUBI_V3", "YubiKey Challenge-Response для KDBX 3 пока не поддерживается.");
-            }
-            catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or FormatException)
-            {
-                throw new VaultOpenException("KDBX_HEADER", "Не удалось прочитать заголовок KDBX 4 для YubiKey.");
-            }
-            byte[] response;
-            try
-            {
-                response = PlatformServices.Current.SecurityKeys.ComputeChallengeResponse(challenge, input.YubiSlot,
-                                                     input.YubiShortChallenge, input.YubiSerial);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or NotSupportedException)
-            {
-                CryptographicOperations.ZeroMemory(challenge);
-                throw new VaultOpenException("YUBI_DEVICE", "YubiKey недоступен, выбран неверный слот или операция не выполнена.");
-            }
-            try
-            {
-                // KeePassXC KDBX4: SHA256(static-components || SHA256(HMAC-SHA1-response)).
-                // Inject the component IN MEMORY; never create a temporary key file.
-                var component = SHA256.HashData(response);
-                try { CompositeKeyBridge.AddKeyComponent(key, component); }
-                finally { CryptographicOperations.ZeroMemory(component); }
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(response);
-                CryptographicOperations.ZeroMemory(challenge);
-            }
+            provider = new KdbxChallengeResponseAdapter(_securityKeys ?? PlatformServices.Current.SecurityKeys,
+                input.YubiSlot, input.YubiShortChallenge, input.YubiSerial, status);
+            key.AddChallengeResponse(provider);
         }
         status?.Invoke("Чтение базы KDBX…");
-        // Read-only: never call Save() or SaveAs(). Keep no unlocked library object after import.
-        using var database = new Database(input.Path, key);
+        // Read-only: never call Save() or SaveAs() on the user's source database.
+        using var database = new KdbxDatabase(input.Path, key);
         try { database.Open(); }
-        catch (CryptographicException)
+        catch (KdbxException ex)
         {
-            // Cryptographic failures during unlock may be caused by incorrect
-            // credentials; never assert that the KDBX file is damaged.
-            throw KdbxOpenErrorClassifier.CredentialsRejected();
+            if (ex.Code == KdbxErrorCode.Credential && provider?.DeviceFailed == true)
+                throw new VaultOpenException("YUBI_DEVICE", "YubiKey недоступен, выбран неверный слот или операция не выполнена.");
+            throw KdbxOpenErrorClassifier.FromCode(ex.Code);
         }
-        catch (EndOfStreamException)
-        {
-            throw new VaultOpenException("KDBX_FORMAT", "Файл KDBX обрезан, повреждён или имеет неподдерживаемый формат.");
-        }
-        catch (InvalidDataException ex)
-        {
-            // DgNet.Keepass 0.2.0 reports a wrong composite key using an
-            // InvalidDataException (KDBX 4: header HMAC; KDBX 3: start bytes).
-            // Do NOT turn every InvalidDataException into a credentials error:
-            // header SHA256 and block integrity failures are different cases.
-            throw KdbxOpenErrorClassifier.FromInvalidData(ex);
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or NotSupportedException)
-        {
-            throw new VaultOpenException("KDBX_READER", "Библиотека KDBX не смогла прочитать базу. Возможна неподдерживаемая особенность формата.");
-        }
-        // Read display-only cipher/KDF identifiers after a successful unlock.
-        // A malformed/unknown header identifier never blocks access to records.
-        var security = KdbxHeaderInfo.TryRead(input.Path);
+        catch (CryptographicException) { throw KdbxOpenErrorClassifier.CredentialsRejected(); }
+        // Use the settings of the successfully opened database; do not reread its header.
+        var security = KdbxHeaderInfo.FromSettings(database.Settings);
         var databaseName = CleanDisplayName(database.Metadata.Name, input.Path);
         var recordList = new List<VaultRecord>();
-        var recycle = database.GetRecycleBin()?.Uuid;
-        var icons = database.Metadata.CustomIcons.ToDictionary(i => i.Uuid, i => i.Data);
-        foreach (var group in database.RootGroup.Groups)
-            Visit(group, "", recycle, icons, recordList);
-        foreach (var entry in database.RootGroup.Entries)
-            AddEntry(entry, "", database.RootGroup, icons, recordList);
-        status?.Invoke($"Прочитано записей: {recordList.Count}");
-        return new VaultSnapshot
+        var archive = KdbxArchiveCapture.Capture(database);
+        try
         {
-            RootUuid = database.RootGroup.Uuid,
-            DisplayName = databaseName,
-            CipherName = security.Cipher,
-            KdfName = security.Kdf,
-            GroupCount = database.RootGroup.Groups.Sum(g => CountGroups(g, recycle)),
-            FormatVersion = database.Version.ToString(),
-            Records = recordList
-        };
+            var recycle = database.GetRecycleBin()?.Uuid;
+            var icons = database.Metadata.CustomIcons.ToDictionary(i => i.Uuid, i => i.Data);
+            foreach (var group in database.RootGroup.Groups)
+                Visit(group, "", recycle, icons, recordList);
+            foreach (var entry in database.RootGroup.Entries)
+                AddEntry(entry, "", database.RootGroup, icons, recordList);
+            status?.Invoke($"Прочитано записей: {recordList.Count}");
+            return new VaultSnapshot
+            {
+                RootUuid = database.RootGroup.Uuid,
+                DisplayName = databaseName,
+                CipherName = security.Cipher,
+                KdfName = security.Kdf,
+                GroupCount = database.RootGroup.Groups.Sum(g => CountGroups(g, recycle)),
+                FormatVersion = database.Version.ToString(),
+                Records = recordList,
+                Archive = archive
+            };
+        }
+        catch
+        {
+            archive.Dispose();
+            foreach (var record in recordList)
+            {
+                if (record.CustomIconPng is { } bytes) CryptographicOperations.ZeroMemory(bytes);
+                if (record.IconImageOwned) record.IconImage?.Dispose();
+                if (record.GroupIconImageOwned) record.GroupIconImage?.Dispose();
+                record.AdditionalFields.Clear();
+            }
+            throw;
+        }
     }
 
     private static int CountGroups(Group group, Guid? recycle)
@@ -193,8 +174,7 @@ public sealed class KdbxVaultReader : IKdbxReader
 }
 
 
-// Error mapping is deliberately coupled to the exact diagnostics emitted by
-// DgNet.Keepass 0.2.0 KdbxReader. Untrusted exception text is NEVER displayed.
+// Classify by the library's stable error codes, never by exception text.
 internal static class KdbxOpenErrorClassifier
 {
     private const string WrongCredentials =
@@ -204,92 +184,62 @@ internal static class KdbxOpenErrorClassifier
     internal static VaultOpenException CredentialsRejected()
         => new("INVALID_CREDENTIALS", WrongCredentials);
 
-    internal static VaultOpenException FromInvalidData(InvalidDataException ex)
+    internal static VaultOpenException FromCode(KdbxErrorCode code) => code switch
     {
-        return ex.Message switch
-        {
-            // DgNet.Keepass KDBX 4: derived composite key does not authenticate
-            // the outer header. KDBX 3: decrypted stream start marker differs.
-            // Either can ALSO arise after file corruption; don't claim certainty.
-            "Header HMAC verification failed." or
-            "StreamStartBytes verification failed." => CredentialsRejected(),
-
-            // Header SHA256 is independent of credentials; when the outer
-            // header HMAC already passed, block HMAC failures indicate damage.
-            "Header SHA256 verification failed." or
-            "Block hash verification failed." => IntegrityFailure(),
-
-            _ when ex.Message.StartsWith("Block ", StringComparison.Ordinal) &&
-                   ex.Message.EndsWith(" HMAC verification failed.", StringComparison.Ordinal) => IntegrityFailure(),
-
-            // No guess from other InvalidDataExceptions (e.g. malformed fields).
-            _ => new VaultOpenException("KDBX_FORMAT",
-                "Ошибка структуры KDBX; возможны повреждение или несовместимость библиотеки чтения.")
-        };
-    }
-
-    private static VaultOpenException IntegrityFailure()
-        => new("KDBX_INTEGRITY", "Не совпала контрольная сумма KDBX. Файл, возможно, повреждён.");
+        KdbxErrorCode.Authentication or KdbxErrorCode.Credential => CredentialsRejected(),
+        KdbxErrorCode.Integrity => new("KDBX_INTEGRITY", "Не совпала контрольная сумма KDBX. Файл, возможно, повреждён."),
+        KdbxErrorCode.Format => new("KDBX_FORMAT", "Ошибка структуры KDBX; возможны повреждение или несовместимость библиотеки чтения."),
+        KdbxErrorCode.ResourceLimit => new("KDBX_LIMIT", "Превышен безопасный лимит ресурсов при чтении KDBX или файла-ключа."),
+        KdbxErrorCode.Conflict => new("KDBX_CONFLICT", "Конфликт доступа к KDBX. Повторите операцию после её завершения."),
+        _ => new("KDBX_READER", "Библиотека KDBX не смогла прочитать базу. Возможна неподдерживаемая особенность формата.")
+    };
 }
 
-// .NET 10 UnsafeAccessor is compile-time binding to a private field, not runtime reflection.
-// This is intentionally isolated because DgNet.Keepass 0.2.0 exposes no in-memory
-// method for contributing an externally produced key component.
-internal static class CompositeKeyBridge
+// The library owns KDBX 3/4 challenge selection and key composition. The host
+// performs device I/O only and returns the raw 20-byte response (not its hash).
+internal sealed class KdbxChallengeResponseAdapter(ISecurityKeyService device, int slot,
+    bool shortChallenge, string? serial, Action<string>? status) : IKdbxChallengeResponseProvider
 {
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_components")]
-    private static extern ref List<byte[]> Components(CompositeKey key);
+    internal bool DeviceFailed { get; private set; }
 
-    internal static void AddKeyComponent(CompositeKey key, byte[] component)
+    public bool TryRespond(ReadOnlySpan<byte> challenge, Span<byte> response, CancellationToken cancellationToken)
     {
-        if (component.Length != 32) throw new ArgumentException("Key component must be 32 bytes.");
-        Components(key).Add((byte[])component.Clone());
-    }
-}
-
-internal static class Kdbx4Challenge
-{
-    internal static byte[] ReadKdfSeed(string path)
-    {
-        using var s = File.OpenRead(path);
-        using var br = new BinaryReader(s, Encoding.UTF8, leaveOpen: true);
-        if (br.ReadUInt32() != 0x9AA2D903 || br.ReadUInt32() != 0xB54BFB67)
-            throw new InvalidDataException("Неверная сигнатура KDBX.");
-        var minor = br.ReadUInt16();
-        var major = br.ReadUInt16();
-        if (major != 4) throw new NotSupportedException("YubiKey для KDBX 3 пока не поддерживается. Откройте базу в KeePassXC и обновите до KDBX 4.");
-        for (var i = 0; i < 64; i++)
+        cancellationToken.ThrowIfCancellationRequested();
+        DeviceFailed = false;
+        response.Clear();
+        if (response.Length != 20 || challenge.Length is < 1 or > 64)
         {
-            var id = br.ReadByte();
-            var length = br.ReadInt32();
-            if (length < 0 || length > 1024 * 1024) throw new InvalidDataException("Недопустимая длина поля заголовка.");
-            var bytes = br.ReadBytes(length);
-            if (bytes.Length != length) throw new EndOfStreamException();
-            if (id == 11) return ParseVariantSeed(bytes);
-            if (id == 0) break;
+            DeviceFailed = true;
+            return false;
         }
-        throw new InvalidDataException("В заголовке KDBX 4 не найдены параметры KDF.");
-    }
-
-    private static byte[] ParseVariantSeed(byte[] data)
-    {
-        using var s = new MemoryStream(data, writable: false);
-        using var br = new BinaryReader(s, Encoding.UTF8);
-        if (br.ReadUInt16() != 0x0100) throw new InvalidDataException("Неподдерживаемый VariantDictionary.");
-        while (s.Position < s.Length)
+        status?.Invoke("Ожидание YubiKey; при необходимости коснитесь ключа…");
+        var seed = challenge.ToArray();
+        byte[]? result = null;
+        try
         {
-            var type = br.ReadByte();
-            if (type == 0) break;
-            var nameLen = br.ReadInt32();
-            if (nameLen < 1 || nameLen > 128) throw new InvalidDataException("Недопустимое имя параметра KDF.");
-            var key = Encoding.UTF8.GetString(br.ReadBytes(nameLen));
-            var valueLen = br.ReadInt32();
-            if (valueLen < 0 || valueLen > 64 * 1024) throw new InvalidDataException("Недопустимое значение параметра KDF.");
-            var value = br.ReadBytes(valueLen);
-            if (value.Length != valueLen) throw new EndOfStreamException();
-            if (key == "S" && type == 0x42 && value.Length is >= 16 and <= 64) return value;
+            result = device.ComputeChallengeResponse(seed, slot, shortChallenge, serial);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.Length != response.Length)
+            {
+                DeviceFailed = true;
+                return false;
+            }
+            result.AsSpan().CopyTo(response);
+            status?.Invoke("Чтение базы KDBX…");
+            return true;
         }
-        throw new InvalidDataException("В параметрах KDF отсутствует соль S.");
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            DeviceFailed = true;
+            response.Clear();
+            return false;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+            if (result is not null) CryptographicOperations.ZeroMemory(result);
+        }
     }
 }
 

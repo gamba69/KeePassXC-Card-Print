@@ -39,7 +39,7 @@ public sealed class AboutViewModel : INotifyPropertyChanged
             new("SkiaSharp.HarfBuzz", AboutDependencyVersions.SkiaSharpHarfBuzz),
             new("HarfBuzzSharp", AboutDependencyVersions.HarfBuzzSharp),
             new("FluentIcons.Avalonia", AboutDependencyVersions.FluentIcons),
-            new("DgNet.Keepass", AboutDependencyVersions.KeePass),
+            new("KeePassXC.Kdbx", AboutDependencyVersions.KeePass),
             new("Yubico.YubiKey", AboutDependencyVersions.YubiKey),
             new("QRCoder", AboutDependencyVersions.QRCoder),
             new("ZXing.Net", ScannerDependencyVersions.ZXing),

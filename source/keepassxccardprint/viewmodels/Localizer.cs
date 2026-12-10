@@ -21,7 +21,7 @@ public static class Localizer
         ["YubiEnabledCaption"] = ("YubiKey", "YubiKey", "YubiKey"),
         ["YubiSlotCaption"] = ("Слот:", "Слот:", "Slot:"),
         ["YubiShortCaption"] = ("Короткий challenge (LT64)", "Короткий challenge (LT64)", "Short challenge (LT64)"),
-        ["YubiKeyHelp"] = ("HMAC-SHA1 Challenge-Response для KDBX 4. Не меняет настройки ключа.", "HMAC-SHA1 Challenge-Response для KDBX 4. Не змінює налаштування ключа.", "HMAC-SHA1 Challenge-Response for KDBX 4. Does not change device settings."),
+        ["YubiKeyHelp"] = ("HMAC-SHA1 Challenge-Response для KDBX 3 и 4. Не меняет настройки ключа.", "HMAC-SHA1 Challenge-Response для KDBX 3 і 4. Не змінює налаштування ключа.", "HMAC-SHA1 Challenge-Response for KDBX 3 and 4. Does not change device settings."),
         ["YubiDeviceHelp"] = ("Выберите подключённый YubiKey", "Виберіть підключений YubiKey", "Choose a connected YubiKey"),
         ["YubiRefreshHelp"] = ("Обновить список устройств", "Оновити список пристроїв", "Refresh devices"),
         ["YubiShortHelp"] = ("Только для ключей со специально настроенным коротким challenge. В обычном случае выключено.", "Лише для ключів із налаштованим коротким challenge. Зазвичай вимкнено.", "For keys configured to accept a short challenge; normally disabled."),

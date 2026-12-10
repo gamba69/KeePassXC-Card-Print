@@ -6,21 +6,20 @@ using Org.BouncyCastle.Crypto.Parameters;
 
 namespace KeePassXCCardPrint.Testing;
 
-// Temporary stage-0 interoperability probe. NOT a production database repair API.
+// Independent read-only wire-format verification of synthetic KDBX 4.1 fixtures.
 // Only invoked for newly generated password-only synthetic fixtures after round-trip.
 internal static class FixtureKdbxHeader
 {
-    private static readonly byte[] LegacyId = Convert.FromHexString("9E298B196DB44830BDA557F0F7CA20C7");
     private static readonly byte[] StandardId = Convert.FromHexString("9E298B1956DB4773B23DFC3EC6F0A1E6");
     private static readonly byte[] EndMarker = [13, 10, 13, 10];
     private static void Check(bool ok, string detail) => TechnologyTests.Require(ok, "KDBX interoperability: " + detail);
 
-    internal static void Normalize(string path, string fixturePassword)
+    internal static void Verify(string path, string fixturePassword)
     {
         Check(new FileInfo(path).Length is >= 128 and <= 16 * 1024 * 1024, "fixture size");
         var file = File.ReadAllBytes(path);
         Check(file.AsSpan(0, 12).SequenceEqual(Convert.FromHexString("03D9A29A67FB4BB501000400")), "KDBX 4.1 signature");
-        int pos = 12, endLengthOffset = -1, endLength = -1, uuidOffset = -1;
+        int pos = 12; bool hasKdfId = false;
         byte[]? master = null, salt = null;
         uint parallel = 0, version = 0;
         ulong memory = 0, iterations = 0;
@@ -29,7 +28,7 @@ internal static class FixtureKdbxHeader
         while (true)
         {
             Check(pos <= file.Length - 5 && pos < 65536, "outer header boundary");
-            byte id = file[pos++]; int sizeOffset = pos;
+            byte id = file[pos++];
             int length = ReadLength(file, ref pos, file.Length);
             int end = pos + length;
             Check(seen.Add(id), "duplicate header field");
@@ -52,7 +51,7 @@ internal static class FixtureKdbxHeader
                     switch (key)
                     {
                         case "$UUID":
-                            Check(type == 0x42 && valueLength == 16 && (value.SequenceEqual(LegacyId) || value.SequenceEqual(StandardId)), "unexpected KDF identifier"); uuidOffset = cursor; break;
+                            Check(type == 0x42 && valueLength == 16 && value.SequenceEqual(StandardId), "unexpected KDF identifier"); hasKdfId = true; break;
                         case "S": Check(type == 0x42 && valueLength == 32, "KDF salt"); salt = value.ToArray(); break;
                         case "P": Check(type == 4 && valueLength == 4, "KDF parallelism type"); parallel = BinaryPrimitives.ReadUInt32LittleEndian(value); break;
                         case "V": Check(type == 4 && valueLength == 4, "KDF version type"); version = BinaryPrimitives.ReadUInt32LittleEndian(value); break;
@@ -65,12 +64,12 @@ internal static class FixtureKdbxHeader
             }
             if (id == 0)
             {
-                Check(length == 0 || (length == 4 && file.AsSpan(pos, length).SequenceEqual(EndMarker)), "outer end marker");
-                endLengthOffset = sizeOffset; endLength = length; pos = end; break;
+                Check(length == 4 && file.AsSpan(pos, length).SequenceEqual(EndMarker), "outer end marker");
+                pos = end; break;
             }
             pos = end;
         }
-        Check(master is not null && salt is not null && uuidOffset >= 0 && keys.Count == 6, "missing mandatory parameters");
+        Check(master is not null && salt is not null && hasKdfId && keys.Count == 6, "missing mandatory parameters");
         // Strict limits for the exact pinned writer's synthetic profile, not arbitrary vaults.
         Check(version == 19 && memory == 64UL * 1024 * 1024 && iterations == 2 && parallel == 2, "unexpected synthetic KDF profile");
         Check(pos <= file.Length - 64, "header authenticators");
@@ -109,22 +108,6 @@ internal static class FixtureKdbxHeader
                 block += 36 + len; index++;
                 if (len == 0) { Check(block == file.Length, "trailing data"); break; }
             }
-            int delta = 4 - endLength;
-            var header = new byte[pos + delta]; file.AsSpan(0, pos).CopyTo(header);
-            StandardId.CopyTo(header, uuidOffset);
-            BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(endLengthOffset, 4), 4);
-            EndMarker.CopyTo(header, endLengthOffset + 4);
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    output.Write(header); output.Write(SHA256.HashData(header)); output.Write(HMACSHA256.HashData(headerKey, header));
-                    output.Write(file.AsSpan(pos + 64)); output.Flush(true);
-                }
-                File.Move(temporary, path, true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         finally
         {

@@ -8,11 +8,13 @@ next to the summary. Missing reports and unavailable exit codes fail closed.
 The full product build (`build.bat release` or
 `build.bat clean`) and CI invoke both modes; fast builds skip these checks.
 
-11 functional probes from `../common/` run automatically, including the fixed
+Functional probes from `../common/` run automatically, including the fixed
 Argon2id vectors, synthetic KDBX round-trip, CBOR, Brotli, AES-GCM/HKDF/SHA-256,
 binary QR and existing scanner regressions, RS, compression and fragmentation.
-The repeated high-memory Argon2 benchmark (probe 10), camera, printer and
-external KeePassXC checks require Workbench. No Avalonia desktop lifetime is
+The independent KeePassXC CLI compatibility gate is mandatory in both modes;
+see [its test policy](../../docs/kdbx-12.3.5-cli-compatibility.md).
+The repeated high-memory Argon2 benchmark (probe 10), camera and printer
+checks remain in Workbench. No Avalonia desktop lifetime is
 started; no real vault or camera profile is opened. The real release's existing
 native-video, SRT and packaged-executable self-tests remain separate and intact.
 The scanner regression in this test host does not exercise optional native
