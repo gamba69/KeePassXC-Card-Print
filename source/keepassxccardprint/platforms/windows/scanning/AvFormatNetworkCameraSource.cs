@@ -577,9 +577,11 @@ internal static class AvFormatNetworkCameraSource
             var par=(ParametersPrefix*)stream->Parameters;
             if(par->ExtraSize<0||par->ExtraSize>65536||par->ExtraSize!=0&&par->Extra==0)
                 throw Fail(NetworkCameraState.Unsupported,"codec parameters");
-            // AVCodecParameters, not a hand-written SPS parser, supplies initial
-            // geometry; the decoded AVFrame supplies the final source geometry.
-            int bits=codec=="MJPEG"?8:par->BitsRaw is 8 or 10?par->BitsRaw:codec=="H265"&&par->Profile==2?10:0;
+            // AVCodecParameters already contains the codec and often its profile.
+            // HEVC Main (1) is 8 bit and Main10 (2) is 10 bit; other profiles
+            // remain unknown until the first decoded picture confirms the depth.
+            int bits=codec=="MJPEG"?8:par->BitsRaw is 8 or 10?par->BitsRaw:
+                codec=="H265"?(par->Profile switch{1=>8,2=>10,_=>0}):0;
             var shape=(Width:par->Width,Height:par->Height,Bits:bits);
             string observed=codec=="H265"&&bits==10?"Main10":codec;
             streamCodec?.Invoke(observed);
@@ -748,10 +750,14 @@ internal static class AvFormatNetworkCameraSource
                             int pictures=decoder.LastPictures;decoded+=pictures;setup.Decoded(active,revision,pictures);
                             if(pictures>0){lastPicture=Environment.TickCount64;receivedPicture=true;}
                             var actual=decoder.DirectShape;
-                            if(actual.Width>0&&actual.Height>0&&actual.Bits is 8 or 10)
+                            if(pictures>0&&actual.Width>0&&actual.Height>0&&actual.Bits is 8 or 10)
                             {
+                                bool changed=shape!=actual;
                                 shape=actual;string next=codec=="H265"&&actual.Bits==10?"Main10":codec;
-                                if(observed!=next){observed=next;streamCodec?.Invoke(observed);}
+                                if(observed!=next){changed=true;observed=next;streamCodec?.Invoke(observed);}
+                                // Confirm the provisional selection immediately, not one GOP later.
+                                // A genuinely different decoder is still opened only at a key AU.
+                                if(changed)setup.ConfirmShape(observed,actual);
                             }
                             _ct.ThrowIfCancellationRequested();
                             if(bitmap is null)continue;

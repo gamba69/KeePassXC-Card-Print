@@ -83,8 +83,12 @@ the best observed offset of the current media timeline. It is not an absolute
 capture-to-screen measurement. The initial transport/camera latency is unknown;
 processing excludes libavformat's internal receive buffers. USB processing starts
 at the camera callback. Unmatched or absent timestamps produce no corresponding
-measurement. The detail table retains processing, relative lag and local preview
-latency. A frozen graph also retains the historical dominant component.
+measurement. The detail table retains raw processing, relative lag and local preview
+latency. The video-delay card and its graph use a trailing one-second median of
+per-frame maxima (upper middle sample for an even count); the component label
+belongs to that sample. A frozen graph retains the same filtered value and component.
+Missing measurements reset the filter. Dashboard FPS uses measured event cadence
+in the latest second; the journal retains the five-second count-based rate.
 
 Native SRT drains the socket on a dedicated worker and queues at most 128 batches
 of up to 64 KiB. SRT, RTSP and WebRTC restart on excessive compressed queue age

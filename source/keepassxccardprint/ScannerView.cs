@@ -33,7 +33,6 @@ public sealed class ScannerView : UserControl
     private ScannerInputKind _inputKind=ScannerInputKind.Camera;
     private readonly Button _clearRegion = new(), _network = new();
     private readonly TextBlock _networkStatus=new(){TextWrapping=TextWrapping.Wrap};
-    private readonly TextBlock _engineInfo=new(){TextWrapping=TextWrapping.Wrap,IsVisible=false};
     private readonly ContentControl _networkProtection=new(){IsVisible=false,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,1,5,0)};
     private readonly StackPanel _sourceOverview=new(){Spacing=3};
     private readonly StackPanel _sourceLayout=new(){Spacing=8};
@@ -101,6 +100,7 @@ public sealed class ScannerView : UserControl
     private volatile bool _frozen;
     private ScanDiagnostics? _diagnostics;
     private volatile ScannerSensitivity _scanSensitivity = ScannerSensitivity.Adaptive;
+    private readonly object _recognitionModeGate=new();
     private int _scanSequence;
     private long _lastPreview, _bestSampleAt;
     private long _lastRecognitionCompletedAt;
@@ -264,15 +264,18 @@ public sealed class ScannerView : UserControl
             var protocol=new TextBlock{Text=choice.Protocol,FontSize=11,Opacity=.72,VerticalAlignment=VerticalAlignment.Center};
             ToolTip.SetTip(name,choice.Name);row.Children.Add(name);Grid.SetColumn(protocol,1);row.Children.Add(protocol);return row;
         });
-        _cameraActions.ColumnDefinitions=new ColumnDefinitions("*,Auto,Auto,Auto");
+        // A single horizontal group collapses hidden tools without leaving grid gaps.
+        _cameraActions.ColumnDefinitions=new ColumnDefinitions("*,Auto");
+        _devices.VerticalAlignment=VerticalAlignment.Center;
         _cameraActions.Children.Add(_devices);
-        Grid.SetColumn(_network,1);_cameraActions.Children.Add(_network);
-        int diagnosticColumn=2;
-        foreach(var button in new[]{_decoderDiagnostics,_videoDiagnostics})
+        var cameraTools=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,VerticalAlignment=VerticalAlignment.Center};
+        foreach(var button in new[]{_network,_decoderDiagnostics,_videoDiagnostics})
         {
             button.Classes.Add("preview-tool");button.VerticalAlignment=VerticalAlignment.Center;
-            Grid.SetColumn(button,diagnosticColumn++);_cameraActions.Children.Add(button);
+            button.Margin=new Thickness(0);
+            cameraTools.Children.Add(button);
         }
+        Grid.SetColumn(cameraTools,1);_cameraActions.Children.Add(cameraTools);
         toolbar.Children.Add(_cameraActions);
         _file.Margin=new Thickness(0,0,8,2);_fileActions.Children.Add(_file);
         _fileActions.Children.Add(_pdfOptions);
@@ -306,7 +309,7 @@ public sealed class ScannerView : UserControl
         var cameraSettings=new StackPanel{Spacing=4};cameraSettings.Children.Add(Labeled(_resolutionLabel,_modes));
         _sourceOptions.Children.Add(cameraSettings);_cameraSettings=cameraSettings;
         var streamDetails=new WrapPanel{Orientation=Orientation.Horizontal};
-        foreach(var field in new[]{_engineInfo,_networkStatus,_networkTechnical})
+        foreach(var field in new[]{_networkStatus,_networkTechnical})
         {
             field.VerticalAlignment=VerticalAlignment.Center;field.Margin=new Thickness(0,0,16,0);
             streamDetails.Children.Add(field);
@@ -447,7 +450,7 @@ public sealed class ScannerView : UserControl
         _decoderDiagnostics.Click+=async (_,_)=>await OpenLiveSetup();
         _videoRatesTimer.Tick+=(_,_)=>
         {
-            if(_active&&_cameraLive&&!_frozen){UpdateLiveQuality();UpdateSourceSummary();var rates=_videoJournal.Rates;_dashboard.AddVideoRates(rates.Receive,rates.Recognition,rates.Preview);}
+            if(_active&&_cameraLive&&!_frozen){UpdateLiveQuality();UpdateSourceSummary();var rates=_videoJournal.TrendRates;_dashboard.AddVideoRates(rates.Receive,rates.Recognition,rates.Preview);}
         };
         _videoDiagnostics.Click+=(_,_)=>
         {
@@ -462,7 +465,26 @@ public sealed class ScannerView : UserControl
         _rescan.Click += async (_, _) => await Run(Rescan);
         _freeze.Click += async (_, _) => await Run(ToggleFreeze);
         _probeControls.Click += async (_, _) => await Run(ProbeHardware);
-        _sensitivity.SelectionChanged += (_, _) => { if (!_configuring && _sensitivity.SelectedIndex >= 0) { _scanSensitivity = (ScannerSensitivity)_sensitivity.SelectedIndex; _settings.ScannerSensitivity = (int)_scanSensitivity; _dashboard.ResetHistory(); _preferencesChanged?.Invoke(); } };
+        _sensitivity.SelectionChanged += (_, _) =>
+        {
+            if(_configuring||_sensitivity.SelectedIndex<0)return;
+            var mode=(ScannerSensitivity)_sensitivity.SelectedIndex;
+            if(mode==_scanSensitivity)return;
+            lock(_recognitionModeGate)
+            {
+                _scanSensitivity=mode;_settings.ScannerSensitivity=(int)mode;
+                if(_cameraLive&&!_frozen)Interlocked.Increment(ref _freezeEpoch);
+                _videoJournal.ResetRecognitionRates();
+            }
+            if(_cameraLive&&!_frozen)
+            {
+                ResetSamples();DropHits();_diagnostics=null;_shownAnalyzed=false;
+                _analyzedQuality=null;_selectedBurstCount=0;
+                _dashboard.ResetRecognitionHistory();RenderSurface();UpdateStatus();
+            }
+            else _dashboard.ResetHistory();
+            _preferencesChanged?.Invoke();
+        };
         _prev.Click += async (_, _) => await Run(() => LoadPage(_page - 1));
         _next.Click += async (_, _) => await Run(() => LoadPage(_page + 1));
         _rotate.Click += (_, _) => { _rotation = (_rotation + 1) % 4; RememberCameraPreview(); RenderSurface(); };
@@ -560,9 +582,7 @@ public sealed class ScannerView : UserControl
         _resolutionLabel.Text=T("Разрешение","Роздільність","Resolution");_sensitivityLabel.Text=T("Режим поиска","Режим пошуку","Search mode");_timeoutLabel.Text=T("Очистка буфера","Очищення буфера","Clipboard clear");
         ToolIcon(_clearRegion,Icon.DismissCircle,T("Весь кадр — снять ограничение области поиска","Увесь кадр — зняти обмеження ділянки пошуку","Full frame — clear search region"),T("Ctrl + перетаскивание — область поиска; Ctrl + щелчок — весь кадр","Ctrl + перетягування — ділянка пошуку; Ctrl + клацання — увесь кадр","Ctrl + drag — search region; Ctrl + click — full frame"));
         _dashboard.Localize();
-        string manage=T("Управление камерами…","Керування камерами…","Manage cameras…");
-        _network.Content=ActionIconVectors.Create(Icon.CameraEdit);
-        ToolTip.SetTip(_network,manage);Avalonia.Automation.AutomationProperties.SetName(_network,manage);
+        ToolIcon(_network,Icon.CameraEdit,T("Управление камерами…","Керування камерами…","Manage cameras…"));
         ShowNetworkState();
         Caption(_file, Icon.FolderOpen, T("Открыть файл…", "Відкрити файл…", "Open file…"));
         Caption(_paste, Icon.ClipboardPaste, T("Вставить", "Вставити", "Paste"));
@@ -583,7 +603,7 @@ public sealed class ScannerView : UserControl
         bool wasConfiguring = _configuring; _configuring = true;
         _sensitivity.ItemsSource = new[] { T("Быстрый", "Швидкий", "Fast"), T("Адаптивный", "Адаптивний", "Adaptive"), T("Максимальный", "Максимальний", "Maximum") };
         _sensitivity.SelectedIndex = (int)_scanSensitivity; _configuring = wasConfiguring;
-        ToolTip.SetTip(_sensitivity, T("Быстрый — меньше попыток; адаптивный — дополнительные попытки по необходимости; максимальный — наиболее тщательный поиск.", "Швидкий — менше спроб; адаптивний — додаткові спроби за потреби; максимальний — найретельніший пошук.", "Fast — fewer attempts; adaptive — additional attempts as needed; maximum — most thorough search."));
+        ToolTip.SetTip(_sensitivity, T("Быстрый — один лёгкий проход; адаптивный — тщательный поиск при неудаче; максимальный — расширенный поиск с преобразованиями.", "Швидкий — один легкий прохід; адаптивний — ретельний пошук при невдачі; максимальний — розширений пошук із перетвореннями.", "Fast — one lightweight pass; adaptive — thorough fallback on failure; maximum — extended search with transforms."));
         _all.Content = T("Все QR-коды", "Усі QR-коди", "All QR codes");
         _sound.Content = T("Звук", "Звук", "Sound");
         _hide.Content = T("Скрывать секреты", "Приховувати секрети", "Hide secrets");
@@ -750,7 +770,6 @@ public sealed class ScannerView : UserControl
             _=>""
         };
         UpdateTransportSummary();
-        UpdateEngineSummary();
         bool warning=_sourceError.Length>0||NetworkFailed;
         var iconState=(warning?Icon.Warning:_cameraLive?Icon.Camera:_inputKind==ScannerInputKind.Clipboard?Icon.ClipboardPaste:_inputKind==ScannerInputKind.File?Icon.DocumentOnePage:Icon.Camera,warning?"#C58A24":"");
         if(_sourceIconState is not { } previousIcon||previousIcon!=iconState){var glyph=ActionIconVectors.Create(iconState.Item1);if(iconState.Item2.Length>0)glyph.Foreground=new SolidColorBrush(Color.Parse(iconState.Item2));_sourceIcon.Content=glyph;_sourceIconState=iconState;}
@@ -1065,23 +1084,6 @@ public sealed class ScannerView : UserControl
         ShowNetworkState();
         // A retry-counter change does not change the workspace or its camera command.
         if(previous!=state&&!(wasWaiting&&waiting))UpdateControls();
-    }
-    private void UpdateEngineSummary()
-    {
-        string engine="";
-        if(_inputKind==ScannerInputKind.Camera)
-        {
-            if(SelectedProfile is { } profile)
-                engine=profile.ProtocolLabel switch
-                {
-                    "SRT" or "RTSP" or "RTSPS" or "HTTP" or "HTTPS"=>"libavformat",
-                    _=>""
-                };
-            else if(LocalIndex>=0)engine="Media Foundation";
-        }
-        _engineInfo.IsVisible=engine.Length>0;
-        string text=engine.Length==0?"":T("Транспорт","Транспорт","Transport")+": "+engine;
-        if(_engineInfo.Text!=text)_engineInfo.Text=text;
     }
     private async Task OpenLiveSetup()
     {
@@ -1544,6 +1546,7 @@ public sealed class ScannerView : UserControl
             var selection=_searchRegion;
             var hint=_liveSearch.Begin(generation,epoch,sequence,mode,quality,selection);
             frame=DecodeBitmap(pixels.AnalysisBitmap,mode,true,sequence,d=>{if(Current(generation,epoch))progress(d);},selection,pixels,hint);
+            if(!Current(generation,epoch)){frame.Dispose();frame=null;ReleaseRecognition(generation,epoch);return;}
             if(hint is not null&&Current(generation,epoch))_liveSearch.Observe(generation,epoch,sequence,frame.Diagnostics);
             if(Current(generation,epoch)&&NetworkLive)
             {
@@ -1552,6 +1555,7 @@ public sealed class ScannerView : UserControl
             }
             var result=frame;
             var session=Volatile.Read(ref _videoSession);
+            lock(_recognitionModeGate)
             if(Current(generation,epoch))
             {
                 Interlocked.Exchange(ref _lastRecognitionCompletedAt,Environment.TickCount64);

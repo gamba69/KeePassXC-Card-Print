@@ -1,5 +1,34 @@
 # Changelog
 
+## [12.2.76] - 2026-12-10
+
+- Start the saved camera decoder on the first random-access picture using known stream parameters and a provisional compatible saved report when metadata is incomplete. Confirm actual format and cadence without reopening an unchanged decoder, preserve CPU fallback, and fall back on a configured GPU picture timeout with continuing packet ingress.
+- Distinguish restart, reset, recommendation, optimization, remaining tests, diagnostics and stop/close with separate Fluent action icons.
+
+## [12.2.75] - 2026-12-10
+
+- Use consistent Fluent icons for stability settings, component management, diagnostics and reset actions. Replace stock stability-policy numeric spinners with compact template-editor-style fields, with range validation, keyboard stepping and hold-to-repeat. Fit the criteria dialog to its content.
+
+## [12.2.74] - 2026-12-10
+
+- Place network camera settings actions together below the FFmpeg version, compact recognized QR quality into two aligned columns, and unify result dialog action icon sizes and spacing. Hide empty operation feedback until needed.
+
+## [12.2.73] - 2026-12-10
+
+- Differentiate QR search strategies: one lightweight multi-code pass for Fast, lightweight first with thorough fallback for Adaptive, and full recovery passes for Maximum. Reset recognition-only telemetry and invalidate in-flight scans on mode changes. Bump decoder measurement revision for the changed Fast workload.
+
+## [12.2.72] - 2026-12-10
+
+- Unify camera selector action buttons using the shared square preview-tool style and equal Fluent icon sizes; collapse unavailable tools without leaving extra gaps.
+
+## [12.2.71] - 2026-12-09
+
+- Remove the redundant transport-library label from the scanner source overview; keep decoder details, reconnect counts and technical journal information.
+
+## [12.2.70] - 2026-12-09
+
+- Use short-window measured frame cadence for dashboard FPS and a narrower FPS graph scale; keep five-second journal rates unchanged. Smooth the video-delay card and its history with a trailing one-second median while preserving the selected component and raw detailed statistics.
+
 ## [12.2.69] - 2026-12-09
 
 - Show one video-delay card using the maximum of measured demux-to-preview processing time and relative presentation lag; retain all three individual timings in the measurement table. Match native decoder output to ingress PTS, reset timeline on discontinuities, and preserve the dominant component during historical graph inspection. Missing measurements stay unknown; this is not absolute capture-to-screen latency.

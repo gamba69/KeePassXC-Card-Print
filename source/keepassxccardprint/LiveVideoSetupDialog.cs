@@ -264,18 +264,22 @@ internal static class LiveVideoSetupDialog
     {
         var policy=Setup.CurrentPolicy;
         var win=CreateWindow(owner,T("Критерии стабильности","Критерії стабільності","Stability criteria"),590,510,440,350);
+        var screen=owner.Screens.ScreenFromWindow(owner)??owner.Screens.Primary;
+        win.MaxHeight=screen is null?win.Height:Math.Max(win.MinHeight,DialogScreenPolicy.ClientLimit(screen.WorkingArea,screen.Scaling,new Size(24,64)).Height);
+        win.Height=double.NaN;win.SizeToContent=SizeToContent.Height;
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
-        var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
+        var footer=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,ItemSpacing=6,LineSpacing=6,Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var reset=PrintDialogButtons.Create(T("По умолчанию","За замовчуванням","Defaults"),ActionIconVectors.Create(Icon.ArrowSync));
         var save=PrintDialogButtons.Create(T("Сохранить","Зберегти","Save"),ActionIconVectors.Create(Icon.Checkmark));
         var cancel=PrintDialogButtons.Create(T("Отмена","Скасувати","Cancel"),ActionIconVectors.Create(Icon.Dismiss));
-        foreach(var b in new[]{reset,save,cancel}){b.Margin=new Thickness(3);footer.Children.Add(b);}
-        var body=new StackPanel{Spacing=7};root.Children.Add(Scroll(body));
+        foreach(var b in new[]{reset,save,cancel})footer.Children.Add(b);
+        var body=new StackPanel{Spacing=6};root.Children.Add(Scroll(body));
         body.Children.Add(Text(T("Локальные критерии для всех камер. Ошибки декодирования и неверный тракт не считаются стабильными при любых порогах.","Локальні критерії для всіх камер. Помилки декодування та хибний тракт не вважаються стабільними за будь-яких порогів.","Local criteria for all cameras. Decode errors and wrong readback cannot be classified as stable.")));
-        NumericUpDown Field(string label,int min,int max,int value)
+        CompactIntegerField Field(string label,int min,int max,int value)
         {
-            var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,110"),ColumnSpacing=8};g.Children.Add(Text(label));
-            var n=new NumericUpDown{Minimum=min,Maximum=max,Increment=1,Value=value};Grid.SetColumn(n,1);g.Children.Add(n);body.Children.Add(g);return n;
+            var g=new Grid{ColumnDefinitions=new ColumnDefinitions("*,86"),ColumnSpacing=8};g.Children.Add(Text(label));
+            var n=new CompactIntegerField(label,min,max,value,T("Увеличить","Збільшити","Increase"),T("Уменьшить","Зменшити","Decrease"));
+            Grid.SetColumn(n,1);g.Children.Add(n);body.Children.Add(g);return n;
         }
         var fps=Field(T("Минимальная доля целевого FPS, %","Мінімальна частка цільового FPS, %","Minimum target FPS, %"),50,100,policy.FpsPercent);
         var cadence=Field(T("Допуск частоты источника, % (мин. 0,6 FPS)","Допуск частоти джерела, % (мін. 0,6 FPS)","Source cadence tolerance, % (min. 0.6 FPS)"),1,25,policy.CadencePercent);
@@ -287,13 +291,16 @@ internal static class LiveVideoSetupDialog
         var qr=Field(T("Мин. поисков QR/с (0 — не учитывать)","Мін. пошуків QR/с (0 — не враховувати)","Min QR searches/s (0 = ignore)"),0,120,policy.MinQr);
         var cpu=Field(T("Макс. CPU, %","Макс. CPU, %","Max CPU, %"),1,100,policy.MaxCpu);
         var quick=new CheckBox{Content=T("Ускоренный первичный замер; полный тест финалистов","Прискорений первинний замір; повний тест фіналістів","Short screening; full finalist verification"),IsChecked=policy.Quick};body.Children.Add(quick);
-        var feedback=Text();body.Children.Add(feedback);bool changed=false;
-        reset.Click+=(_,_)=>{var p=new Setup.Policy();fps.Value=p.FpsPercent;cadence.Value=p.CadencePercent;lag.Value=p.MaxLagMs;gap.Value=p.MaxGapMs;gapFrames.Value=p.GapFrames;lost.Value=p.MaxLost;recoveries.Value=p.MaxRecoveries;qr.Value=p.MinQr;cpu.Value=p.MaxCpu;quick.IsChecked=p.Quick;};
+        var feedback=Text();feedback.IsVisible=false;body.Children.Add(feedback);bool changed=false;
+        reset.Click+=(_,_)=>{var p=new Setup.Policy();fps.Value=p.FpsPercent;cadence.Value=p.CadencePercent;lag.Value=p.MaxLagMs;gap.Value=p.MaxGapMs;gapFrames.Value=p.GapFrames;lost.Value=p.MaxLost;recoveries.Value=p.MaxRecoveries;qr.Value=p.MinQr;cpu.Value=p.MaxCpu;quick.IsChecked=p.Quick;feedback.IsVisible=false;};
         save.Click+=(_,_)=>
         {
-            if(new[]{fps,cadence,lag,gap,gapFrames,lost,recoveries,qr,cpu}.Any(n=>n.Value is null))return;
-            var p=new Setup.Policy((int)fps.Value!.Value,(int)cadence.Value!.Value,(int)lag.Value!.Value,(int)gap.Value!.Value,(int)lost.Value!.Value,(int)recoveries.Value!.Value,(int)qr.Value!.Value,(int)cpu.Value!.Value,quick.IsChecked==true,(int)gapFrames.Value!.Value);
-            try{Setup.SavePolicy(p);changed=true;win.Close();}catch{feedback.Text=T("Не удалось сохранить критерии","Не вдалося зберегти критерії","Could not save criteria");}
+            if(new[]{fps,cadence,lag,gap,gapFrames,lost,recoveries,qr,cpu}.FirstOrDefault(n=>n.Value is null) is { } invalid)
+            {
+                feedback.Text=T("Введите целые числа в допустимых пределах.","Введіть цілі числа в допустимих межах.","Enter integers within the allowed ranges.");feedback.IsVisible=true;invalid.FocusEditor();return;
+            }
+            var p=new Setup.Policy(fps.Value!.Value,cadence.Value!.Value,lag.Value!.Value,gap.Value!.Value,lost.Value!.Value,recoveries.Value!.Value,qr.Value!.Value,cpu.Value!.Value,quick.IsChecked==true,gapFrames.Value!.Value);
+            try{Setup.SavePolicy(p);changed=true;win.Close();}catch{feedback.Text=T("Не удалось сохранить критерии","Не вдалося зберегти критерії","Could not save criteria");feedback.IsVisible=true;}
         };
         cancel.Click+=(_,_)=>win.Close();await win.ShowDialog(owner);return changed;
     }
@@ -316,8 +323,8 @@ internal static class LiveVideoSetupDialog
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
         var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         Button Action(string label,Icon icon){var b=PrintDialogButtons.Create(label,ActionIconVectors.Create(icon));b.Margin=new Thickness(3,3,0,0);footer.Children.Add(b);return b;}
-        var reset=Action(T("Сбросить","Скинути","Reset"),Icon.ArrowSync);var optimize=Action(T("Оптимизировать","Оптимізувати","Optimize"),Icon.Pulse);
-        var remaining=Action(T("Проверить оставшиеся","Перевірити решту","Test remaining"),Icon.ArrowSync);
+        var reset=Action(T("Сбросить","Скинути","Reset"),Icon.ArrowSync);var optimize=Action(T("Оптимизировать","Оптимізувати","Optimize"),Icon.Wrench);
+        var remaining=Action(T("Проверить оставшиеся","Перевірити решту","Test remaining"),Icon.Search);
         var cancel=Action(T("Отменить тест","Скасувати тест","Cancel test"),Icon.DismissCircle);var apply=Action(T("Применить","Застосувати","Apply"),Icon.Checkmark);var close=Action(T("Закрыть","Закрити","Close"),Icon.Dismiss);
         var progress=new StackPanel{Spacing=3,Margin=new Thickness(0,3,0,3)};DockPanel.SetDock(progress,Dock.Bottom);root.Children.Add(progress);
         var status=Text();status.IsVisible=false;progress.Children.Add(status);
@@ -352,7 +359,7 @@ internal static class LiveVideoSetupDialog
         var info=new StackPanel{Spacing=3};info.Children.Add(source);info.Children.Add(captureStatus);headerRow.Children.Add(info);
         var captureActions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5,VerticalAlignment=VerticalAlignment.Center};
         var capture=PrintDialogButtons.Create(T("Запустить","Запустити","Start"),ActionIconVectors.Create(Icon.Camera));
-        var restart=PrintDialogButtons.Create(T("Перезапустить","Перезапустити","Restart"),ActionIconVectors.Create(Icon.ArrowSync));
+        var restart=PrintDialogButtons.Create(T("Перезапустить","Перезапустити","Restart"),ActionIconVectors.Create(Icon.ArrowRotateClockwise));
         captureActions.Children.Add(capture);captureActions.Children.Add(restart);Grid.SetColumn(captureActions,1);headerRow.Children.Add(captureActions);
         header.Children.Add(headerRow);header.Children.Add(active);header.Children.Add(captureError);
         var headerCard=Card(header);headerCard.Margin=new Thickness(0,0,0,7);DockPanel.SetDock(headerCard,Dock.Top);root.Children.Add(headerCard);
@@ -364,7 +371,7 @@ internal static class LiveVideoSetupDialog
         Field(T("Аппаратный декодер","Апаратний декодер","Hardware decoder"),primary);
         Field(T("Программный декодер","Програмний декодер","Software decoder"),reserve);
         var prefer=new CheckBox{Content=T("Предпочитать аппаратное декодирование","Надавати перевагу апаратному декодуванню","Prefer hardware decoding"),IsChecked=true};selection.Children.Add(prefer);
-        var recommend=PrintDialogButtons.Create(T("Выбрать рекомендуемые","Обрати рекомендовані","Use recommended"),ActionIconVectors.Create(Icon.ArrowSync));selection.Children.Add(recommend);
+        var recommend=PrintDialogButtons.Create(T("Выбрать рекомендуемые","Обрати рекомендовані","Use recommended"),ActionIconVectors.Create(Icon.Star));selection.Children.Add(recommend);
         var impact=Text();impact.FontSize=12;selection.Children.Add(impact);body.Children.Add(Card(selection));
         var technical=PrintDialogButtons.Create(T("Диагностика недоступных и непроверенных","Діагностика недоступних і неперевірених","Unavailable and untested diagnostics"),ActionIconVectors.Create(Icon.Pulse));
         var criteria=PrintDialogButtons.Create(T("Критерии стабильности…","Критерії стабільності…","Stability criteria…"),ActionIconVectors.Create(Icon.Settings));
@@ -389,7 +396,7 @@ internal static class LiveVideoSetupDialog
             {
                 previousCaptureState=state;previousChanging=changingCapture;
                 string label=capturing?T("Остановить","Зупинити","Stop"):T("Запустить","Запустити","Start");
-                var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5};content.Children.Add(ActionIconVectors.Create(capturing?Icon.Dismiss:Icon.Camera));content.Children.Add(Text(label));capture.Content=content;
+                var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5};content.Children.Add(ActionIconVectors.Create(capturing?Icon.Stop:Icon.Camera));content.Children.Add(Text(label));capture.Content=content;
                 Avalonia.Automation.AutomationProperties.SetName(capture,label);
             }
             capture.IsEnabled=!changingCapture&&!choosing&&state!=CaptureState.Unavailable;

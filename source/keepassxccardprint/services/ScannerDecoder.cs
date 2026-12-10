@@ -117,7 +117,7 @@ internal static class ScannerDecoder
                 return candidate;
             }
 
-            void Try(byte[] data, int width, int height, Area area, ScanPass method, bool global = false)
+            void Try(byte[] data, int width, int height, Area area, ScanPass method, bool global = false, bool thorough = true)
             {
                 if (!CanTry()) return;
                 attempts++; pass = method; progress?.Invoke(Snapshot(false));
@@ -127,18 +127,19 @@ internal static class ScannerDecoder
                 var source = new PlanarYUVLuminanceSource(data,width,height,0,0,width,height,false);
                 var input = new BinaryBitmap(global ? new GlobalHistogramBinarizer(source) : new HybridBinarizer(source));
                 var hints = new Dictionary<DecodeHintType,object> {
-                    [DecodeHintType.TRY_HARDER] = true,
                     [DecodeHintType.NEED_RESULT_POINT_CALLBACK] = (ResultPointCallback)(point => {
                         if (point is FinderPattern fp) { points.Add(((int)Math.Round(fp.X),(int)Math.Round(fp.Y))); estimated = Math.Max(estimated, fp.EstimatedModuleSize * area.W / width); }
                     })
                 };
+                if(thorough)hints[DecodeHintType.TRY_HARDER]=true;
                 // GlobalHistogramBinarizer may return null for a flat image.
                 // QRCodeMultiReader assumes a non-null matrix.
                 if (input.BlackMatrix is null) return;
                 Result[] found = [];
                 try { found = new QRCodeMultiReader().decodeMultiple(input,hints) ?? []; }
                 catch (ReaderException) { }
-                if (found.Length == 0)
+                // Fast keeps multi-code detection, but does not repeat a failed scan.
+                if (thorough && found.Length == 0)
                 {
                     try { var single = new ZXing.QrCode.QRCodeReader().decode(input,hints); if (single is not null) found = [single]; }
                     catch (ReaderException) { }
@@ -146,7 +147,7 @@ internal static class ScannerDecoder
                 finderPoints = Math.Max(finderPoints,points.Count);
                 modulePixels = Math.Max(modulePixels,estimated);
                 // Check geometric detection independently of decoding, only on failed passes.
-                if (found.Length == 0 && points.Count >= 3 && qr is not { Decoded:true })
+                if (thorough && found.Length == 0 && points.Count >= 3 && qr is not { Decoded:true })
                 {
                     try
                     {
@@ -180,7 +181,7 @@ internal static class ScannerDecoder
                 }
                 progress?.Invoke(Snapshot(false));
             }
-            void Variant(Area area, ScanPass method)
+            void Variant(Area area, ScanPass method, bool thorough = true)
             {
                 if (!CanTry()) return;
                 int width = area.W, height = area.H;
@@ -201,7 +202,7 @@ internal static class ScannerDecoder
                             if (width < 64 || height < 64) return;
                             transformed = Resize(data,width,height,width/2,height/2); width/=2; height/=2; break;
                     }
-                    Try(transformed,width,height,area,method,method == ScanPass.Global);
+                    Try(transformed,width,height,area,method,method == ScanPass.Global,thorough);
                 }
                 finally
                 {
@@ -214,14 +215,21 @@ internal static class ScannerDecoder
                 var area=Intersect(ToArea(recent,w,h),search);
                 if(area.W>=21&&area.H>=21&&area!=search)
                 {
-                    Variant(area,ScanPass.Region);
+                    Variant(area,ScanPass.Region,thorough:false);
                     if(hits.Count>0){diagnostics=Snapshot(true);return hits;}
                 }
             }
             // A missed hint must never prevent at least one original-frame pass,
             // even if the crop exhausted this adaptive scan's time budget.
             mandatoryOriginal=true;
-            try{Variant(search,ScanPass.Original);}finally{mandatoryOriginal=false;}
+            try{Variant(search,ScanPass.Original,thorough:sensitivity==ScannerSensitivity.Maximum);}finally{mandatoryOriginal=false;}
+            // Adaptive starts with the same inexpensive pass as Fast. A live
+            // success needs no further processing; a miss escalates on the original
+            // pixels before trying transformations. Static scans still seek other codes.
+            if(sensitivity==ScannerSensitivity.Adaptive&&(!live||hits.Count==0))
+                Variant(search,ScanPass.Original,thorough:true);
+            if(live&&sensitivity==ScannerSensitivity.Adaptive&&hits.Count>0)
+            {diagnostics=Snapshot(true);return hits;}
             if (sensitivity != ScannerSensitivity.Fast)
             {
                 // No early exit for static sources: additional passes can find other codes.

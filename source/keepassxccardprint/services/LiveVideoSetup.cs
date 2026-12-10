@@ -24,7 +24,7 @@ internal static class LiveVideoSetup
         internal bool SameShape(Source other)=>Codec==other.Codec&&Width==other.Width&&Height==other.Height&&Bits==other.Bits&&Cap==other.Cap;
         internal bool Matches(Source other)=>SameShape(other)&&Math.Abs(Fps-other.Fps)<=Math.Max(.6,Math.Min(Fps,other.Fps)*.05);
     }
-    internal const int CurrentMeasurementRevision=5;
+    internal const int CurrentMeasurementRevision=6;
     internal sealed record Policy(int FpsPercent=95,int CadencePercent=5,int MaxLagMs=250,int MaxGapMs=250,int MaxLost=0,int MaxRecoveries=0,int MinQr=0,int MaxCpu=100,bool Quick=true,int GapFrames=4)
     {
         internal bool Valid=>FpsPercent is >=50 and <=100&&CadencePercent is >=1 and <=25&&MaxLagMs is >=50 and <=2000&&MaxGapMs is >=50 and <=2000&&MaxLost is >=0 and <=100&&MaxRecoveries is >=0 and <=10&&MinQr is >=0 and <=120&&MaxCpu is >=1 and <=100&&GapFrames is >=1 and <=12;
@@ -418,6 +418,33 @@ internal static class LiveVideoSetup
             if(s._trialPreview!=1||s._fastScans!=1||s.RecognitionTrial(first).Revision.HasValue)throw new InvalidDataException("Video stale window exclusion");
             ForgetPicture(first);ForgetPicture(stale);
         }
+        internal static void VerifyStartupSelection()
+        {
+            var cpu=Default;var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"ffmpeg");
+            var key=new string('a',64);var date=DateTimeOffset.UtcNow;
+            var main=new Source("H265",3840,2160,8,24,0);
+            var saved=new Report(key,main,gpu,cpu,[],date);
+            var older=saved with {Source=main with {Fps=30},Date=date.AddDays(-1)};
+            var ten=saved with {Source=new Source("Main10",3840,2160,10,24,0),Date=date.AddDays(-2)};
+            var reports=new[]{older,ten,saved};
+            if(StartupReport(reports,"H265",(3840,2160,0),0)!=saved||
+                StartupReport(reports,"H265",(3840,2160,8),0,older)!=older||
+                StartupReport(reports,"Main10",(3840,2160,10),0)!=ten||
+                StartupReport(reports,"H264",(3840,2160,0),0) is not null||
+                StartupReport(reports,"H265",(1920,1080,0),0) is not null||
+                StartupReport(reports,"H265",(3840,2160,8),24) is not null)
+                throw new InvalidDataException("Saved decoder startup shape selection");
+            // Simulate an already requested provisional GPU without native hardware.
+            var s=new Session();s._saved=reports;s._applied=saved;s._desired=gpu;s._revision=7;
+            s.ConfirmShape("H265",(3840,2160,8));s.DiscoverRate(24,1000,24);
+            if(s._revision!=7||s._desired!=gpu||s._source?.Fps!=24)
+                throw new InvalidDataException("Confirming source must not reopen saved GPU");
+            // A failed provisional GPU must not be retried when depth/FPS are confirmed.
+            var reserve=new Session();reserve._saved=reports;reserve._applied=saved;reserve._desired=cpu;reserve._onReserve=true;reserve._revision=8;
+            reserve.ConfirmShape("H265",(3840,2160,8));reserve.DiscoverRate(24,1000,24);
+            if(reserve._revision!=8||reserve._desired!=cpu||!reserve._onReserve)
+                throw new InvalidDataException("Confirming source must retain CPU reserve");
+        }
         internal static void VerifyInterrupted()
         {
             var s=new Session();var c=Default;
@@ -589,29 +616,69 @@ internal static class LiveVideoSetup
                 Request(DefaultFor(_source),Environment.TickCount64);
             }
         }
+        // Missing container metadata is not a reason to instantiate a CPU decoder.
+        // The saved report is scoped to the same camera/hardware/FPS-cap key.
+        // Known values must agree; unknown dimensions/depth are provisional only.
+        private static bool MatchesKnown(Source source,string codec,(int Width,int Height,int Bits) shape,int cap)
+            =>source.Cap==cap&&(source.Codec==codec||codec=="H265"&&shape.Bits==0&&source.Codec=="Main10")&&
+                (shape.Width<=0||source.Width==shape.Width)&&(shape.Height<=0||source.Height==shape.Height)&&
+                (shape.Bits is not (8 or 10)||source.Bits==shape.Bits);
+        private static Report? StartupReport(IEnumerable<Report> saved,string codec,(int Width,int Height,int Bits) shape,int cap,Report? preferred=null)
+        {
+            var matching=saved.Where(r=>MatchesKnown(r.Source,codec,shape,cap)).ToArray();
+            // Multiple tested source rates are possible. Prefer the already selected
+            // report, otherwise the most recent explicit assignment for this camera.
+            return preferred is not null&&matching.Contains(preferred)?preferred:
+                matching.OrderByDescending(r=>r.Date).FirstOrDefault();
+        }
+        private void SelectObservedReport(Report? report,long now)
+        {
+            var previous=_applied;
+            if(previous==report)return; // confirmation must not reopen an identical decoder
+            _applied=report;
+            // Preserve a working CPU reserve while validating another report for
+            // the same failed GPU; do not retry it just because the FPS became known.
+            bool keepReserve=_onReserve&&report is not null&&previous?.Primary==report.Primary&&
+                (_desired==report.Reserve||_desired==DefaultFor(_source));
+            if(keepReserve)return;
+            _onReserve=false;
+            var target=SavedTarget();
+            if(target!=_desired)Request(target,now);
+        }
+        private void UpdateSourceShape(string codec,(int Width,int Height,int Bits) shape)
+        {
+            if(shape.Width<=0||shape.Height<=0||shape.Bits is not (8 or 10))return;
+            var next=new Source(codec,shape.Width,shape.Height,shape.Bits,0,_cap);
+            if(_source is not null&&_source.SameShape(next))return;
+            bool changed=_source is not null;
+            if(_running)Cancel("source-changed");
+            _source=next;_sourceAt=-1;_rateChange=0;_timelineRateKnown=false;_timelineFps=null;
+            _rows.Clear();_draft=false;_before=null;_healthAt=-1;_bad=0;
+            long now=Environment.TickCount64;
+            var report=StartupReport(_saved,codec,shape,_cap,_applied);
+            if(report is not null||_applied is not null)SelectObservedReport(report,now);
+            else if(changed||!Available(_desired)||next.Codec=="MJPEG")
+            {
+                _onReserve=false;
+                var target=DefaultFor(next);if(target!=_desired)Request(target,now);
+            }
+        }
         // Called on a complete random-access AU, before the old decoder is released.
         internal (Configuration Config,long Revision) AtKey(string codec,(int Width,int Height,int Bits) shape)
         {
             lock(_gate)
             {
-                if(shape.Width>0&&shape.Height>0&&shape.Bits is 8 or 10)
+                if(shape.Width>0&&shape.Height>0&&shape.Bits is 8 or 10)UpdateSourceShape(codec,shape);
+                else if(_source is null&&_applied is null&&!_running)
                 {
-                    var next=new Source(codec,shape.Width,shape.Height,shape.Bits,0,_cap);
-                    if(_source is null||!_source.SameShape(next))
-                    {
-                        bool changed=_source is not null;
-                        if(_running)Cancel("source-changed");
-                        _source=next;_sourceAt=-1;_rateChange=0;_timelineRateKnown=false;_timelineFps=null;_applied=null;_rows.Clear();_draft=false;_before=null;_onReserve=false;
-                        // Start a uniquely matching saved primary immediately; its rate
-                        // is checked against the arriving stream before optimization.
-                        var matching=_saved.Where(r=>r.Source.SameShape(next)).ToArray();
-                        if(matching.Length==1){_applied=matching[0];Request(SavedTarget(),Environment.TickCount64);}
-                        else if(changed||!Available(_desired)||next.Codec=="MJPEG")Request(DefaultFor(next),Environment.TickCount64);
-                    }
+                    var report=StartupReport(_saved,codec,shape,_cap);
+                    if(report is not null)SelectObservedReport(report,Environment.TickCount64);
                 }
                 return (_desired,_revision);
             }
         }
+        internal void ConfirmShape(string codec,(int Width,int Height,int Bits) shape)
+        {lock(_gate)UpdateSourceShape(codec,shape);}
         internal void Opened(Configuration c)
         {
             lock(_gate)
@@ -779,24 +846,22 @@ internal static class LiveVideoSetup
             if(_source.Fps<=0)
             {
                 _source=_source with {Fps=nominal};RestoreDraft();
-                var previous=_applied;
-                _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
-                if(_applied is not null)
-                {
-                    // Do not return from a reserve that was selected during bootstrap.
-                    if(previous!=_applied){_onReserve=false;Request(SavedTarget(),now);}
-                }
-                else if(previous is not null){_onReserve=false;Request(DefaultFor(_source),now);}
-
+                SelectObservedReport(_saved.FirstOrDefault(r=>r.Source.Matches(_source)),now);
             }
             else if(Math.Abs(fps-_source.Fps)>Math.Max(.6,_source.Fps*.05))
             {
                 if(++_rateChange>=3)
                 {
                     if(_running)Cancel("source-changed");
-                    _source=_source with {Fps=nominal};_rateChange=0;_rows.Clear();_draft=false;_before=null;_onReserve=false;RestoreDraft();
-                    _applied=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
-                    Request(SavedTarget(),now);
+                    _source=_source with {Fps=nominal};_rateChange=0;_rows.Clear();_draft=false;_before=null;RestoreDraft();
+                    _healthAt=-1;_bad=0;
+                    var report=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
+                    if(report is null&&_applied is null)
+                    {
+                        _onReserve=false;
+                        var target=DefaultFor(_source);if(target!=_desired)Request(target,now);
+                    }
+                    else SelectObservedReport(report,now);
                 }
             }
             else _rateChange=0;
@@ -904,7 +969,12 @@ internal static class LiveVideoSetup
                 {
                     // Let a requested restore reach a random-access picture even
                     // if the abandoned GPU no longer produces output. Bounded wait.
-                    if(config==_desired)return false;
+                    if(config==_desired)
+                    {
+                        if(config is {Cpu:null}&&_applied is not null&&Failed(config,"no-output"))
+                        {advanced=true;return true;}
+                        return false;
+                    }
                     if(now-_requested<15000)return true;
                     // A stalled, obsolete context may be disposed once; the next
                     // transport-provided key can initialize the requested path.
@@ -943,7 +1013,7 @@ internal static class LiveVideoSetup
     }
     internal static void Verify()
     {
-        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();Session.VerifyEvidence();Session.VerifyInterrupted();
+        VideoCompatibilityCache.Verify();VideoTrialSamples.Verify();Session.VerifyEvidence();Session.VerifyInterrupted();Session.VerifyStartupSelection();
         AdaptiveVideoDecoder.VerifyConfiguredKeys();AvCodecThreadTuning.Verify();VideoHardwareRegistry.Verify();
         if(VideoDecoderManager.ValidId("auto")||VideoDecoderManager.ValidId("hardware")||VideoDecoderManager.ValidId("libde265"))throw new InvalidDataException("Retired decoder ID accepted");
         var cpu=Default;var other=cpu with {Cpu=new AvCodecThreadTuning.Plan(1,2,1)};var gpu=new Configuration("ffmpeg-d3d11va-0-1234",null,"ffmpeg");

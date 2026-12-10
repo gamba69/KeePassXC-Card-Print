@@ -104,6 +104,7 @@ internal sealed class ScannerDashboard : StackPanel
     private Metric[] _shownCards=[];
     private bool _camera=true,_network;
     private readonly VideoLatencyClock _latencyClock=new();
+    private readonly VideoDelayMedian _delayMedian=new();
     private int _videoDominant;
     private static readonly Metric[] LiveCards=[Metric.NetFps,Metric.PreviewFps,Metric.RecognitionFps,Metric.VideoDelay,
         Metric.Light,Metric.FrameContrast,Metric.FrameDetail,Metric.Change];
@@ -285,9 +286,11 @@ internal sealed class ScannerDashboard : StackPanel
         Set(Metric.PreviewDelay,preview,now,true);
         Set(Metric.VideoProcessing,processing,now,true);
         Set(Metric.VideoLag,lag,now,true);
-        var (maximum,kind)=VideoLatencyClock.Maximum(processing,lag);_videoDominant=kind;
-        Set(Metric.VideoDelay,maximum,now,true);
-        var entry=_entries[Metric.VideoDelay];(entry.Dominance??=new ScannerMetricWindow()).Add(now,maximum.HasValue?kind:null);
+        var (maximum,kind)=VideoLatencyClock.Maximum(processing,lag);
+        var (filtered,filteredKind)=_delayMedian.Add(now,maximum,kind,timing,generation,epoch);
+        _videoDominant=filteredKind;
+        Set(Metric.VideoDelay,filtered,now,true);
+        var entry=_entries[Metric.VideoDelay];(entry.Dominance??=new ScannerMetricWindow()).Add(now,filtered.HasValue?filteredKind:null);
         Refresh(false);
     }
     internal void AddVideoRates(double receive,double recognition,double preview)
@@ -299,8 +302,17 @@ internal sealed class ScannerDashboard : StackPanel
         long now=Environment.TickCount64;Set(Metric.NetKbps,sample.Kbps,now,true);Set(Metric.NetReceive,sample.ReceiveMs,now,true);
         Set(Metric.VideoDecodeMs,sample.DecodeMs,now,true);Set(Metric.NetInterval,sample.IntervalMs,now,true);Set(Metric.NetBytes,sample.Bytes,now,true);Set(Metric.NetRetries,sample.Reconnects,now,true);Refresh(false);
     }
-    internal void ResetHistory(){foreach(var e in _entries.Values){e.Graph?.CancelInspection();e.Window.Clear();e.Dominance?.Clear();}Refresh(true);}
+    internal void ResetHistory(){_delayMedian.Reset();foreach(var e in _entries.Values){e.Graph?.CancelInspection();e.Window.Clear();e.Dominance?.Clear();}Refresh(true);}
     internal void Clear(){_latencyClock.Reset();_videoDominant=0;_completed=null;_frame=null;foreach(var e in _entries.Values)e.Value=null;ResetHistory();}
+    internal void ResetRecognitionHistory()
+    {
+        _completed=null;
+        foreach(var metric in ScanRows.Concat(ExtraRows).Concat(new[]{Metric.RecognitionFps,Metric.Module,Metric.Detail,Metric.Contrast,Metric.Side,Metric.Modules,Metric.QrLight,Metric.QrEdge}))
+        {
+            var e=_entries[metric];e.Graph?.CancelInspection();e.Window.Clear();e.Value=null;e.DisplayValue=null;
+        }
+        Refresh(true);
+    }
     internal void FilterChanged(int eligible,int invalid){Set(Metric.Eligible,_completed is null?null:eligible,0,false);Set(Metric.Invalid,_completed is null?null:invalid,0,false);Refresh(true);}
     internal void Refresh(bool force)
     {
@@ -323,10 +335,10 @@ internal sealed class ScannerDashboard : StackPanel
                 e.Title.Text=T(display.Def.Ru,display.Def.Uk,display.Def.En);
                 ToolTip.SetTip(e.Title,e.Title.Text);
                 if(display.Def.Id==Metric.VideoDelay)
-                    ToolTip.SetTip(e.Title,T("Максимум обработки (от демультиплексора/USB callback до обновления превью) и дополнительного отставания по PTS. Не полная задержка от захвата.","Максимум обробки (від демультиплексора/USB callback до оновлення прев’ю) і додаткового відставання за PTS. Не повна затримка від захоплення.","Maximum of processing (demux/USB callback to preview update) and additional PTS lag. Not absolute capture latency."));
+                    ToolTip.SetTip(e.Title,T("Медиана за 1 с максимума обработки и дополнительного отставания по PTS. Не полная задержка от захвата. В таблице — исходные измерения.","Медіана за 1 с максимуму обробки та додаткового відставання за PTS. Не повна затримка від захоплення. У таблиці — вихідні вимірювання.","Trailing 1 s median of maximum processing and additional PTS lag. Not absolute capture latency. Raw measurements in the table."));
                 e.DisplayValue=current;
                 var displayGrade=Rate(e,current);
-                graph.Set(e.Window.Points(),now,displayGrade==Grade.Unknown?new SolidColorBrush(Color.Parse("#6489BB")):ColorFor(displayGrade),_live&&!_frozen,e.Dominance?.Points());
+                graph.Set(e.Window.Points(),now,displayGrade==Grade.Unknown?new SolidColorBrush(Color.Parse("#6489BB")):ColorFor(displayGrade),_live&&!_frozen,e.Dominance?.Points(),e.Def.Id is Metric.NetFps or Metric.PreviewFps or Metric.RecognitionFps);
                 UpdateCardReading(e);
             }
         }
@@ -428,7 +440,7 @@ internal sealed class ScannerDashboard : StackPanel
         internal double Scale=1;
         internal string RangeLabel {get;private set;}="—";
         private static string RangeNumber(double v)=>v is >0 and <.01?"<0.01":v.ToString("0.##");
-        internal void Set((long Time,double Value)[] points,long now,IBrush brush,bool rolling,(long Time,double Value)[]? kinds=null)
+        internal void Set((long Time,double Value)[] points,long now,IBrush brush,bool rolling,(long Time,double Value)[]? kinds=null,bool fps=false)
         {
             if(IsInspecting)return;
             _kinds=kinds??[];
@@ -437,8 +449,8 @@ internal sealed class ScannerDashboard : StackPanel
             foreach(var p in points)if(p.Time<=_right&&_right-p.Time<=ScannerMetricWindow.WindowMs&&double.IsFinite(p.Value)){min=Math.Min(min,p.Value);max=Math.Max(max,p.Value);}
             if(double.IsFinite(min)&&double.IsFinite(max))
             {
-                // Keep a modest margin, without forcing a zero baseline on small positive delays.
-                double span=Math.Max(.1,Math.Max(Math.Abs(min),Math.Abs(max))*.05);
+                // FPS: reveal small measured variations without inventing jitter.
+                double span=fps ? .25 : Math.Max(.1,Math.Max(Math.Abs(min),Math.Abs(max))*.05);
                 double margin=Math.Max(span,(max-min)*.2)/2;
                 _low=Math.Max(0,min-margin);_high=Math.Max(max+margin,_low+span);
                 RangeLabel=$"{RangeNumber(min)} – {RangeNumber(max)}";

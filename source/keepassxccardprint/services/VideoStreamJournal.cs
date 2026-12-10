@@ -34,6 +34,12 @@ internal sealed class VideoStreamJournal
     private (double Receive,double Recognition,double Preview) _stoppedRates;
     internal (double Receive,double Recognition,double Preview) Rates
     {get{lock(_gate)return _current is null?(0d,0d,0d):_rates.Read(Environment.TickCount64);}}
+    internal (double Receive,double Recognition,double Preview) TrendRates
+    {get{lock(_gate)return _current is null?(0d,0d,0d):_rates.ReadTrend(Environment.TickCount64);}}
+    internal void ResetRecognitionRates()
+    {
+        lock(_gate){_rates.ResetRecognition(Environment.TickCount64);_scanMetrics="—";_lastRecognitionReport=0;}
+    }
     private long _srtLost,_srtRetransmitted,_srtDropped,_lastLost,_lastRetransmitted,_lastDropped;
     private static string Stamp()=>DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff 'UTC'",CultureInfo.InvariantCulture);
     private void Add(Session? session,string category,string message)

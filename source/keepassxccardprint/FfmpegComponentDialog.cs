@@ -78,9 +78,9 @@ internal static class FfmpegComponentDialog
         StackPanel Group(string title,Icon icon)
         {
             var body=new StackPanel{Spacing=5};var header=new StackPanel{Orientation=Orientation.Horizontal,Spacing=7};
-            header.Children.Add(ActionIconVectors.Create(icon,18));header.Children.Add(Heading(title));body.Children.Add(header);stack.Children.Add(Card(body));return body;
+            header.Children.Add(ActionIconVectors.Create(icon,16));var caption=Heading(title);caption.VerticalAlignment=VerticalAlignment.Center;header.Children.Add(caption);body.Children.Add(header);stack.Children.Add(Card(body));return body;
         }
-        var current=Group(T("Текущая сборка","Поточна збірка","Installed build"),Icon.Settings);
+        var current=Group(T("Текущая сборка","Поточна збірка","Installed build"),Icon.DocumentOnePage);
         var installed=Text();current.Children.Add(installed);
         var currentActions=Actions();current.Children.Add(currentActions);
         var reinstall=Action(currentActions,T("Переустановить","Перевстановити","Reinstall"),Icon.ArrowSync);
@@ -115,9 +115,9 @@ internal static class FfmpegComponentDialog
         var previous=Text();recovery.Children.Add(previous);
         var recoveryActions=Actions();recovery.Children.Add(recoveryActions);
         var rollback=Action(recoveryActions,T("Восстановить предыдущую","Відновити попередню","Restore previous"),Icon.History);
-        var diagnostics=Group(T("Диагностика","Діагностика","Diagnostics"),Icon.Settings);
+        var diagnostics=Group(T("Диагностика","Діагностика","Diagnostics"),Icon.Pulse);
         var diagnosticActions=Actions();diagnostics.Children.Add(diagnosticActions);
-        var inventory=Action(diagnosticActions,T("Интерфейсы текущей сборки","Інтерфейси поточної збірки","Installed interfaces"),Icon.Settings);
+        var inventory=Action(diagnosticActions,T("Интерфейсы текущей сборки","Інтерфейси поточної збірки","Installed interfaces"),Icon.DocumentSettings);
         var reportButton=Action(diagnosticActions,T("Последняя проверка","Остання перевірка","Last validation"),Icon.DocumentOnePage);
         var status=Text();stack.Children.Add(status);
         var bar=new ProgressBar{Minimum=0,Maximum=100,Height=7,IsVisible=false};stack.Children.Add(bar);

@@ -145,15 +145,15 @@
             <fi:FluentIcon Classes="section-heading-icon" Icon="ArrowDownload" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource KpTextBrush}"/>
             <TextBlock Grid.Column="1" x:Name="FfmpegCaption" Classes="section-heading" Text="FFmpeg" VerticalAlignment="Center"/>
           </Grid>
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBlock x:Name="FfmpegState" VerticalAlignment="Center" TextWrapping="Wrap"/>
-            <Button Grid.Column="1" Click="OnManageFfmpeg" HorizontalAlignment="Right">
-              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Settings" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="FfmpegManageLabel" VerticalAlignment="Center"/></StackPanel>
+          <TextBlock x:Name="FfmpegState" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="6">
+            <Button Click="OnManageFfmpeg" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Wrench" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="FfmpegManageLabel" VerticalAlignment="Center"/></StackPanel>
             </Button>
-          </Grid>
-          <Button Click="OnVideoCriteria" HorizontalAlignment="Right">
-            <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Pulse" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="VideoCriteriaLabel" VerticalAlignment="Center"/></StackPanel>
-          </Button>
+            <Button Click="OnVideoCriteria" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="Settings" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="VideoCriteriaLabel" VerticalAlignment="Center"/></StackPanel>
+            </Button>
+          </StackPanel>
         </StackPanel>
       </Border>
       <Border Classes="settings-card" Padding="11">
@@ -166,7 +166,7 @@
                      Text="Сброс настроек с резервным копированием. История печати сохраняется, если явно не выбрать её удаление."/>
           <Button x:Name="ResetSettingsButton" HorizontalAlignment="Left" Click="OnResetSettings">
             <StackPanel Orientation="Horizontal" Spacing="6">
-              <fi:FluentIcon Icon="Settings" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/>
+              <fi:FluentIcon Icon="ArrowSync" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/>
               <TextBlock x:Name="ResetSettingsButtonLabel" Text="Сбросить настройки…" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>

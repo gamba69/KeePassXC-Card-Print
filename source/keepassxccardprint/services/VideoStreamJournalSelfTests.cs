@@ -11,7 +11,19 @@ internal static class VideoStreamJournalSelfTests
         for(int i=0;i<20;i++)rates.Mark(2,1100+i*220);
         var window=rates.Read(6000);
         Check(window.Receive==5&&window.Recognition==1&&window.Preview==4,"rolling FPS independent counters");
+        var switched=new LiveFrameRates();switched.Reset(1000);
+        switched.Mark(0,5000);switched.Mark(1,5000);switched.Mark(2,5000);
+        switched.ResetRecognition(5100);
+        Check(switched.Read(5100).Recognition==0&&switched.Read(5100).Receive>0&&switched.Read(5100).Preview>0,"mode switch resets only recognition rate");
+        switched.Mark(1,5200);
+        Check(switched.Read(6100).Recognition==1,"recognition rate uses new mode start");
         Check(rates.Read(11000)==(0d,0d,0d),"rolling FPS expire without new frames");
+        rates.Reset(0);
+        for(int i=0;i<24;i++){rates.Mark(0,1000+i*41);rates.Mark(2,1000+i*42);}
+        var trend=rates.ReadTrend(1970);
+        Check(trend.Receive>trend.Preview&&trend.Preview>23&&trend.Receive<25,"trend preserves actual cadence variation");
+        Check(rates.ReadTrend(2050).Receive<trend.Receive,"trend decays when next frame is overdue");
+        Check(rates.ReadTrend(4000)==(0d,0d,0d),"short trend expires without frames");
         using(var units=new VideoAccessUnitQueue())
         {
             byte[] fixture=[1,2,3];

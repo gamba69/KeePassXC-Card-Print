@@ -97,7 +97,20 @@ internal static class ScannerSelfTests
                 if(multiDiagnostics.Qr is {Decoded:true})Require(hits.Any(h=>h.Quality is {Decoded:true}),"retain decoded QR measurements on individual hits");
             }
             finally { foreach(var hit in hits) hit.Dispose(); }
+            hits=ScannerDecoder.Decode(multi,ScannerSensitivity.Fast,true,0,out var fastDiagnostics);
+            try
+            {
+                Require(fastDiagnostics.Complete&&fastDiagnostics.Attempts==1,"fast uses one pass");
+                Require(hits.Count==2&&hits.Any(h=>h.Payload.Text==denseText)&&hits.Any(h=>h.Payload.Text=="scanner self-test"),"fast retains multiple QR detection");
+            }
+            finally { foreach(var hit in hits)hit.Dispose(); }
+            hits=ScannerDecoder.Decode(image,ScannerSensitivity.Adaptive,true,0,out var adaptiveDiagnostics);
+            try {Require(hits.Count==1&&adaptiveDiagnostics.Attempts==1,"adaptive live success stops after first pass");}
+            finally { foreach(var hit in hits)hit.Dispose(); }
             using var blank = new SKBitmap(320,240); blank.Erase(SKColors.White);
+            hits=ScannerDecoder.Decode(blank,ScannerSensitivity.Fast,true,0,out var fastMiss);
+            try {Require(hits.Count==0&&fastMiss.Attempts==1&&fastMiss.Complete,"fast miss does not escalate");}
+            finally { foreach(var hit in hits)hit.Dispose(); }
             hits = ScannerDecoder.Decode(blank,ScannerSensitivity.Adaptive,false,0,out var emptyDiagnostics);
             try { Require(hits.Count==0 && !emptyDiagnostics.Located && emptyDiagnostics.Complete,"blank input diagnostics"); }
             finally { foreach(var hit in hits) hit.Dispose(); }
@@ -120,6 +133,14 @@ internal static class ScannerSelfTests
             for(int i=1;i<=100;i++)window.Add(i,i);
             Require(window.Percentile(.05)==5 && window.Percentile(.95)==95,"rolling percentiles");
             VideoLatencyClock.Verify();
+            var median=new VideoDelayMedian();
+            Require(median.Add(0,50,1,null,1,1)==(50d,1),"delay median first sample");
+            median.Add(100,400,2,null,1,1);median.Add(200,49,1,null,1,1);
+            Require(median.Add(300,51,2,null,1,1)==(51d,2),"delay median retains representative component");
+            Require(median.Add(1400,80,1,null,1,1)==(80d,1),"delay median expires by time");
+            Require(median.Add(1450,null,0,null,1,1)==((double?)null,0),"missing delay clears median");
+            Require(median.Add(1500,120,2,null,1,1)==(120d,2),"no old delay after missing sample");
+            Require(median.Add(1550,30,1,null,1,2)==(30d,1),"delay median resets on epoch change");
             window.Add(101,null);Require(window.Count==100,"unknown is not zero");
             window.Trim(30_101);Require(window.Count==0 && window.Percentile(.95) is null,"rolling expiry");
             foreach(int fps in new[]{30,60,120,240})
