@@ -24,7 +24,7 @@ internal static class RegressionRunner
                 string details = i == 3 ? TechnologyTests.Argon(CancellationToken.None, vectorsOnly: true)
                     : TechnologyTests.Run(i, folder, CancellationToken.None);
                 report.Add("[PASS] " + name);
-                if (name is "KDBX Card Print integration" or "KDBX archive source model" or "KDBX archive recovery writer" or "KDBX independent KeePassXC CLI")
+                if (name is "KDBX Card Print integration" or "KDBX archive source model" or "KDBX archive recovery writer" or "KDBX independent KeePassXC CLI" or "KPC-1 archive core" or "KPC-1 archive printing")
                     report.AddRange(details.Split('\n', StringSplitOptions.RemoveEmptyEntries));
             }
             catch (Exception ex)

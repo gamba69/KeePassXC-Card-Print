@@ -18,11 +18,12 @@ internal static class TechnologyTests
     // Public password for synthetic fixtures only; never use for real vaults.
     internal const string FixturePassword = "123";
     internal static readonly int[] Sizes = [292, 394, 482, 565, 624, 704, 715];
-    internal static readonly string[] Names = ["KDBX round-trip", "CBOR", "Brotli", "Argon2id", "HKDF / AES-GCM / SHA-256", "Binary QR / scanner", "Reed-Solomon (reference)", "Resource checks", "Typical record compression", "Repeated Argon2id / memory", "RS candidate and physical layout", "Fragment planning / envelope tamper", "KDBX Card Print integration", "KDBX archive source model", "KDBX archive recovery writer", "KDBX independent KeePassXC CLI"];
+    internal static readonly string[] Names = ["KDBX round-trip", "CBOR", "Brotli", "Argon2id", "HKDF / AES-GCM / SHA-256", "Binary QR / scanner", "Reed-Solomon (reference)", "Resource checks", "Typical record compression", "Repeated Argon2id / memory", "RS candidate and physical layout", "Fragment planning / envelope tamper", "KDBX Card Print integration", "KDBX archive source model", "KDBX archive recovery writer", "KDBX independent KeePassXC CLI", "KPC-1 archive core", "KPC-1 archive printing"];
     internal static string Run(int index, string folder, CancellationToken token) => index switch
     {
         0 => Vault(folder), 1 => Cbor(), 2 => Compress(), 3 => Argon(token), 4 => Crypto(),
-        5 => Qr(token), 6 => ReferenceRs.Test(token), 7 => Limits(), 8 => ExtendedProbes.Compression(token), 9 => ExtendedProbes.KdfMemory(token), 10 => ReferenceRs.Extended(token), 11 => ExtendedProbes.Fragments(token), 12 => KdbxMigrationTests.Run(folder, token), 13 => ArchiveSourceTests.Run(folder, token), 14 => ArchiveWriterTests.Run(folder, token), 15 => KdbxCliTests.Run(folder, token), _ => throw new ArgumentOutOfRangeException(nameof(index))
+        5 => Qr(token), 6 => ReferenceRs.Test(token), 7 => Limits(), 8 => ExtendedProbes.Compression(token), 9 => ExtendedProbes.KdfMemory(token), 10 => ReferenceRs.Extended(token), 11 => ExtendedProbes.Fragments(token), 12 => KdbxMigrationTests.Run(folder, token), 13 => ArchiveSourceTests.Run(folder, token), 14 => ArchiveWriterTests.Run(folder, token), 15 => KdbxCliTests.Run(folder, token),
+        16 => KpcCoreTests.Run(folder, token), 17 => KpcPrintTests.Run(folder, token), _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
     internal static void Require(bool ok, string check)
     {

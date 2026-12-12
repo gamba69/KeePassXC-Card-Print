@@ -107,6 +107,19 @@ internal static class KdbxArchiveWriter
         }
     }
 
+    // For a newly assembled archive graph (not an opened source vault), derive the
+    // expected diagnostics independently from the library before the existing
+    // strict writer compares them during staging and readback. No file is written.
+    internal static IReadOnlyList<string> InspectProjectedReferences(ArchiveDatabase source, string newPassword, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var database = KdbxDatabase.Create(newPassword);
+        using var builder = new Builder(database.ResourceLimits, token);
+        var now = DateTime.UtcNow;
+        builder.Fill(database, source, new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc));
+        return Array.AsReadOnly(database.GetReferenceIssues().ToArray());
+    }
+
     private static bool IsIdentityConflict(string code) => code is
         "Reference.InvalidLiveUuid" or "Reference.InvalidIconUuid" or "Reference.IconUuidCollision"
         or "Reference.InvalidDeletedUuid" or "Reference.LiveTombstone" or "Reference.HistoryUuidMismatch";

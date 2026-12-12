@@ -149,7 +149,7 @@ public sealed partial class ShellViewModel
         ScheduleCardPreview();
     }
     public string VaultStatus { get => _vaultStatus; set { _vaultStatus = value; Changed(); Changed(nameof(Status)); } }
-    public bool Busy { get => _busy; set { _busy = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(HasRecords)); Changed(nameof(CanRefreshRecords)); Changed(nameof(Status)); Changed(nameof(PrintReady)); } }
+    public bool Busy { get => _busy; set { _busy = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(HasRecords)); Changed(nameof(CanRefreshRecords)); Changed(nameof(Status)); Changed(nameof(PrintReady)); NotifyArchivePrint(); } }
     public bool CanOpen => !_busy;
     public string SelectedCountText => Localizer.ResolveLanguage(_settings.Language) switch
     {
@@ -345,6 +345,7 @@ public sealed partial class ShellViewModel
     private void UpdateSelectedCount()
     {
         _selectedCount = VaultRecords.Count(r => r.Selected);
+        CheckArchiveSelection();
         Changed(nameof(SelectedCountText));
         Changed(nameof(Status));
         Changed(nameof(PrintReady));
@@ -371,7 +372,7 @@ public sealed partial class ShellViewModel
 
     public void ClearVault()
     {
-        _snapshot?.ReleaseArchive();
+        ReleaseArchiveForVaultClose();
         _selectionSaveTimer.Stop();
         CloseCardPreview();
         foreach (var r in VaultRecords)

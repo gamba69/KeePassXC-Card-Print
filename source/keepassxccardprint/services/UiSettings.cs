@@ -66,6 +66,8 @@ public sealed class UiSettings
     public double MappingListFraction { get; set; } = .45;
     public bool PreviewShowSheets { get; set; }
     public string PrintRepresentationMode { get; set; } = PrintRepresentation.Standard;
+    public int ApplicationQrDensity { get; set; } // 0 = existing template rules
+    public int ArchiveQrDensity { get; set; } = 3;
     public string PaperFormat { get; set; } = "A4";
     public int PrintStartSlot { get; set; } = 1;
     public bool PrintLandscape { get; set; }
@@ -139,6 +141,8 @@ public sealed class UiSettingsStore
     {
         data.SchemaVersion = 1;
         data.PrintRepresentationMode = PrintRepresentation.Normalize(data.PrintRepresentationMode);
+        data.ApplicationQrDensity=QrDensityProfiles.Normalize(data.ApplicationQrDensity,0);
+        data.ArchiveQrDensity=QrDensityProfiles.Normalize(data.ArchiveQrDensity);
         data.PreviewToolbarDock = data.PreviewToolbarDock is "top" or "side" ? data.PreviewToolbarDock : "top";
         data.MappingListFraction = AdaptiveViewport.MappingFraction(data.MappingListFraction);
         data.PreviewAnimationDurationMs = Math.Clamp(data.PreviewAnimationDurationMs,50,500);

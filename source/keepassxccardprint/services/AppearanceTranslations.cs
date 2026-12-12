@@ -10,6 +10,10 @@ internal static class AppearanceTranslations
         {
             ["width_mm"] = ("Ширина, мм", "Width, mm"),
             ["height_mm"] = ("Висота, мм", "Height, mm"),
+            ["archive_width_mm"] = ("Ширина архівної картки, мм", "Archive card width, mm"),
+            ["archive_height_mm"] = ("Висота архівної картки, мм", "Archive card height, mm"),
+            ["archive_qr_size_mm"] = ("Розмір архівного QR, мм", "Archive QR size, mm"),
+            ["archive_title_size_pt"] = ("Розмір назви архіву, pt", "Archive title size, pt"),
             ["density"] = ("Щільність", "Density"),
             ["style"] = ("Стиль", "Style"),
             ["secret_font"] = ("Моноширинний шрифт", "Monospaced font"),
@@ -176,6 +180,7 @@ internal static class AppearanceTranslations
         new Dictionary<string, (string Uk, string En)>(StringComparer.Ordinal)
         {
             ["Геометрия"] = ("Геометрія", "Geometry"),
+            ["Архив"] = ("Архів", "Archive"),
             ["Шапка и подвал"] = ("Шапка та колонтитул", "Header and footer"),
             ["Шрифты"] = ("Шрифти", "Fonts"),
             ["Поля и содержимое"] = ("Поля та вміст", "Fields and content"),
@@ -302,6 +307,10 @@ internal static class AppearanceTranslations
             ["back_art_icon_size_mm"] = ("Розмір декоративної векторної іконки на звороті.", "Size of the decorative vector icon on the reverse side."),
             ["width_mm"] = ("Фізична ширина картки у міліметрах; визначає простір для тексту, колонок та QR.", "Physical card width in millimeters; controls space for text, columns and QR codes."),
             ["height_mm"] = ("Фізична висота картки у міліметрах; визначає обсяг вмісту до перенесення.", "Physical card height in millimeters; controls how much content fits before continuation."),
+            ["archive_width_mm"] = ("Фізична ширина архівної картки (35–205 мм). Змішане завдання використовує ширину звичайного шаблону; зміни діють для нового архіву.", "Physical archive card width (35–205 mm). Mixed jobs use standard template width; changes apply to newly prepared archives."),
+            ["archive_height_mm"] = ("Фізична висота архівної картки (45–292 мм). Змішане завдання використовує висоту звичайного шаблону; зміни діють для нового архіву.", "Physical archive card height (45–292 mm). Mixed jobs use standard template height; changes apply to newly prepared archives."),
+            ["archive_qr_size_mm"] = ("Бажана сторона архівного QR (30–50 мм) з вільною зоною. Профіль щільності та геометрія картки обмежують місткість.", "Preferred archive QR side (30–50 mm), including quiet zone. Density profile and card geometry constrain capacity."),
+            ["archive_title_size_pt"] = ("Бажаний розмір назви архівної картки (6–12 pt). Не змінює двійкові дані QR; знеособлення приховує назву запису.", "Preferred archive card title size (6–12 pt). Does not change binary QR data; anonymization hides the entry title."),
             ["density"] = ("Щільність компонування: компактне розміщення зменшує відступи й текст, просторе — збільшує.", "Layout density: compact reduces spacing and text size; spacious increases them."),
             ["style"] = ("Стиль шапки, роздільників та акцентів лицьового боку. Дані KeePassXC не змінюються.", "Visual style of the front-side header, separators and accents; KeePassXC data is unchanged."),
             ["secret_font"] = ("Моноширинний шрифт для паролів, TOTP і кодів відновлення з комплектної папки fonts.", "Monospaced font for passwords, TOTP and recovery codes, loaded from bundled fonts."),

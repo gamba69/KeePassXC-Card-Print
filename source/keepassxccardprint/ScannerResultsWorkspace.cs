@@ -73,6 +73,7 @@ internal sealed class ScannerResultsWorkspace : Grid
                 ScannerKind.Passkey=>entry.Payload.Rp,
                 ScannerKind.Url when Uri.TryCreate(entry.Payload.Text,UriKind.Absolute,out var uri)=>uri.Host,
                 ScannerKind.Text or ScannerKind.Binary=>entry.Payload.Bytes.Length+" B",
+                ScannerKind.Calibration=>entry.Payload.Calibration?.Caption(UiText.Language)??"",
                 _=>""
             };
             var text=new TextBlock{Text=label+(description.Length>0?" · "+description:""),VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};Grid.SetColumn(text,2);row.Children.Add(text);return row;

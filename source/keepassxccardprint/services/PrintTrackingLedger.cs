@@ -131,6 +131,7 @@ public sealed class PrintTrackingLedger
         foreach(var slot in sheet.Slots)
         {
             var card=slot.Card;
+            if(card.IsArchive)continue;
             var part=sheet.Reverse ? card.Continuation : card.Front;
             if(part is null || failures?.Contains(slot.CardIndex)==true)continue;
             var entry=Entry(part.Record.Uuid);
@@ -142,7 +143,8 @@ public sealed class PrintTrackingLedger
     }
     public void AppendHistory(string printer,string mode,string result,IReadOnlyList<CardPrintSheet> sheets)
     {
-        var ids=sheets.SelectMany(s=>s.Slots).Select(s=>s.Card.Front.Record.Uuid)
+        if(sheets.SelectMany(s=>s.Slots).All(s=>s.Card.ArchiveFront?.Calibration is not null))return;
+        var ids=sheets.SelectMany(s=>s.Slots).Where(s=>!s.Card.IsArchive).Select(s=>s.Card.Front.Record.Uuid)
             .Distinct().ToList();
         _data.History.Insert(0,new PrintJobHistory
         {

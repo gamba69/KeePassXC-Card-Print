@@ -1,0 +1,60 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using KeePassXCCardPrint.Archive;
+using KeePassXCCardPrint.Services;
+
+namespace KeePassXCCardPrint;
+
+internal sealed record KpcPrintSetupResult(KpcPrintOptions Options,string? Credential);
+internal sealed class KpcPrintSetupWindow : Window
+{
+    internal KpcPrintSetupWindow(string language,bool mixed,string[] names,double qrSize)
+    {
+        string L(string ru,string uk,string en)=>TemplateEditorLayout.L(language,ru,uk,en);
+        Title=L("Формирование архива","Формування архіву","Prepare archive");
+        Width=540;Height=620;MinWidth=360;MinHeight=300;ShowInTaskbar=false;WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        PrintWindowIcons.Attach(this);AdaptiveViewport.LimitDialog(this);
+        var root=new DockPanel();var body=new StackPanel{Spacing=7,Margin=new Thickness(12)};
+        var footer=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(12)};
+        var start=PrintDialogButtons.Create(L("Сформировать","Сформувати","Prepare"),"check");
+        var cancel=PrintDialogButtons.Create(L("Отмена","Скасувати","Cancel"),"cancel");
+        footer.Children.Add(start);footer.Children.Add(cancel);DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
+        root.Children.Add(new ScrollViewer{Content=body});Content=root;
+        TextBlock Text(string value)=>new(){Text=value,TextWrapping=TextWrapping.Wrap};
+        CheckBox Check(string value,bool yes=false)=>new(){Content=value,IsChecked=yes};
+        var scope=new ComboBox{ItemsSource=new[]{L("Полная запись","Повний запис","Full record"),L("Печатаемые поля","Друковані поля","Printed fields"),L("Выбранные поля","Вибрані поля","Selected fields")},SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var fields=new ListBox{ItemsSource=names,SelectionMode=SelectionMode.Multiple,MaxHeight=150,IsVisible=false};
+        body.Children.Add(Text(L("Состав архивируемых данных","Склад архівованих даних","Archive contents")));body.Children.Add(scope);body.Children.Add(fields);
+        var fieldHint=Text(L("Выберите точные имена полей. Для каждой записи берутся только существующие поля; пустой выбор записи запрещён.","Виберіть точні імена полів. Для кожного запису беруться лише наявні поля; порожній вибір запису заборонено.","Choose exact field names. Each entry uses its existing selected fields; empty entry selections are refused."));fieldHint.IsVisible=false;body.Children.Add(fieldHint);
+        scope.SelectionChanged+=(_,_)=>fields.IsVisible=fieldHint.IsVisible=scope.SelectedIndex==2;
+        var attachment=Check(L("Вложения","Вкладення","Attachments"));var history=Check(L("История редакций","Історія редакцій","Entry history"));var icons=Check(L("Пользовательские иконки","Користувацькі іконки","Custom icons"));
+        body.Children.Add(attachment);body.Children.Add(history);body.Children.Add(icons);
+        var duplex=Check(L("Двусторонняя печать","Двосторонній друк","Duplex printing"),true);
+        var one=Check(L("Одна запись на физической карточке","Один запис на фізичній картці","One record per physical card"));
+        body.Children.Add(duplex);body.Children.Add(one);duplex.IsCheckedChanged+=(_,_)=>one.IsEnabled=duplex.IsChecked==true;
+        var encrypted=Check(L("Шифрование архивных QR","Шифрування архівних QR","Encrypt archive QR codes"));
+        var anon=Check(L("Обезличивание архивных подписей","Знеособлення архівних підписів","Anonymize archive captions"));anon.IsEnabled=false;
+        var pw=new TextBox{PasswordChar='●',PlaceholderText=L("Пароль восстановления","Пароль відновлення","Recovery password"),IsEnabled=false};
+        var confirm=new TextBox{PasswordChar='●',PlaceholderText=L("Повторите пароль","Повторіть пароль","Repeat password"),IsEnabled=false};
+        encrypted.IsCheckedChanged+=(_,_)=>{bool enabled=encrypted.IsChecked==true;pw.IsEnabled=confirm.IsEnabled=anon.IsEnabled=enabled;if(!enabled){pw.Text=confirm.Text="";anon.IsChecked=false;}};
+        body.Children.Add(encrypted);body.Children.Add(pw);body.Children.Add(confirm);body.Children.Add(anon);
+        var warning=Text(mixed?L("Внимание: обычные карточки остаются открытыми даже при шифровании и обезличивании архивных QR.","Увага: звичайні картки залишаються відкритими навіть при шифруванні й знеособленні архівних QR.","Warning: ordinary cards remain readable even with encrypted and anonymized archive QR codes."):
+            L("Без шифрования QR содержит открытые секреты. Пароль восстановления не сохраняется. QR-профиль предварительный; сначала проверьте печать и сканирование.","Без шифрування QR містить відкриті секрети. Пароль відновлення не зберігається. QR-профіль попередній; спочатку перевірте друк і сканування.","Unencrypted QR codes contain readable secrets. The recovery password is not stored. QR profile is provisional; test printing and scanning first."));warning.Classes.Add("hint");body.Children.Add(warning);
+        var notice=Text("");notice.Classes.Add("hint");body.Children.Add(notice);
+        start.Click+=(_,_)=>
+        {
+            bool enc=encrypted.IsChecked==true;
+            if(enc&&(string.IsNullOrEmpty(pw.Text)||pw.Text!=confirm.Text)){notice.Text=L("Введите совпадающие непустые пароли.","Введіть однакові непорожні паролі.","Enter matching nonempty passwords.");return;}
+            var chosen=fields.SelectedItems?.OfType<string>().ToArray()??[];
+            if(scope.SelectedIndex==2&&chosen.Length==0){notice.Text=L("Выберите поля.","Виберіть поля.","Select fields.");return;}
+            var flags=(attachment.IsChecked==true?KpcSelectionFlags.Attachments:KpcSelectionFlags.None)|
+                (history.IsChecked==true?KpcSelectionFlags.History:KpcSelectionFlags.None)|(icons.IsChecked==true?KpcSelectionFlags.CustomIcons:KpcSelectionFlags.None);
+            var result=new KpcPrintSetupResult(new(duplex.IsChecked==true,one.IsChecked==true,anon.IsChecked==true,enc,qrSize,(KpcSelectionMode)scope.SelectedIndex,flags,chosen),enc?pw.Text:null);
+            pw.Text=confirm.Text="";Close(result);
+        };
+        cancel.Click+=(_,_)=>Close((KpcPrintSetupResult?)null);
+        Closed+=(_,_)=>{pw.Text=confirm.Text="";};
+    }
+}

@@ -40,6 +40,8 @@ public sealed class AboutViewModel : INotifyPropertyChanged
             new("HarfBuzzSharp", AboutDependencyVersions.HarfBuzzSharp),
             new("FluentIcons.Avalonia", AboutDependencyVersions.FluentIcons),
             new("KeePassXC.Kdbx", AboutDependencyVersions.KeePass),
+            new("BouncyCastle.Cryptography", ArchiveDependencyVersions.BouncyCastle),
+            new("System.Formats.Cbor", ArchiveDependencyVersions.Cbor),
             new("Yubico.YubiKey", AboutDependencyVersions.YubiKey),
             new("QRCoder", AboutDependencyVersions.QRCoder),
             new("ZXing.Net", ScannerDependencyVersions.ZXing),

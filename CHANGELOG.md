@@ -1,5 +1,40 @@
 # Changelog
 
+## [12.6.3] - 2026-12-12
+
+- Build archive QR vector contours with SKPathBuilder instead of obsolete SKPath.AddRect, preserving exact geometry and winding fill.
+
+## [12.6.2] - 2026-12-12
+
+- Draw archive QR modules as one winding-filled vector path to avoid independently composited module edges in PDF/XPS. Keep exact geometry and quiet zones.
+- Use up to 600 DPI and disable PDFium vector-path smoothing in Maximum scan sensitivity, within the existing 5500-pixel page limit; keep normal PDF rendering unchanged.
+- Add all 30 calibration combinations to PDF module-fidelity checks at both render resolutions; extend end-to-end PDF decoding to text profiles and report failing profile, result count and scanner diagnostics without payloads.
+
+## [12.6.1] - 2026-12-12
+
+- Register all four archive appearance settings in the descriptor, group ownership and RU/UK/EN help registries; synchronize the 197-property build and runtime contracts.
+- Add archive appearance default, bounds, read-only and JSON round-trip regression checks. Report missing keys and duplicates in the appearance preflight.
+
+## [12.6.0] - 2026-12-12
+
+- Add explicit in-memory archive print jobs, balanced DATA fragmentation, binary QR physical layout and common vector/PDF/raster rendering.
+- Enable archive and combined previews, with selection, encryption, anonymized captions and independent archive geometry in templates.
+- Keep card identities fixed within a prepared job, prevent invalid duplex submission and keep archive sides out of ordinary print tracking.
+- Add five physical QR density profiles, independent application/archive settings, and synthetic text/binary M/Q/H calibration printing and scanner results.
+- Add automated layout, QR round-trip, sheet/PDF, security and cancellation tests. Physical print and camera acceptance remain pending.
+
+## [12.5.1] - 2026-12-12
+
+- Correct the KPC-1 recovery fixture: entry/group/history custom-data timestamps are not writable in KDBX 4.1. Keep strict compatibility and semantic verification enabled.
+- Add separate archive preservation and export-refusal tests for unsupported custom-data timestamps and subsecond dates; report structural KDBX writer codes and issues on test failures.
+
+## [12.5.0] - 2026-12-12
+
+- Add the independent KPC-1 archive core: explicit source/record identities, per-record selection, typed deterministic CBOR, bounded Brotli envelopes, Argon2id/HKDF/AES-GCM, and binary packet framing/validation.
+- Add single-record recovery through the existing verified KDBX writer, without changing source databases or enabling unfinished archive UI controls.
+- Register extensive managed/Native AOT Regression and Workbench tests, independent Python-generated wire vectors, malformed/tampered input, randomized cases and KeePassXC CLI recovery checks.
+- Document the exact core schema, security boundaries and deferred paper-layout, scanning, redundancy and history work. Expose existing cryptography and CBOR dependencies in About.
+
 ## [12.4.9] - 2026-12-12
 
 - Add matching preview help buttons and localized gesture reference dialogs for cards/templates and video scanning, including Ctrl interactions, navigation and zoom.

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace KeePassXCCardPrint.Services;
 
-internal enum ScannerKind { Totp, Passkey, Url, Text, Binary, Invalid }
+internal enum ScannerKind { Totp, Passkey, Url, Text, Binary, Invalid, Calibration }
 
 internal sealed class ScannerPayload : IDisposable
 {
@@ -23,20 +23,28 @@ internal sealed class ScannerPayload : IDisposable
     internal string CredentialId { get; private init; } = "";
     internal string UserHandle { get; private init; } = "";
     internal string PrivateKey { get; private init; } = "";
-    internal bool Allowed(bool all) => Kind is ScannerKind.Totp or ScannerKind.Passkey || all && Kind != ScannerKind.Invalid;
-    internal string Label => Kind switch { ScannerKind.Totp => "TOTP", ScannerKind.Passkey => "Passkey", ScannerKind.Url => "URL", ScannerKind.Text => "Text", ScannerKind.Binary => "Binary", _ => "Invalid" };
+    internal QrCalibrationSpec? Calibration { get; private init; }
+    internal bool Allowed(bool all) => Kind is ScannerKind.Totp or ScannerKind.Passkey or ScannerKind.Calibration || all && Kind != ScannerKind.Invalid;
+    internal string Label => Kind switch { ScannerKind.Totp => "TOTP", ScannerKind.Passkey => "Passkey", ScannerKind.Url => "URL", ScannerKind.Text => "Text", ScannerKind.Binary => "Binary", ScannerKind.Calibration => "QR TEST", _ => "Invalid" };
     internal string Fingerprint => Convert.ToHexString(SHA256.HashData(Bytes));
     internal ScannerPayload Copy() => new()
     {
         Kind=Kind,Text=Text,Bytes=Bytes.ToArray(),Account=Account,Issuer=Issuer,Algorithm=Algorithm,
         Digits=Digits,Period=Period,Steam=Steam,Secret=Secret.ToArray(),Rp=Rp,CredentialId=CredentialId,
-        UserHandle=UserHandle,PrivateKey=PrivateKey
+        UserHandle=UserHandle,PrivateKey=PrivateKey,Calibration=Calibration
     };
 
     internal static ScannerPayload Parse(string text, byte[]? binary = null)
     {
+        var bytes = binary ?? Encoding.UTF8.GetBytes(text);
+        if(QrCalibrationSpec.HasPrefix(bytes))
+        {
+            var calibration=QrCalibrationSpec.Parse(bytes);
+            return calibration is not null && calibration.Binary==(binary is not null)
+                ?new(){Kind=ScannerKind.Calibration,Bytes=bytes,Calibration=calibration}
+                :new(){Kind=ScannerKind.Invalid,Bytes=bytes};
+        }
         if (binary is not null) return new() { Kind = ScannerKind.Binary, Bytes = binary };
-        var bytes = Encoding.UTF8.GetBytes(text);
         if (text.StartsWith("otpauth:", StringComparison.OrdinalIgnoreCase))
         {
             try { return ParseTotp(text, bytes); }

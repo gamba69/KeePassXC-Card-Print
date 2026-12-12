@@ -334,7 +334,7 @@ public sealed partial class ShellViewModel
     // Export and printing are the same sensitive operation: neither may start
     // without an open KDBX, at least one selected record, and a current layout.
     // Do not rely solely on a stale preview scene when a vault is closing/loading.
-    public bool PrintReady => IsOrdinaryPrintMode && _snapshot is not null && !Busy && _selectedCount>0 &&
+    public bool PrintReady => (IsOrdinaryPrintMode || HasCurrentArchiveJob) && _snapshot is not null && !Busy && _selectedCount>0 &&
         !TemplatePreviewForced && _hasPrintSelection && _previewSheets.Count>0 && !_previewExporting &&
         _previewCommittedRevision==_previewRevision && !_appearanceBuildQueued && !_previewTimer.IsEnabled;
     public bool PreviewEmpty => ShowOrdinaryPrintPreview && !TemplatePreviewForced && _previewScene is null && !_previewUpdating &&
@@ -344,21 +344,21 @@ public sealed partial class ShellViewModel
         ? (_previewSheets.Count>0 && _previewSheets[_previewSheetIndex].Reverse?"Лист · оборот":"Лист · лицо")
         : (_backSide?"Оборотная сторона":"Лицевая сторона"),_settings.Language);
     public bool PreviewHasCard => ShowOrdinaryPrintPreview && _cardParts.Count>0;
-    public bool PreviewDuplexAvailable => ShowOrdinaryPrintPreview && _appearance.DuplexEnabled && _cardParts.Count>0;
+    public bool PreviewDuplexAvailable => ShowOrdinaryPrintPreview && EffectivePrintAppearance.DuplexEnabled && _cardParts.Count>0;
     public bool PreviewIsFront => !_backSide;
-    public bool PreviewIsBack => _backSide && _appearance.DuplexEnabled;
+    public bool PreviewIsBack => _backSide && EffectivePrintAppearance.DuplexEnabled;
     public bool PreviewCanGoBack => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex>0 :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,-1));
+        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,EffectivePrintAppearance.DuplexEnabled,-1));
     public bool PreviewCanGoNext => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex+1<_previewSheets.Count :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,+1));
+        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,EffectivePrintAppearance.DuplexEnabled,+1));
     public string PreviewError => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? _templatePreviewError : UiText.Tr(_previewError,_settings.Language);
 
     public void SetPreviewNotice(string message) { _previewError=message;Changed(nameof(PreviewError)); }
     private void UpdatePreviewDisplayWidth()
     {
         var paper=PaperGeometry.Resolve(_settings.PaperFormat,_settings.PrintLandscape);
-        double width=_previewShowSheet?paper.WidthMm:_appearance.WidthMm;
-        double height=_previewShowSheet?paper.HeightMm:_appearance.HeightMm;
+        double width=_previewShowSheet?paper.WidthMm:EffectivePrintAppearance.WidthMm;
+        double height=_previewShowSheet?paper.HeightMm:EffectivePrintAppearance.HeightMm;
         double factor=_previewShowSheet?1.9:5.8;
         // Unzoomed document dimensions are stable during wheel interaction.
         // Avalonia's ScaleTransform changes the visual scale independently of layout.
@@ -670,7 +670,7 @@ public sealed partial class ShellViewModel
         }
         else
         {
-            bool duplex=_appearance.DuplexEnabled;
+            bool duplex=EffectivePrintAppearance.DuplexEnabled;
             if(!CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,duplex,direction))return;
             int position=CardPreviewSequence.Position(_cardIndex,_backSide,duplex)+direction;
             (_cardIndex,_backSide)=CardPreviewSequence.At(position,duplex);
@@ -727,6 +727,10 @@ public sealed partial class ShellViewModel
     {
         UpdateUrlPreviewStatus();
         ScheduleTemplatePreview();
+        if(ShowArchivePrintSettings && !HasCurrentArchiveJob)
+        {
+            CloseCardPreview(resetTemplatePreview:false);return;
+        }
         // A filter changes visibility, NOT print selection. Never preview an
         // arbitrary visible vault entry when no checkbox is selected.
         // Clear synchronously to avoid briefly exposing the previous card while
@@ -841,10 +845,12 @@ public sealed partial class ShellViewModel
                           nameof(PreviewError),nameof(PrintReady)}) Changed(name);
     }
 
-    private static CardAppearance SnapshotAppearance(CardAppearance appearance)
+    private CardAppearance SnapshotAppearance(CardAppearance appearance)
     {
         var bytes=JsonSerializer.SerializeToUtf8Bytes(appearance,CardAppearanceJsonContext.Default.CardAppearance);
-        return JsonSerializer.Deserialize(bytes,CardAppearanceJsonContext.Default.CardAppearance) ?? new CardAppearance();
+        var copy=JsonSerializer.Deserialize(bytes,CardAppearanceJsonContext.Default.CardAppearance) ?? new CardAppearance();
+        copy.ApplicationQrDensity=_settings.ApplicationQrDensity;
+        return copy;
     }
 
     private static VaultRecord SnapshotRecord(VaultRecord record)
@@ -958,22 +964,24 @@ public sealed partial class ShellViewModel
         // Defensive fast-path: even a delayed timer callback must not build
         // a fallback card from an unchecked entry.
         if (!VaultRecords.Any(r => r.Selected)) { CloseCardPreview(resetTemplatePreview:false); return; }
+        if(ShowArchivePrintSettings && !HasCurrentArchiveJob){CloseCardPreview(resetTemplatePreview:false);return;}
         if (_appearanceBuildRunning) { _appearanceBuildQueued=true; Changed(nameof(PrintReady)); return; }
         _appearanceBuildRunning=true;
         var source=StartPreviewTask(out long revision);
         var token=source.Token;
         try
         {
-            var appearance=SnapshotAppearance(_appearance);
+            var appearance=SnapshotAppearance(EffectivePrintAppearance);
+            var prepared=ShowArchivePrintSettings?_preparedArchive?.Cards:null;
             var mapping=CloneMap(_map);
             var chosen=VaultRecords.Where(r=>r.Selected).ToArray();
             bool hasPrintSelection=chosen.Length>0;
             // Do not monopolize Avalonia's dispatcher when thousands of records
             // are selected. Create bounded immutable snapshot batches, yielding
             // between them so pointer, scrollbar and button input can run.
-            var selected=new VaultRecord[chosen.Length];
+            var selected=new VaultRecord[prepared is null?chosen.Length:0];
             var budget=Stopwatch.StartNew();
-            for(int i=0;i<chosen.Length;i++)
+            for(int i=0;i<selected.Length;i++)
             {
                 token.ThrowIfCancellationRequested();
                 selected[i]=SnapshotRecord(chosen[i]);
@@ -1000,7 +1008,7 @@ public sealed partial class ShellViewModel
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    var parts=CardLayoutEngine.Build(selected,appearance,mapping,knownIds,token);
+                    IReadOnlyList<PhysicalCard> parts=prepared ?? CardLayoutEngine.Build(selected,appearance,mapping,knownIds,token);
                     token.ThrowIfCancellationRequested();
                     IReadOnlyList<CardPrintSheet> sheets;
                     try { sheets=PrintDocumentPipeline.Plan(parts,appearance,paper,shortEdge,firstSheetSlot:startSlot); }
@@ -1088,7 +1096,7 @@ public sealed partial class ShellViewModel
         var token=source.Token;
         try
         {
-            var appearance=SnapshotAppearance(_appearance);
+            var appearance=SnapshotAppearance(EffectivePrintAppearance);
             var cardParts=_cardParts.ToArray();
             var sheets=_previewSheets;
             int index=_cardIndex,page=_previewSheetIndex;
@@ -1136,7 +1144,7 @@ public sealed partial class ShellViewModel
         var source=new CancellationTokenSource();
         _prefetchCancellation=source;
         var token=source.Token;
-        var appearance=SnapshotAppearance(_appearance);
+        var appearance=SnapshotAppearance(EffectivePrintAppearance);
         var cards=_cardParts.ToArray();
         var sheets=_previewSheets;
         var showSheet=_previewShowSheet;
@@ -1178,11 +1186,11 @@ public sealed partial class ShellViewModel
     public (CardAppearance Appearance,IReadOnlyList<CardPrintSheet> Sheets)? SnapshotPrintableJob()
     {
         if(!PrintReady)return null;
-        return (SnapshotAppearance(_appearance),_previewSheets);
+        return (SnapshotAppearance(EffectivePrintAppearance),_previewSheets);
     }
     public void SetExporting(bool exporting)
     {
         _previewExporting=exporting;
-        Changed(nameof(PrintReady));
+        Changed(nameof(PrintReady));NotifyArchivePrint();
     }
 }

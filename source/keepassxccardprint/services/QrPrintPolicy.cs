@@ -14,7 +14,7 @@ public static class QrPrintPolicy
         _ => QRCodeGenerator.ECCLevel.Q
     };
 
-    public static float RequiredSide(string payload, FieldRule rule, float availableWidth, float availableHeight)
+    public static float RequiredSide(string payload, FieldRule rule, float availableWidth, float availableHeight, int density=0)
     {
         if (string.IsNullOrEmpty(payload))
             throw new InvalidOperationException("Невозможно создать QR из пустого значения.");
@@ -29,8 +29,7 @@ public static class QrPrintPolicy
             throw new InvalidOperationException("Не удалось разместить значение в одном QR-коде.");
         }
         if (count <= 0) throw new InvalidOperationException("Не удалось сформировать QR-код.");
-        float minModule = (float)(double.IsFinite(rule.QrMinModuleMm)
-            ? Math.Clamp(rule.QrMinModuleMm, .35, .5) : .4);
+        float minModule = (float)QrDensityProfiles.ApplicationMinimum(rule.QrMinModuleMm,density);
         float mandatory = count * minModule;
         float target = (float)(double.IsFinite(rule.QrSizeMm) ? Math.Max(0, rule.QrSizeMm) : 0);
         float result = Math.Max(mandatory, target);

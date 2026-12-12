@@ -246,6 +246,7 @@ public partial class SettingsView : UserControl
             UpdatesCaption.Text = L("Обновления программы", "Оновлення програми", "Application updates");
             RefreshHyphenationSettings();
             RefreshFfmpegSettings();
+            QrProfilesButtonLabel.Text = L("Плотность QR и тестовая печать…", "Щільність QR і тестовий друк…", "QR density and test printing…");
             MaintenanceCaption.Text = L("Обслуживание", "Обслуговування", "Maintenance");
             ResetSettingsButtonLabel.Text = L("Сбросить настройки…", "Скинути налаштування…", "Reset settings…");
             ResetHelp.Text = L(

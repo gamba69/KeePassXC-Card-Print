@@ -17,8 +17,11 @@ not purport to relicense any dependency.
 
 KeePassXC.Kdbx is the independently maintained KDBX library distributed via
 NuGet. Its package includes the original and modification copyright notices,
-MIT license and upstream attribution. BouncyCastle.Cryptography is a transitive
-cryptographic dependency; consult its license and the library's notices.
+MIT license and upstream attribution. BouncyCastle.Cryptography 2.7.0 is both
+its existing cryptographic dependency and the explicitly pinned KPC Argon2id
+provider. Consult the [Bouncy Castle C# license](https://www.bouncycastle.org/licence.html)
+and the package's notices. System.Formats.Cbor implements the CBOR encoding;
+its existing dependency and upstream license are unchanged.
 See [KeePassXC-Kdbx 0.4.5](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.4.5)
 and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.4.5/LICENSE).
 

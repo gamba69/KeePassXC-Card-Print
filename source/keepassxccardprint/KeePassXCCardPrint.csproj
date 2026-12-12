@@ -13,7 +13,7 @@
     <ApplicationIcon>assets\CardPrint_white.ico</ApplicationIcon>
     <AssemblyName>KeePassXCCardPrint</AssemblyName>
     <RootNamespace>KeePassXCCardPrint</RootNamespace>
-    <Version>12.4.9</Version>
+    <Version>12.6.3</Version>
     <!-- Opt-in diagnostics for third-party trim warnings; keep normal warning policy. -->
     <TrimmerSingleWarn Condition="'$(KpcTrimDiagnostics)' == 'true'">false</TrimmerSingleWarn>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416;IL2026;IL2070;IL2072;IL2075;IL3050;IL3053;AVLN5001</WarningsAsErrors>
@@ -27,6 +27,8 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
     <PackageReference Include="FluentIcons.Avalonia" Version="2.1.345" />
     <PackageReference Include="KeePassXC.Kdbx" Version="0.4.5" />
+    <!-- Already the KDBX 0.4.5 and technology-test dependency; now used directly by KPC Argon2id. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Yubico.YubiKey" Version="1.18.0" />
     <!-- Pin CBOR to the patched .NET 10 servicing version (GHSA-vmv3-wvjp-wqpj; GHSA-jhxf-6qff-p2jg). -->
     <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
@@ -117,6 +119,17 @@
       Lines="namespace KeePassXCCardPrint.Services { internal static class ScannerDependencyVersions { public const string ZXing = &quot;$(_ScannerZXing)&quot;%3B public const string FlashCap = &quot;$(_ScannerFlashCap)&quot;%3B public const string Pdfium = &quot;$(_ScannerPdfium)&quot;%3B } }"
       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup><Compile Include="$(IntermediateOutputPath)ScannerDependencyVersions.g.cs" /></ItemGroup>
+  </Target>
+  <Target Name="GenerateArchiveDependencyVersions" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_ArchiveBc>@(PackageReference->WithMetadataValue('Identity','BouncyCastle.Cryptography')->'%(Version)')</_ArchiveBc>
+      <_ArchiveCbor>@(PackageReference->WithMetadataValue('Identity','System.Formats.Cbor')->'%(Version)')</_ArchiveCbor>
+    </PropertyGroup>
+    <Error Condition="'$(_ArchiveBc)' == '' Or '$(_ArchiveCbor)' == ''" Text="Missing archive dependency version." />
+    <WriteLinesToFile File="$(IntermediateOutputPath)ArchiveDependencyVersions.g.cs"
+      Lines="namespace KeePassXCCardPrint.Services { internal static class ArchiveDependencyVersions { internal const string BouncyCastle = &quot;$(_ArchiveBc)&quot;%3B internal const string Cbor = &quot;$(_ArchiveCbor)&quot;%3B } }"
+      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup><Compile Include="$(IntermediateOutputPath)ArchiveDependencyVersions.g.cs" /></ItemGroup>
   </Target>
   <!-- Single version source of truth for the executable and the entire UI. -->
   <Target Name="GenerateAppBuildInfo" BeforeTargets="CoreCompile">

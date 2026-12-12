@@ -18,6 +18,9 @@ public sealed class PrintDialog : Window
     private readonly UiSettings _settings;
     private readonly CardAppearance _appearance;
     private readonly IReadOnlyList<CardPrintSheet> _sheets;
+    private bool ArchiveJob=>_sheets.Any(s=>s.Slots.Any(x=>x.Card.IsArchive));
+    private bool ArchiveDuplex=>ArchiveJob&&_appearance.DuplexEnabled;
+    private string ArchiveSubmitted=>TemplateEditorLayout.L(_settings.Language,"Архив отправлен; комплектность не проверена","Архів надіслано; комплектність не перевірено","Archive submitted; physical completeness unverified");
     private readonly Action _save;
     private readonly ComboBox _printer=new(){MinWidth=290};
     private readonly ComboBox _method=new(){MinWidth=235};
@@ -144,7 +147,7 @@ public sealed class PrintDialog : Window
         sideFields.Children.Add(_duplex);
         sideFields.Children.Add(_feedHelp);
         sections.Children.Add(Section("Стороны и подача",paperInfo,sideFields));
-        if(!_appearance.DuplexEnabled) _sides.IsEnabled=false;
+        if(!_appearance.DuplexEnabled||ArchiveDuplex) _sides.IsEnabled=false;
 
         // Calibration section
         var calibration=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,85,Auto,85"),
@@ -267,6 +270,7 @@ public sealed class PrintDialog : Window
         };
         if(_hardwareDuplexAvailable)
             feedModes.Add(new("hardware", "Аппаратный дуплекс (принтер переворачивает)"));
+        if(ArchiveDuplex)feedModes.RemoveAll(x=>x.Code=="sequential");
         string previousFeed=SelectedFeedMode;
         _duplex.ItemsSource=feedModes;
         _duplex.SelectedItem=feedModes.FirstOrDefault(x=>x.Code==previousFeed) ?? feedModes[0];
@@ -355,6 +359,7 @@ public sealed class PrintDialog : Window
     private async Task ExecuteAsync(bool test)
     {
         if(_running is not null ||string.IsNullOrWhiteSpace(PrinterName))return;
+        if(ArchiveJob && !_sheets.SelectMany(s=>s.Slots).All(s=>s.Card.ArchiveFront?.Calibration is not null) && !_vm.IsCurrentPrintableJob(_sheets))return;
         var calibration=ReadCalibration();
         if(calibration is null){_notice.Text="Смещения должны быть числами от −10 до +10 мм.";return;}
         string printer=PrinterName;
@@ -366,6 +371,10 @@ public sealed class PrintDialog : Window
         int dpi=methodChoice==2?_dpi.SelectedIndex switch {0=>300,2=>1200,_=>600}:600;
         int side=_sides.SelectedIndex;
         string feedMode=SelectedFeedMode;
+        if(ArchiveDuplex && (side!=0 || feedMode=="sequential"))
+        {
+            _notice.Text=TemplateEditorLayout.L(_settings.Language,"Архивный дуплекс требует обе стороны одного физического листа.","Архівний дуплекс потребує обох сторін одного фізичного аркуша.","Archive duplex requires both faces of the same physical sheet.");return;
+        }
         if(feedMode=="hardware" && (!_printing.SupportsDuplex(printer) || !_hardwareDuplexAvailable))
         {
             _notice.Text="Драйвер не заявил поддержку автоматического дуплекса. Выберите ручной.";
@@ -472,10 +481,10 @@ public sealed class PrintDialog : Window
                     }
                     _vm.ConfirmPrint(one,oneResult);
                     _vm.AddPrintHistory(printer,actualMethod,
-                        oneResult.Count==0?"Подтверждено":$"Брак: {oneResult.Count}",one);
+                        one.Any(s=>s.Slots.Any(x=>x.Card.IsArchive))?ArchiveSubmitted:oneResult.Count==0?"Подтверждено":$"Брак: {oneResult.Count}",one);
                     submitted.Clear();
                 }
-                _notice.Text="Все листы поштучно напечатаны и проверены.";
+                _notice.Text=ArchiveJob?ArchiveSubmitted:"Все листы поштучно напечатаны и проверены.";
                 return;
             }
             else
@@ -490,8 +499,8 @@ public sealed class PrintDialog : Window
             if(result is not null)
             {
                 _vm.ConfirmPrint(pages,result);
-                _vm.AddPrintHistory(printer,actualMethod,result.Count==0?"Подтверждено":$"Брак: {result.Count}",pages);
-                _notice.Text="Результат записан в историю и состояния карточек.";
+                _vm.AddPrintHistory(printer,actualMethod,ArchiveJob?ArchiveSubmitted:result.Count==0?"Подтверждено":$"Брак: {result.Count}",pages);
+                _notice.Text=ArchiveJob?ArchiveSubmitted:"Результат записан в историю и состояния карточек.";
             }
             else
             {
@@ -516,7 +525,7 @@ public sealed class PrintDialog : Window
             _start.IsEnabled=true;_test.IsEnabled=true;
             _printer.IsEnabled=true;_properties.IsEnabled=true;
             _method.IsEnabled=true;UpdateMethod();
-            _sides.IsEnabled=_appearance.DuplexEnabled;
+            _sides.IsEnabled=_appearance.DuplexEnabled&&!ArchiveDuplex;
             UpdateSides();
         }
     }
@@ -568,6 +577,7 @@ internal static class PrintQuestion
 
     public static async Task<HashSet<int>?> ConfirmAsync(Window owner,IReadOnlyList<CardPrintSheet> pages)
     {
+        if(!pages.Any(p=>p.Slots.Any(s=>!s.Card.IsArchive)))return new HashSet<int>();
         var win=new Window{Title=UiText.Tr("Подтверждение печати"),Width=480,
             MinWidth=400,MinHeight=170,MaxHeight=530,SizeToContent=SizeToContent.Height,
             CanResize=false,ShowInTaskbar=false,WindowDecorations=WindowDecorations.Full,
@@ -582,7 +592,7 @@ internal static class PrintQuestion
         bottom.Children.Add(all);bottom.Children.Add(partial);bottom.Children.Add(later);
         var footer=new Border();footer.Classes.Add("app-footer");footer.Child=bottom;
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        var cards=pages.SelectMany(p=>p.Slots).GroupBy(s=>s.CardIndex).Select(g=>g.First()).ToArray();
+        var cards=pages.SelectMany(p=>p.Slots).Where(s=>!s.Card.IsArchive).GroupBy(s=>s.CardIndex).Select(g=>g.First()).ToArray();
         var choices=new List<(int Index,CheckBox Box)>();
         var col=new StackPanel{Spacing=8};
         col.Children.Add(new TextBlock{Text=UiText.Tr("Какие физические карточки НЕ получились? Отметьте брак."),

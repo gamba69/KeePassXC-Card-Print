@@ -16,7 +16,7 @@ public sealed partial class ShellViewModel
     private string _templatePreviewError = "";
     private string _templateHighlightGroup = "";
     private PreviewHitRegion? _templateHoverRegion, _templateSelectedRegion;
-    public bool TemplatePreviewForced => _templatePreviewMode is { Id: not "actual" } && TemplateEditorActive;
+    public bool TemplatePreviewForced => _templatePreviewMode is { Id: not "actual" } && TemplateEditorActive && IsOrdinaryPrintMode;
     public TemplateEditorSection? TemplatePreviewMode
     {
         get => _templatePreviewMode;

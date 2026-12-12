@@ -357,12 +357,23 @@
               </ListBox>
               </Grid>
               <Grid Grid.Column="1" Grid.RowSpan="3" IsVisible="{Binding TemplateArchiveMode}" MinHeight="0">
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6" Margin="10">
-                  <fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="28" Height="28" FontSize="28"
-                                 Foreground="{DynamicResource KpSubtleBrush}" HorizontalAlignment="Center"/>
-                  <TextBlock Text="{Binding ArchiveTemplateSectionLabel}" Classes="section-heading" TextAlignment="Center" TextWrapping="Wrap"/>
-                  <TextBlock Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" TextAlignment="Center" TextWrapping="Wrap"/>
-                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <StackPanel Spacing="6" Margin="10">
+                    <TextBlock Text="{Binding ArchiveTemplateSectionLabel}" Classes="section-heading" TextWrapping="Wrap"/>
+                    <Grid IsVisible="{Binding ArchiveTemplateGeometry}" IsEnabled="{Binding CanEditAppearance}" ColumnDefinitions="*,100" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
+                      <TextBlock Text="{Binding ArchiveWidthCaption}" VerticalAlignment="Center"/>
+                      <TextBox Grid.Column="1" Text="{Binding ArchiveWidthText,Mode=TwoWay}"/>
+                      <TextBlock Grid.Row="1" Text="{Binding ArchiveHeightCaption}" VerticalAlignment="Center"/>
+                      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ArchiveHeightText,Mode=TwoWay}"/>
+                      <TextBlock Grid.Row="2" Text="{Binding ArchiveQrCaption}" VerticalAlignment="Center"/>
+                      <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ArchiveQrText,Mode=TwoWay}"/>
+                      <TextBlock Grid.Row="3" Text="{Binding ArchiveTitleCaption}" VerticalAlignment="Center"/>
+                      <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ArchiveTitleText,Mode=TwoWay}"/>
+                    </Grid>
+                    <TextBlock Text="{Binding ArchiveTemplateHint}" Classes="hint" TextWrapping="Wrap"/>
+                    <TextBlock IsVisible="{Binding !ArchiveTemplateGeometry}" Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </ScrollViewer>
               </Grid>
               <Grid Grid.Column="1" x:Name="MappingPage" IsVisible="{Binding TemplateMappingVisible}"
                     MinHeight="0" ClipToBounds="True">
@@ -1134,25 +1145,11 @@
                       <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
                       <StackPanel IsVisible="{Binding ShowArchivePrintSettings}" Spacing="5">
                         <TextBlock Text="{Binding ArchivePrintSettingsLabel}" Classes="section-heading"/>
-                        <StackPanel IsEnabled="False" Spacing="3">
-                          <CheckBox Content="{Binding ArchivePrintEncryptionLabel}"/>
-                          <CheckBox Content="{Binding ArchivePrintAnonymizationLabel}"/>
-                          <CheckBox Content="{Binding ArchivePrintRedundancyLabel}"/>
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <TextBlock Text="{Binding ArchivePrintGroupLabel}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Column="1" PlaceholderText="—"/>
-                          </Grid>
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <TextBlock Text="{Binding ArchivePrintProtectionLabel}" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="1" Text="—" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-                          </Grid>
-                          <CheckBox Content="{Binding ArchivePrintManifestLabel}"/>
-                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                            <TextBlock Text="{Binding ArchivePrintCalculationLabel}"/>
-                            <TextBlock Grid.Column="1" Text="—"/>
-                          </Grid>
-                        </StackPanel>
-                        <TextBlock Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" TextWrapping="Wrap"/>
+                        <Button IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive">
+                          <StackPanel Orientation="Horizontal" Spacing="5"><fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding ArchivePrepareLabel}"/></StackPanel>
+                        </Button>
+                        <Button IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
+                        <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextWrapping="Wrap"/>
                         <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
                       </StackPanel>
                       <TextBlock Text="{Binding UiPreviewAnimation}" Classes="section-heading"/>
@@ -1262,19 +1259,14 @@
               <ScrollBar x:Name="PreviewHorizontalScrollBar" Grid.Row="1" Grid.Column="0"
                          Orientation="Horizontal" AllowAutoHide="False" Visibility="Visible"/>
             </Grid>
-            <StackPanel IsVisible="{Binding IsArchivePrintMode}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5" Margin="12">
+            <StackPanel IsVisible="{Binding ArchivePreviewWaiting}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Margin="12" MaxWidth="440">
               <fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="28" Height="28" FontSize="28"
                              Foreground="{DynamicResource KpSubtleBrush}" HorizontalAlignment="Center"/>
               <TextBlock Text="{Binding ArchivePrintPreviewLabel}" Classes="section-heading" TextAlignment="Center"/>
-              <TextBlock Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" TextAlignment="Center"/>
+              <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextAlignment="Center" TextWrapping="Wrap"/>
+              <Button HorizontalAlignment="Center" IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive" Content="{Binding ArchivePrepareLabel}"/>
+              <Button HorizontalAlignment="Center" IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
             </StackPanel>
-            <Border IsVisible="{Binding IsAllPrintMode}" Classes="preview-state" IsHitTestVisible="False"
-                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8,8,15,8" MaxWidth="185" Padding="7,3">
-              <StackPanel Spacing="2">
-                <TextBlock Text="{Binding ArchivePrintPreviewLabel}" FontSize="11" TextWrapping="Wrap"/>
-                <TextBlock Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" FontSize="11" TextWrapping="Wrap"/>
-              </StackPanel>
-            </Border>
             <TextBlock IsVisible="{Binding ShowOrdinaryPrintPreview}" Text="{Binding PreviewError}" Classes="hint" TextTrimming="CharacterEllipsis"
                        VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8" ToolTip.Tip="{Binding PreviewError}"/>
           </Grid>

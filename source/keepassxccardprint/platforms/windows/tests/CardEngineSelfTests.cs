@@ -618,7 +618,46 @@ internal static class CardEngineSelfTests
 
             var settings=Defaults();
             var appearanceFields=AppearanceDescriptor.Create(settings);
-            Check(appearanceFields.Count==193,"all 193 editable appearance parameters");
+            Check(appearanceFields.Count==197,"all 197 editable appearance parameters");
+            var archiveModel=new CardAppearance();
+            var archiveFields=AppearanceDescriptor.Create(archiveModel).ToDictionary(f=>f.Key,StringComparer.Ordinal);
+            var archiveCases=new (string Key,double Default,double Min,double Max,double Sample,Func<CardAppearance,double> Read)[]
+            {
+                ("archive_width_mm",54,35,205,60,a=>a.ArchiveWidthMm),
+                ("archive_height_mm",85.6,45,292,90.5,a=>a.ArchiveHeightMm),
+                ("archive_qr_size_mm",50,30,50,45,a=>a.ArchiveQrSizeMm),
+                ("archive_title_size_pt",9.5,6,12,10.5,a=>a.ArchiveTitleSizePt)
+            };
+            foreach(var item in archiveCases)
+            {
+                var field=archiveFields[item.Key];
+                Check(field.IsNumeric && !field.IsInteger && item.Read(archiveModel)==item.Default,"archive descriptor default: "+item.Key);
+                Check(TemplateEditorLayout.Groups.Single(g=>g.Keys.Contains(item.Key)).SectionId=="archive-general","archive group ownership: "+item.Key);
+                field.TextValue="-1000";
+                Check(item.Read(archiveModel)==item.Min,"archive descriptor lower bound: "+item.Key);
+                field.Nudge(-1);
+                Check(item.Read(archiveModel)==item.Min,"archive nudge lower bound: "+item.Key);
+                field.TextValue="1000";
+                Check(item.Read(archiveModel)==item.Max,"archive descriptor upper bound: "+item.Key);
+                field.Nudge(1);
+                Check(item.Read(archiveModel)==item.Max,"archive nudge upper bound: "+item.Key);
+                field.TextValue="NaN";
+                Check(item.Read(archiveModel)==item.Max,"archive descriptor rejects nonfinite value: "+item.Key);
+                field.IsReadOnly=true;
+                field.TextValue="0";
+                Check(item.Read(archiveModel)==item.Max,"archive built-in descriptor is read-only: "+item.Key);
+                field.IsReadOnly=false;
+                field.TextValue=item.Sample.ToString(System.Globalization.CultureInfo.InvariantCulture).Replace('.',',');
+                Check(item.Read(archiveModel)==item.Sample,"archive decimal input: "+item.Key);
+            }
+            archiveModel.ApplicationQrDensity=5;
+            var archiveJson=JsonSerializer.SerializeToUtf8Bytes(archiveModel,CardAppearanceJsonContext.Default.CardAppearance);
+            var archiveRestored=JsonSerializer.Deserialize(archiveJson,CardAppearanceJsonContext.Default.CardAppearance)!;
+            Check(archiveCases.All(c=>c.Read(archiveRestored)==c.Sample),"archive template JSON round trip");
+            Check(archiveRestored.ApplicationQrDensity==0,"application QR preference is not part of the template JSON");
+            var archiveOld=JsonSerializer.Deserialize("{}",CardAppearanceJsonContext.Default.CardAppearance)!;
+            Check(archiveCases.All(c=>c.Read(archiveOld)==c.Default),"old templates inherit archive geometry defaults");
+            Check(archiveRestored.WidthMm==archiveModel.WidthMm && archiveRestored.HeightMm==archiveModel.HeightMm,"archive geometry does not modify ordinary card geometry");
             var iconColorModel=Defaults();
             var iconColorFields=AppearanceDescriptor.Create(iconColorModel).ToDictionary(f=>f.Key,StringComparer.Ordinal);
             var iconSharedField=iconColorFields["palette_icon_color_mode"];
@@ -756,7 +795,7 @@ internal static class CardEngineSelfTests
             foreach (var field in appearanceFields) field.Relocalize("ru");
             TemplateEditorLayout.Validate(appearanceFields.Select(f=>f.Key));
             var ownership=TemplateEditorLayout.Groups.SelectMany(g=>g.Keys).ToArray();
-            Check(ownership.Length==193 && ownership.Distinct().Count()==193,"unified editor owns every setting exactly once");
+            Check(ownership.Length==197 && ownership.Distinct().Count()==197,"unified editor owns every setting exactly once");
             var navigationGlyphs=TemplateEditorLayout.Sections
                 .Select(s=>new TemplateEditorSection(s.Id,s.En).Glyph).ToArray();
             Check(navigationGlyphs.Length==10 && navigationGlyphs.Distinct().Count()==10,
@@ -951,9 +990,9 @@ internal static class CardEngineSelfTests
             var serializedKeys = serializedAppearance.RootElement.EnumerateObject()
                 .Select(p => p.Name).ToArray();
             var keyNames = serializedKeys.ToHashSet(StringComparer.Ordinal);
-            Check(serializedKeys.Length == 193,
-                $"persisted appearance JSON has 193 properties (actual {serializedKeys.Length})");
-            Check(keyNames.Count==193,
+            Check(serializedKeys.Length == 197,
+                $"persisted appearance JSON has 197 properties (actual {serializedKeys.Length})");
+            Check(keyNames.Count==197,
                 $"original and new appearance keys (actual {keyNames.Count})");
             Check(appearanceFields.Select(f=>f.Key).Distinct(StringComparer.Ordinal).Count()==appearanceFields.Count,
                 "appearance editor has unique property keys");

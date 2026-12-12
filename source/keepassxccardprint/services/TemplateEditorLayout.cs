@@ -36,6 +36,7 @@ public sealed class TemplateEditorGroup(string id, string label, IReadOnlyList<A
     public FluentIcons.Common.Icon Glyph => Id switch
     {
         "geometry" => FluentIcons.Common.Icon.Resize,
+        "archive-geometry" => FluentIcons.Common.Icon.Archive,
         "frame" => FluentIcons.Common.Icon.BorderAll,
         "title" => FluentIcons.Common.Icon.TextHeader1,
         "header-info" => FluentIcons.Common.Icon.Info,
@@ -121,6 +122,7 @@ internal static class TemplateEditorLayout
     ];
     internal static readonly Group[] Groups =
     [
+        G("archive-general", "archive-geometry", "Геометрия архива", "Геометрія архіву", "Archive geometry", "archive_width_mm archive_height_mm archive_qr_size_mm archive_title_size_pt"),
         G("general", "geometry", "Размер и геометрия", "Розмір і геометрія", "Size and geometry", "width_mm height_mm padding_mm density style"),
         G("general", "frame", "Рамка", "Рамка", "Frame", "frame frame_width_pt corner_radius_mm frame_color"),
         G("header", "title", "Заголовок записи", "Заголовок запису", "Entry title", "title_font title_size_pt title_weight title_align title_color"),

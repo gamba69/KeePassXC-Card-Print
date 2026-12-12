@@ -555,7 +555,11 @@ if ($propertyCount -eq 0 -or $propertyCount -ne $editorKeys.Count -or
     @($modelKeys | Sort-Object -Unique).Count -ne $propertyCount -or
     @($editorKeys | Sort-Object -Unique).Count -ne $propertyCount -or
     @(Compare-Object -ReferenceObject @($modelKeys | Sort-Object) -DifferenceObject @($editorKeys | Sort-Object)).Count -gt 0) {
-    throw "Appearance preflight: JSON model and editor descriptor keys disagree (model=$($modelKeys.Count), editor=$($editorKeys.Count))."
+    $missingEditor = @($modelKeys | Where-Object { $_ -cnotin $editorKeys }) -join ', '
+    $missingModel = @($editorKeys | Where-Object { $_ -cnotin $modelKeys }) -join ', '
+    $duplicateModel = @($modelKeys | Group-Object -CaseSensitive | Where-Object Count -gt 1 | ForEach-Object Name) -join ', '
+    $duplicateEditor = @($editorKeys | Group-Object -CaseSensitive | Where-Object Count -gt 1 | ForEach-Object Name) -join ', '
+    throw "Appearance preflight: JSON model and editor descriptor keys disagree (model=$($modelKeys.Count), editor=$($editorKeys.Count)). Missing editor: [$missingEditor]; missing model: [$missingModel]; duplicate model: [$duplicateModel]; duplicate editor: [$duplicateEditor]."
 }
 if ($appearanceDescriptor -notmatch ('result\.Count\s*!=\s*' + $propertyCount + '\b') -or
     $appearanceTests -notmatch ('appearanceFields\.Count\s*==\s*' + $propertyCount + '\b') -or

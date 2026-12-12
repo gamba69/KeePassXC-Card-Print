@@ -4,6 +4,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using KeePassXC.Kdbx;
+using KeePassXCCardPrint.Archive;
 using KeePassXCCardPrint.Models;
 using KeePassXCCardPrint.Services;
 
@@ -144,6 +145,31 @@ internal static class KdbxCliTests
             CompareArchive(archive, xml, cli, source, SourcePassword);
             KdbxArchiveWriter.Write(archive, target, TargetPassword, token);
             CompareArchive(archive, cli.Export(target, TargetPassword), cli, target, TargetPassword);
+            // Exercise the production archive codec, independent of the old direct writer path.
+            using var identity = KpcSourceIdentity.New(archive);
+            using var encryption = KpcEncryptionContext.New(SourcePassword, token);
+            using var revision = KpcArchiveCore.Create(archive, identity, record.Uuid,
+                new KpcSelection(KpcSelectionMode.Full, KpcSelectionFlags.Attachments | KpcSelectionFlags.History | KpcSelectionFlags.CustomIcons), encryption, token);
+            using var decryption = KpcEncryptionContext.ForEnvelope(revision.Bytes, SourcePassword, token);
+            using var document = KpcArchiveCore.Open(revision.Bytes, revision.RecordId, revision.RevisionId, decryption, token);
+            var paperTarget = Path.Combine(work, "cli-kpc-recovered.kdbx");
+            KpcRecoveryProjection.WriteSingle(document, paperTarget, TargetPassword, token);
+            var external = CompareDocumentRoot(cli.Export(paperTarget, TargetPassword));
+            var externalRoot = external.Element("Root")?.Element("Group") ?? throw new CliCheckException("KPC recovered root");
+            Require(externalRoot.Element("UUID")?.Value == Id(archive.RootUuid), "KPC recovered root UUID");
+            var externalGroup = Find(externalRoot.Elements("Group"), group.Uuid);
+            var externalEntry = Find(externalGroup.Elements("Entry"), record.Uuid);
+            Require(externalGroup.Element("Name")?.Value == group.Name, "KPC recovered group name");
+            var externalFields = externalEntry.Elements("String").ToDictionary(x => x.Element("Key")?.Value ?? "", StringComparer.Ordinal);
+            foreach (var field in record.Fields)
+            {
+                Require(externalFields.TryGetValue(field.Name, out var fieldNode), "KPC external exact field name");
+                var value = fieldNode!.Element("Value");
+                Require(value?.Value == field.Value, "KPC external exact value");
+                if (field.IsProtected) Require(string.Equals((string?)value?.Attribute("ProtectInMemory"), "True", StringComparison.OrdinalIgnoreCase), "KPC external protection");
+            }
+            Require(externalEntry.Element("History")?.Elements("Entry").Count() == record.History.Count, "KPC external history count");
+            cli.CheckAttachment(paperTarget, TargetPassword, "Nested/Fixture", record.Attachments.Single());
             Require(before.AsSpan().SequenceEqual(Hash(source)), "CLI source unchanged by import and recovery");
         }
         finally

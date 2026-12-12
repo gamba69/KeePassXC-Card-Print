@@ -278,6 +278,10 @@ public sealed class AppearanceField : INotifyPropertyChanged
         "header_height_mm" => (0, 50),
         "header_top_mm" => (.9, 20),
         "header_gap_mm" => (0, 40),
+        "archive_width_mm" => (35, 205),
+        "archive_height_mm" => (45, 292),
+        "archive_qr_size_mm" => (30, 50),
+        "archive_title_size_pt" => (6, 12),
         "footer_height_mm" => (2, 20),
         "footer_bottom_shift_mm" => (0, _appearance.FooterMaximumBottomShiftMm),
         "header_group_size_pt" => (2, 24),
@@ -361,7 +365,7 @@ public static class AppearanceDescriptor
         => Create(model, "ru");
     public static IReadOnlyList<AppearanceField> Create(CardAppearance model, string language)
     {
-        var result = new List<AppearanceField>(193);
+        var result = new List<AppearanceField>(197);
         void Add(string group,string label,string key,string type,Func<CardAppearance,string> reader,Action<CardAppearance,string> writer,string? choices)
             => result.Add(new AppearanceField(group,label,key,type,model,reader,writer,choices,language));
         // Both proportional system faces and bundled monospaced faces work for
@@ -372,6 +376,10 @@ public static class AppearanceDescriptor
             .Distinct(StringComparer.OrdinalIgnoreCase));
             Add("Геометрия", "Ширина, мм", "width_mm", "double", a => a.WidthMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.WidthMm = ParseDouble(v,a.WidthMm), null);
             Add("Геометрия", "Высота, мм", "height_mm", "double", a => a.HeightMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.HeightMm = ParseDouble(v,a.HeightMm), null);
+            Add("Архив", "Ширина архивной карточки, мм", "archive_width_mm", "double", a => a.ArchiveWidthMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveWidthMm = Math.Clamp(ParseDouble(v,a.ArchiveWidthMm),35,205), null);
+            Add("Архив", "Высота архивной карточки, мм", "archive_height_mm", "double", a => a.ArchiveHeightMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveHeightMm = Math.Clamp(ParseDouble(v,a.ArchiveHeightMm),45,292), null);
+            Add("Архив", "Размер архивного QR, мм", "archive_qr_size_mm", "double", a => a.ArchiveQrSizeMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveQrSizeMm = Math.Clamp(ParseDouble(v,a.ArchiveQrSizeMm),30,50), null);
+            Add("Архив", "Размер названия архива, pt", "archive_title_size_pt", "double", a => a.ArchiveTitleSizePt.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveTitleSizePt = Math.Clamp(ParseDouble(v,a.ArchiveTitleSizePt),6,12), null);
             Add("Геометрия", "Плотность", "density", "string", a => a.Density.ToString(), (a,v) => a.Density = v, "compact,normal,large");
             Add("Геометрия", "Стиль", "style", "string", a => a.Style.ToString(), (a,v) => a.Style = v, "archive,technical,classic,minimal,table");
             Add("Шрифты", "Моноширинный шрифт", "secret_font", "string", a => a.SecretFont.ToString(), (a,v) => a.SecretFont = v, "Atkinson Hyperlegible Mono,JetBrains Mono NL,Recursive Mono,IBM Plex Mono,Source Code Pro,Geist Mono,Cascadia Mono");
@@ -565,7 +573,7 @@ public static class AppearanceDescriptor
             Add("Иконки и цвета", "Цвет фона пустого оборота", "empty_back_background_color", "string", a=>a.EmptyBackBackgroundColor, (a,v)=>a.EmptyBackBackgroundColor=v, null);
             Add("Иконки и цвета", "Окраска иконок", "palette_icon_color_mode", "string", a=>CardIconColoring.NormalizeShared(a.PaletteIconColorMode), (a,v)=>a.PaletteIconColorMode=CardIconColoring.NormalizeShared(v), CardIconColoring.SharedOptions);
             Add("Иконки и цвета", "Окраска", "entry_icon_color_mode", "string", a=>CardIconColoring.NormalizeEntry(a.EntryIconColorMode), (a,v)=>CardIconColoring.SetEntryMode(a,v), CardIconColoring.EntryOptions);
-        if (result.Count != 193) throw new InvalidOperationException($"Appearance property registry out of sync: {result.Count} found, 193 expected.");
+        if (result.Count != 197) throw new InvalidOperationException($"Appearance property registry out of sync: {result.Count} found, 197 expected.");
         return result;
     }
 }

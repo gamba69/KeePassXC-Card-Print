@@ -39,7 +39,7 @@ public sealed partial class ShellViewModel
     private void NotifyTemplateSection()
     {
         Changed(nameof(SelectedTemplateEditorSection));
-        Changed(nameof(ArchiveTemplateSectionLabel));
+        Changed(nameof(ArchiveTemplateSectionLabel));NotifyArchiveTemplate();
         Changed(nameof(TemplateMappingVisible));
         Changed(nameof(TemplateAppearanceRow));
         Changed(nameof(TemplateAppearanceRowSpan));

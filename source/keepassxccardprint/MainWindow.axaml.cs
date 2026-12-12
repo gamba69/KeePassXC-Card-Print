@@ -1500,6 +1500,7 @@ public partial class MainWindow : Window
     {
         var snapshot=_vm.SnapshotPrintableJob();
         if(snapshot is null)return;
+        using var archiveLease=_vm.BorrowArchivePrintJob();
         long vaultGeneration=_vaultGeneration;
         string extension=raster?"zip":"pdf";
         var picker=new FilePickerSaveOptions
@@ -1513,11 +1514,11 @@ public partial class MainWindow : Window
             }]
         };
         var file=await StorageProvider.SaveFilePickerAsync(picker);
-        if(file is null || _vaultGeneration!=vaultGeneration || !_vm.IsOrdinaryPrintMode)return;
+        if(file is null || _vaultGeneration!=vaultGeneration || !_vm.IsCurrentPrintableJob(snapshot.Value.Sheets))return;
         // File picker chooses the destination; no sensitive bytes are created or
         // written until this explicit, always-required red confirmation.
         if(!await AppConfirmations.ConfirmSecretFileAsync(this,_settings.Language,false))return;
-        if(_vaultGeneration!=vaultGeneration || !_vm.IsOrdinaryPrintMode)return;
+        if(_vaultGeneration!=vaultGeneration || !_vm.IsCurrentPrintableJob(snapshot.Value.Sheets))return;
         _printExportCancellation?.Cancel();
         var source=new CancellationTokenSource();
         _printExportCancellation=source;
@@ -1576,6 +1577,7 @@ public partial class MainWindow : Window
     {
         var job=_vm.SnapshotPrintableJob();
         if(job is null)return;
+        using var archiveLease=_vm.BorrowArchivePrintJob();
         await new PrintDialog(_vm,_settings,job.Value,Persist).ShowDialog(this);
     }
     private void OnTemplateRepresentationMode(object? sender, RoutedEventArgs e)
@@ -1644,6 +1646,22 @@ public partial class MainWindow : Window
         if(sender is Button { CommandParameter: string mode })
             _vm.SetPrintRepresentationMode(mode);
     }
+
+    private async void OnPrepareArchive(object? sender,RoutedEventArgs e)
+    {
+        if(!_vm.CanPrepareArchive)return;
+        try
+        {
+            var dialog=new KpcPrintSetupWindow(_settings.Language,_vm.IsAllPrintMode,_vm.ArchiveFieldNames(),_vm.ArchiveQrSize);
+            var result=await dialog.ShowDialog<KpcPrintSetupResult?>(this);
+            if(result is not null)await _vm.PrepareArchiveAsync(result.Options,result.Credential);
+        }
+        catch(Exception ex) when(ex is not OutOfMemoryException)
+        {
+            _vm.SetPreviewNotice(TemplateEditorLayout.L(_settings.Language,"Не удалось подготовить архив.","Не вдалося підготувати архів.","Could not prepare the archive."));
+        }
+    }
+    private void OnCancelArchivePreparation(object? sender,RoutedEventArgs e)=>_vm.CancelArchivePreparation();
 
     private void OnPreviewPrevious(object? sender, RoutedEventArgs e) => _vm.PreviewPrevious();
     private void OnPreviewNext(object? sender, RoutedEventArgs e) => _vm.PreviewNext();

@@ -335,7 +335,8 @@ internal static class ScannerDecoder
         if (result.ResultMetadata is not null && result.ResultMetadata.TryGetValue(ResultMetadataType.BYTE_SEGMENTS, out var obj) && obj is IEnumerable<byte[]> segments)
         {
             var joined = segments.SelectMany(s => s).ToArray();
-            try
+            if(joined.AsSpan().StartsWith("KPCARCH\0"u8)||joined.AsSpan().StartsWith("KPCQRT\0"u8))binary=joined;
+            else try
             {
                 var decoded = new UTF8Encoding(false, true).GetString(joined);
                 if (decoded.Any(c => char.IsControl(c) && c is not ('\t' or '\n' or '\r'))) binary = joined;

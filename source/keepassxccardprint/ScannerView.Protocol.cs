@@ -177,7 +177,7 @@ public sealed partial class ScannerView
     }
     private void LogQrRecognized(ScannerKind kind,bool known)
     {
-        string type=kind switch {ScannerKind.Totp=>"TOTP",ScannerKind.Passkey=>"Passkey",ScannerKind.Url=>"URL",ScannerKind.Binary=>"Binary",ScannerKind.Text=>"Text",_=>"QR"};
+        string type=kind switch {ScannerKind.Totp=>"TOTP",ScannerKind.Passkey=>"Passkey",ScannerKind.Url=>"URL",ScannerKind.Binary=>"Binary",ScannerKind.Text=>"Text",ScannerKind.Calibration=>"QR TEST",_=>"QR"};
         _protocol.Add(1,ProtocolLevel.Info,(known?"QR распознан повторно: ":"QR распознан: ")+type,
             (known?"QR розпізнано повторно: ":"QR розпізнано: ")+type,(known?"QR recognized again: ":"QR recognized: ")+type);
     }

@@ -63,6 +63,7 @@ public static class CardSkiaRenderer
     {
         int w=(int)Math.Round(Px(a.WidthMm)),h=(int)Math.Round(Px(a.HeightMm));
         if (w < 100 || h < 100) throw new InvalidOperationException("Недопустимый размер карточки.");
+        if(card.IsArchive){KpcArchiveRenderer.Draw(c,card,a,back);return;}
         PortableFonts.RequireSecretFont(a.SecretFont);
         var backgroundGroup=!back?(a.FrontBgOverride?"front-background":"common-background"):
             card.Continuation is not null?(a.BackBgOverride?"back-background":"common-background") : "empty-background";

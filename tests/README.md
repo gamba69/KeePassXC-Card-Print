@@ -18,3 +18,8 @@ are never placed in product `publish/` or `dist/`.
 Existing product CLI self-tests verify the actual packaged Native AOT executable;
 those are retained. New functional probes run in Regression and can be invoked
 from the GUI in Workbench. Physical trials and large benchmarks are manual.
+
+KPC-1 core tests are mandatory in both managed and Native AOT Regression, and
+available in Workbench. See [the core wire profile](../docs/kpc-1-core.md).
+Independent vector generation is in `vectors/kpc1.py` (optional Python only;
+normal builds consume frozen C# fixtures and do not require Python).

@@ -18,7 +18,12 @@ public sealed record CardLine(CardLineKind Kind, string Text, float HeightMm, fl
     float QrFirstBlackRowFraction = 0, string? ProseAlignment = null, bool ParagraphFinal = true,
     bool QrStrict = false, string QrPosition = "center", string QrEcc = "Q");
 public sealed record CardPart(VaultRecord Record, IReadOnlyList<CardLine> Lines, int Number, int Total, int UuidLength = 12);
-public sealed record PhysicalCard(CardPart Front, CardPart? Continuation);
+public sealed record PhysicalCard(CardPart Front, CardPart? Continuation)
+{
+    internal KeePassXCCardPrint.Archive.KpcPrintedSide? ArchiveFront { get; init; }
+    internal KeePassXCCardPrint.Archive.KpcPrintedSide? ArchiveBack { get; init; }
+    internal bool IsArchive => ArchiveFront is not null;
+}
 
 /// <summary>Physical card compositor. All text widths are measured with the real Skia fonts.
 /// Layout and rendering use identical typefaces; only presentation strings are grouped,
@@ -140,9 +145,9 @@ public static class CardLayoutEngine
         return lines.Select((l,i)=>set.Contains(i)?l with {HeightMm=l.HeightMm+grow}:l).ToList();
     }
 
-    private static float RequiredQrSide(string payload,FieldRule rule,float width,float height,string field)
+    private static float RequiredQrSide(string payload,FieldRule rule,float width,float height,string field,int density)
     {
-        try { return QrPrintPolicy.RequiredSide(payload,rule,width,height); }
+        try { return QrPrintPolicy.RequiredSide(payload,rule,width,height,density); }
         catch(InvalidOperationException ex)
         { throw new InvalidOperationException(ex.Message+$" Поле: «{field}».",ex); }
     }
@@ -288,7 +293,7 @@ public static class CardLayoutEngine
             if(hasOtpQr && TryQrUri(entry,f.Name,out var otpPayload))
             {
                 if(mappedOtp)
-                    qrSize=RequiredQrSide(otpPayload,f.Rule,width,otpCapacity-1,f.Name);
+                    qrSize=RequiredQrSide(otpPayload,f.Rule,width,otpCapacity-1,f.Name,a.ApplicationQrDensity);
                 else
                 {
                     // Appearance stores a preferred size, not a strict mapped size.
@@ -297,7 +302,7 @@ public static class CardLayoutEngine
                     {
                         QrEcc="M", QrMinModuleMm=.35,
                         QrSizeMm=double.IsFinite(a.TotpQrMinHeightMm)?Math.Max(0,a.TotpQrMinHeightMm):14
-                    },width,otpCapacity-1,f.Name);
+                    },width,otpCapacity-1,f.Name,a.ApplicationQrDensity);
                     float preferred=double.IsFinite(a.TotpQrHeightMm)?(float)a.TotpQrHeightMm:28;
                     qrSize=Math.Max(legacyMinimum,Math.Min(preferred,Math.Min(width,otpCapacity-1)));
                 }
@@ -475,7 +480,7 @@ public static class CardLayoutEngine
         string payload=field.Value;
         if (field.Rule.Role=="totp" && TryQrUri(record,field.Name,out var otpUri))
             payload=otpUri;
-        float size=RequiredQrSide(payload,field.Rule,width,ContentHeight(appearance,record)-1,field.Name);
+        float size=RequiredQrSide(payload,field.Rule,width,ContentHeight(appearance,record)-1,field.Name,appearance.ApplicationQrDensity);
         // Standalone QR needs its own caption even in left-label mode or when
         // preceded by a splittable text representation of the same field.
         if(field.Rule.ShowLabel && (result.Count==0 || result[^1].Kind!=CardLineKind.Label ||

@@ -38,6 +38,7 @@ internal static class ScannerResultDialog
             ScannerKind.Passkey => "Passkey",
             ScannerKind.Url => T("Веб-адрес", "Вебадреса", "Web address"),
             ScannerKind.Binary => T("Бинарные данные", "Двійкові дані", "Binary data"),
+            ScannerKind.Calibration => T("Тестовый QR распознан","Тестовий QR розпізнано","Test QR recognized"),
             _ => T("Текстовые данные", "Текстові дані", "Text data")
         };
         var root = new DockPanel { LastChildFill = true };
@@ -51,6 +52,12 @@ internal static class ScannerResultDialog
         heading.Children.Add(ActionIconVectors.Create(p.Kind switch { ScannerKind.Totp => Icon.Clock, ScannerKind.Passkey => Icon.Key, ScannerKind.Url => Icon.Link, _ => Icon.DocumentOnePage }, 20));
         heading.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         stack.Children.Add(heading);
+        if(p.Calibration is { } test)
+        {
+            stack.Children.Add(new TextBlock{Text=test.Caption(settings.Language),TextWrapping=TextWrapping.Wrap,FontWeight=FontWeight.SemiBold});
+            stack.Children.Add(new Expander{Header=T("Технические подробности","Технічні подробиці","Technical details"),IsExpanded=false,
+                Content=new TextBlock{Text=test.Technical+" · "+T("Данные проверены","Дані перевірено","Payload verified"),TextWrapping=TextWrapping.Wrap}});
+        }
         if(quality is {Decoded:true} q)
         {
             var details=new StackPanel{Spacing=6};
@@ -75,7 +82,7 @@ internal static class ScannerResultDialog
             Measure(1,2,T("Яркость","Яскравість","Brightness"),$"{q.Light:F0}");
             if(scanMilliseconds is long ms)Measure(0,3,T("Время поиска","Час пошуку","Scan time"),$"{ms} ms");
             details.Children.Add(measurements);
-            var measurementCard=new Border{Padding=new Thickness(8),Child=details};measurementCard.Classes.Add("settings-card");stack.Children.Add(measurementCard);
+            var measurementCard=new Border{Padding=new Thickness(8),Child=details};measurementCard.Classes.Add("settings-card");stack.Children.Add(p.Calibration is null?measurementCard:new Expander{Header=T("Измерения сканера","Вимірювання сканера","Scanner measurements"),IsExpanded=false,Content=measurementCard});
         }
         var card = new Border { Margin = new Thickness(0), Padding = new Thickness(9), Child = stack }; card.Classes.Add("settings-card");
         root.Children.Add(new ScrollViewer { Content = card, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
@@ -152,6 +159,7 @@ internal static class ScannerResultDialog
         }
         switch (p.Kind)
         {
+            case ScannerKind.Calibration: break; // no save/copy/open or credential actions
             case ScannerKind.Totp:
             {
                 Row(T("Сервис", "Сервіс", "Issuer"), p.Issuer);

@@ -10,6 +10,11 @@ public sealed class CardAppearance
 {
     [JsonPropertyName("width_mm")] public double WidthMm { get; set; } = 62.0;
     [JsonPropertyName("height_mm")] public double HeightMm { get; set; } = 86.0;
+    [JsonIgnore] internal int ApplicationQrDensity { get; set; }
+    [JsonPropertyName("archive_width_mm")] public double ArchiveWidthMm { get; set; } = 54;
+    [JsonPropertyName("archive_height_mm")] public double ArchiveHeightMm { get; set; } = 85.6;
+    [JsonPropertyName("archive_qr_size_mm")] public double ArchiveQrSizeMm { get; set; } = 50;
+    [JsonPropertyName("archive_title_size_pt")] public double ArchiveTitleSizePt { get; set; } = 9.5;
     [JsonPropertyName("density")] public string Density { get; set; } = "normal";
     [JsonPropertyName("style")] public string Style { get; set; } = "archive";
     private string _secretFont = "Atkinson Hyperlegible Mono";
@@ -233,6 +238,10 @@ public sealed class CardAppearance
     {
         static double Safe(double value,double fallback,double min,double max) =>
             double.IsFinite(value) ? Math.Clamp(value,min,max) : fallback;
+        ArchiveWidthMm=Safe(ArchiveWidthMm,54,35,205);
+        ArchiveHeightMm=Safe(ArchiveHeightMm,85.6,45,292);
+        ArchiveQrSizeMm=Safe(ArchiveQrSizeMm,50,30,50);
+        ArchiveTitleSizePt=Safe(ArchiveTitleSizePt,9.5,6,12);
         HeaderHeightMm=Safe(HeaderHeightMm,0,0,50);
         HeaderTopMm=Safe(HeaderTopMm,2.5,.9,20);
         HeaderGapMm=Safe(HeaderGapMm,4.1,0,40);
