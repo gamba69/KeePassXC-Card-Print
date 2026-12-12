@@ -77,7 +77,8 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
              SettingsLocation.Mode == ConfigurationStorage.Cloud ? "cloud" : "appdata"));
         _selectedTheme = ThemeOptions.First(o => o.Code == settings.Theme);
         _selectedLanguage = LanguageOptions.First(o => o.Code == settings.Language);
-        _activeTab = Math.Clamp(settings.ActiveTab,0,4);
+        WorkspaceNavigation.Normalize(settings);
+        _activeTab = settings.ActiveTab;
         InitializeVault();
         InitializeCardPreview();
     }
@@ -118,6 +119,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             Changed(nameof(PreviewError));
             Changed(nameof(PreviewFaceLabel));
             Changed(nameof(PreviewAnimationDurationCaption));
+            RelocalizePrintRepresentation();
             PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -135,11 +137,13 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         }
     }
 
-    public const int ScannerTabIndex = 2;
-    public const int SettingsTabIndex = 3;
-    public const int AboutTabIndex = 4;
-    public bool PrintPreviewActive => ActiveTab != ScannerTabIndex;
+    public const int HistoryTabIndex = WorkspaceNavigation.HistoryTab;
+    public const int ScannerTabIndex = WorkspaceNavigation.ScannerTab;
+    public const int SettingsTabIndex = WorkspaceNavigation.SettingsTab;
+    public const int AboutTabIndex = WorkspaceNavigation.AboutTab;
+    public bool PrintPreviewActive => ActiveTab != ScannerTabIndex && ActiveTab != HistoryTabIndex;
     public bool ScannerPreviewActive => ActiveTab == ScannerTabIndex;
+    public bool HistoryPreviewActive => ActiveTab == HistoryTabIndex;
     public int ActiveTab
     {
         get => _activeTab;
@@ -151,6 +155,9 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             Changed();
             Changed(nameof(PrintPreviewActive));
             Changed(nameof(ScannerPreviewActive));
+            Changed(nameof(HistoryPreviewActive));
+            if (HistoryPreviewActive) RefreshHistoryWorkspace();
+            else ClearHistoryWorkspace();
             OnTemplateEditorTabChanged();
             PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -184,6 +191,12 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         nameof(YubiShortHelp),
         nameof(TabSource),
         nameof(TabTemplate),
+        nameof(TabHistory),
+        nameof(HistoryJobsLabel), nameof(HistoryCardsLabel), nameof(HistoryGroupsLabel),
+        nameof(HistoryDetailLabel), nameof(HistoryEmptyDetails), nameof(HistoryUnavailableDetails),
+        nameof(HistoryDateLabel), nameof(HistoryPrinterLabel), nameof(HistoryResultLabel),
+        nameof(HistoryModeLabel), nameof(HistoryRecordsLabel), nameof(HistoryEmptyJobs),
+        nameof(HistoryIdLabel), nameof(HistoryNameLabel), nameof(HistoryStatusLabel),
         nameof(TabScanner),
         nameof(TabSettings),
         nameof(TabAbout),
@@ -339,6 +352,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     public string Storage => Localizer.Text(_settings.Language, "Storage");
     public string TabSource => Localizer.Text(_settings.Language, "TabSource");
     public string TabTemplate => Localizer.Text(_settings.Language, "TabTemplate");
+    public string TabHistory => Localizer.Text(_settings.Language, "TabHistory");
     public string TabScanner => Localizer.Text(_settings.Language, "TabScanner");
     public string TabSettings => Localizer.Text(_settings.Language, "TabSettings");
     public string TabAbout => Localizer.Text(_settings.Language, "TabAbout");

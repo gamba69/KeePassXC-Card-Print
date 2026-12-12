@@ -17,6 +17,13 @@ public sealed record TemplateEditorSection(string Id, string Label)
         "qr" => FluentIcons.Common.Icon.QrCode,
         "reverse" => FluentIcons.Common.Icon.DocumentCopy,
         "printing" => FluentIcons.Common.Icon.Print,
+        "archive-general" => FluentIcons.Common.Icon.Settings,
+        "archive-content" => FluentIcons.Common.Icon.Table,
+        "archive-data" => FluentIcons.Common.Icon.DocumentOnePage,
+        "archive-parity" => FluentIcons.Common.Icon.DocumentCopy,
+        "archive-descriptor" => FluentIcons.Common.Icon.Shield,
+        "archive-manifest" => FluentIcons.Common.Icon.TextBulletList,
+        "archive-printing" => FluentIcons.Common.Icon.Print,
         _ => FluentIcons.Common.Icon.DocumentOnePage
     };
 }
@@ -101,6 +108,16 @@ internal static class TemplateEditorLayout
         new("qr", "QR-коды", "QR-коди", "QR codes"),
         new("reverse", "Вторая сторона", "Друга сторона", "Reverse side"),
         new("printing", "Печать и раскладка", "Друк і розкладка", "Print and layout")
+    ];
+    internal static readonly Section[] ArchiveSections =
+    [
+        new("archive-general", "Общие параметры", "Загальні параметри", "General"),
+        new("archive-content", "Состав данных", "Склад даних", "Data contents"),
+        new("archive-data", "Основные карточки", "Основні картки", "Data cards"),
+        new("archive-parity", "Резервные карточки", "Резервні картки", "Parity cards"),
+        new("archive-descriptor", "Описатели групп", "Дескриптори груп", "Group descriptors"),
+        new("archive-manifest", "Опись архива", "Опис архіву", "Archive manifest"),
+        new("archive-printing", "Печать и раскладка", "Друк і розкладка", "Print and layout")
     ];
     internal static readonly Group[] Groups =
     [

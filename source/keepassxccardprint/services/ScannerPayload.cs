@@ -26,6 +26,12 @@ internal sealed class ScannerPayload : IDisposable
     internal bool Allowed(bool all) => Kind is ScannerKind.Totp or ScannerKind.Passkey || all && Kind != ScannerKind.Invalid;
     internal string Label => Kind switch { ScannerKind.Totp => "TOTP", ScannerKind.Passkey => "Passkey", ScannerKind.Url => "URL", ScannerKind.Text => "Text", ScannerKind.Binary => "Binary", _ => "Invalid" };
     internal string Fingerprint => Convert.ToHexString(SHA256.HashData(Bytes));
+    internal ScannerPayload Copy() => new()
+    {
+        Kind=Kind,Text=Text,Bytes=Bytes.ToArray(),Account=Account,Issuer=Issuer,Algorithm=Algorithm,
+        Digits=Digits,Period=Period,Steam=Steam,Secret=Secret.ToArray(),Rp=Rp,CredentialId=CredentialId,
+        UserHandle=UserHandle,PrivateKey=PrivateKey
+    };
 
     internal static ScannerPayload Parse(string text, byte[]? binary = null)
     {

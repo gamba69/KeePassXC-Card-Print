@@ -18,7 +18,7 @@ using SkiaSharp;
 
 namespace KeePassXCCardPrint;
 
-public sealed class ScannerView : UserControl
+public sealed partial class ScannerView : UserControl
 {
     private readonly Canvas _surface = new() { Background = Brushes.Transparent, ClipToBounds = true };
     private readonly ScrollViewer _scroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
@@ -148,6 +148,11 @@ public sealed class ScannerView : UserControl
     private readonly StackPanel _cameraSettings;
     private readonly WrapPanel _pdfOptions = new();
     private readonly Button _camera = new(), _file = new(), _paste = new(), _clear = new(), _prev = new(), _next = new(), _rotate = new(), _zoomIn = new(), _zoomOut = new(), _fit = new();
+    private readonly Button _actualSize = new(){Content="1:1",FontSize=10,FontWeight=FontWeight.SemiBold};
+    private readonly Button _previewHelp = new();
+    private readonly TextBlock _zoomCaption = new(){Text="—",FontSize=11,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,TextAlignment=TextAlignment.Center,MinWidth=44};
+    private readonly StackPanel _zoomTools = new(){Orientation=Orientation.Horizontal,Spacing=2,Margin=new Thickness(0,0,5,3),IsVisible=false};
+    private readonly StackPanel _zoomPresets = new(){Orientation=Orientation.Horizontal,Spacing=2,Margin=new Thickness(0,0,5,3),IsVisible=false};
     private UiSettings _settings = new();
     private Action? _preferencesChanged;
     private CaptureDeviceDescriptor[] _descriptors = [];
@@ -156,8 +161,15 @@ public sealed class ScannerView : UserControl
     private Bitmap? _bitmap;
     private List<ScannerHit> _hits = [];
     private readonly List<(Rect Rect, ScannerHit Hit)> _regions = [];
-    private readonly Dictionary<string, int> _lastSeen = new();
-    private readonly HashSet<string> _suppressed = new();
+    private readonly ScannerRecognitionPresence _presence = new();
+    private readonly ScannerResultsWorkspace _results = new();
+    private readonly Button[] _workspaceButtons = [new(),new(),new()];
+    private readonly Grid _workspaceBody = new(){MinHeight=0};
+    private readonly TextBlock _workspaceTransport = new(){FontSize=11,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right,TextTrimming=TextTrimming.CharacterEllipsis,IsVisible=false};
+    private Control? _cameraWorkspace;
+    private Control? _archiveWorkspace;
+    private int _workspaceIndex;
+    private Window? _workspaceOwner;
     private int _generation, _pending, _page, _rotation;
     private double _zoom = 1;
     private NetworkCameraProfile? _cameraPreviewProfile;
@@ -202,10 +214,12 @@ public sealed class ScannerView : UserControl
     }
 
     private void ZoomPreviewAt(Point viewPoint, double factor)
+        => SetPreviewZoomAt(viewPoint,Math.Clamp(_zoom * factor,.25,Math.Max(8,_zoom)));
+
+    private void SetPreviewZoomAt(Point viewPoint,double next)
     {
-        if (_bitmap is null || _surface.Bounds.Width <= 0 || _surface.Bounds.Height <= 0 ||
+        if (_bitmap is null || !double.IsFinite(next) || next<=0 || _surface.Bounds.Width <= 0 || _surface.Bounds.Height <= 0 ||
             _surface.TranslatePoint(default, _scroll) is not { } origin) return;
-        double next = Math.Clamp(_zoom * factor, .25, 8);
         if (Math.Abs(next - _zoom) < 1e-6) return;
         var fraction = new Point(Math.Clamp((viewPoint.X-origin.X)/_surface.Bounds.Width,0,1),
                                  Math.Clamp((viewPoint.Y-origin.Y)/_surface.Bounds.Height,0,1));
@@ -213,6 +227,18 @@ public sealed class ScannerView : UserControl
         _zoom = next;
         RememberCameraPreview();
         RenderSurface();
+    }
+
+    private void ZoomActualSize()
+    {
+        if(_bitmap is null||_scroll.Bounds.Width<=4||_scroll.Bounds.Height<=4)return;
+        var original=_displayPixels?.AnalysisBitmap;
+        double w=original?.Width??_bitmap.PixelSize.Width,h=original?.Height??_bitmap.PixelSize.Height;
+        double rw=_rotation%2==0?w:h,rh=_rotation%2==0?h:w;
+        double fit=Math.Min(Math.Max(1,_scroll.Bounds.Width-4)/rw,Math.Max(1,_scroll.Bounds.Height-4)/rh);
+        // A source pixel maps to one physical display pixel, including HiDPI.
+        double dpi=TopLevel.GetTopLevel(_scroll)?.RenderScaling??1;
+        SetPreviewZoomAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),1/(fit*dpi));
     }
 
     // Bind writes to the running capture, not to a selection which may already
@@ -286,7 +312,14 @@ public sealed class ScannerView : UserControl
         var viewTools = new WrapPanel { Orientation = Orientation.Horizontal };
         _camera.Margin=new Thickness(0,0,8,3);viewTools.Children.Add(_camera);
         viewTools.Children.Add(_fileActions);viewTools.Children.Add(_clipboardActions);
-        foreach (var c in new[] { _freeze,_rotate,_zoomOut,_fit,_zoomIn,_clearRegion,_rescan,_clear }) { c.Classes.Add("preview-tool");c.Margin=new Thickness(0,0,5,3); viewTools.Children.Add(c); }
+        foreach (var c in new[] { _freeze,_rotate }) { c.Classes.Add("preview-tool");c.Margin=new Thickness(0,0,5,3);viewTools.Children.Add(c); }
+        foreach(var c in new[]{_zoomOut,_zoomIn,_fit,_actualSize})c.Classes.Add("preview-tool");
+        _zoomTools.Children.Add(_zoomOut);_zoomTools.Children.Add(_zoomCaption);_zoomTools.Children.Add(_zoomIn);
+        _zoomPresets.Children.Add(_fit);_zoomPresets.Children.Add(_actualSize);
+        viewTools.Children.Add(_zoomTools);viewTools.Children.Add(_zoomPresets);
+        foreach(var c in new[]{_clearRegion,_rescan,_clear}){c.Classes.Add("preview-tool");c.Margin=new Thickness(0,0,5,3);viewTools.Children.Add(c);}
+        _previewHelp.Classes.Add("preview-tool");_previewHelp.Margin=new Thickness(0,0,5,3);viewTools.Children.Add(_previewHelp);
+        _previewHelp.Click+=async (_,_)=>{if(Owner is { } owner)await PreviewHelpDialog.ShowAsync(owner,true);};
         preview.Children.Add(viewTools);
         _status.FontSize=12;
         var previewStatusRow=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=8};
@@ -332,8 +365,29 @@ public sealed class ScannerView : UserControl
         settings.Children.Add(recognition);
         var settingsCard=new Border{Padding=new Thickness(9),Child=settings};settingsCard.Classes.Add("settings-card");right.Children.Add(settingsCard);
         _dashboard=new ScannerDashboard(_diagnosticsText);_diagnosticCard=new Border{Padding=new Thickness(9),Child=_dashboard};_diagnosticCard.Classes.Add("settings-card");right.Children.Add(_diagnosticCard);
-        var sidebar=new ScrollViewer{Content=right,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        Content=sidebar;
+        _cameraWorkspace=new ScrollViewer{Content=right,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        _archiveWorkspace=new ScannerArchiveWorkspace();
+        var sidebar=new Grid{RowDefinitions=new RowDefinitions("Auto,*,Auto,Auto"),RowSpacing=5,MinHeight=0,Margin=new Thickness(6)};
+        var switches=new StackPanel{Orientation=Orientation.Horizontal,Spacing=3,HorizontalAlignment=HorizontalAlignment.Left};
+        for(int i=0;i<_workspaceButtons.Length;i++)
+        {
+            int index=i;var button=_workspaceButtons[i];button.Classes.Add("workspace-switch");button.MinWidth=84;
+            button.Click+=(_,_)=>SelectWorkspace(index);switches.Children.Add(button);
+        }
+        var header=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),ColumnSpacing=6};
+        header.Children.Add(switches);Grid.SetColumn(_workspaceTransport,1);header.Children.Add(_workspaceTransport);
+        sidebar.Children.Add(header);Grid.SetRow(_workspaceBody,1);sidebar.Children.Add(_workspaceBody);
+        _workspaceBody.Children.Add(_cameraWorkspace);_workspaceBody.Children.Add(_results);_workspaceBody.Children.Add(_archiveWorkspace);
+        _protocol.Attach(sidebar,()=>_preferencesChanged?.Invoke());
+        _dashboard.AllMetricsChanged=all=>{if(_configuring||_settings.ScannerAllMetrics==all)return;_settings.ScannerAllMetrics=all;_preferencesChanged?.Invoke();};
+        _results.UserEvent=(removed,count)=>LogQrListAction(removed,count);
+        _results.ActionStateChanged=busy=>{_modal=busy;UpdateControls();if(!busy&&_active)SelectWorkspace(_workspaceIndex);};
+        DataContextChanged+=(_,_)=>
+        {
+            if(DataContext is KeePassXCCardPrint.ViewModels.ShellViewModel vm&&!ReferenceEquals(vm.Settings,_settings))
+            { _results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
+        };
+        Content=sidebar;SelectWorkspace(0);
         _scroll.SizeChanged += (_, _) => RenderSurface();
         _scroll.LayoutUpdated += (_, _) => ApplyPreviewZoomAnchor();
         _cameraPreviewSave.Tick+=(_,_)=>FlushCameraPreview();
@@ -450,7 +504,7 @@ public sealed class ScannerView : UserControl
         _decoderDiagnostics.Click+=async (_,_)=>await OpenLiveSetup();
         _videoRatesTimer.Tick+=(_,_)=>
         {
-            if(_active&&_cameraLive&&!_frozen){UpdateLiveQuality();UpdateSourceSummary();var rates=_videoJournal.TrendRates;_dashboard.AddVideoRates(rates.Receive,rates.Recognition,rates.Preview);}
+            if(_active&&_cameraLive&&!_frozen){UpdateLiveQuality();UpdateSourceSummary();var rates=_videoJournal.TrendRates;_dashboard.AddVideoRates(rates.Receive,rates.Recognition,rates.Preview);ObserveProtocolHealth(rates.Receive);}
         };
         _videoDiagnostics.Click+=(_,_)=>
         {
@@ -483,6 +537,7 @@ public sealed class ScannerView : UserControl
                 _dashboard.ResetRecognitionHistory();RenderSurface();UpdateStatus();
             }
             else _dashboard.ResetHistory();
+            _protocol.Add(1,ProtocolLevel.Info,"Изменён режим поиска: "+mode,"Змінено режим пошуку: "+mode,"Search mode changed: "+mode);
             _preferencesChanged?.Invoke();
         };
         _prev.Click += async (_, _) => await Run(() => LoadPage(_page - 1));
@@ -491,13 +546,15 @@ public sealed class ScannerView : UserControl
         _zoomIn.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),1.25);
         _zoomOut.Click += (_, _) => ZoomPreviewAt(new Point(_scroll.Bounds.Width/2,_scroll.Bounds.Height/2),.8);
         _fit.Click += (_, _) => { _previewZoomAnchor=null; _zoom = 1; RememberCameraPreview(); RenderSurface(); _scroll.Offset=default; };
+        _actualSize.Click += (_, _) => ZoomActualSize();
         _devices.SelectionChanged += async (_, _) =>
         {
             if(_configuring||!_active||_busy||_modal)return;
             await Run(async()=>{if(_cameraLive)await ClearSource();RememberCamera();PopulateModes();UpdateStatus();});
         };
         _modes.SelectionChanged += (_, _) => { if (!_configuring && _modes.SelectedIndex >= 0) { _settings.ScannerResolution = _modes.SelectedIndex == 0 ? "" : _modes.SelectedItem?.ToString() ?? ""; _preferencesChanged?.Invoke(); } };
-        _all.IsCheckedChanged += (_, _) => { if (!_configuring) { _settings.ScannerAllCodes = _all.IsChecked == true; _preferencesChanged?.Invoke(); _suppressed.Clear(); RenderSurface(); UpdateStatus(); } };
+        _all.IsCheckedChanged += (_, _) => { if (!_configuring) { _settings.ScannerAllCodes = _all.IsChecked == true; _preferencesChanged?.Invoke(); _presence.Clear(); RenderSurface(); UpdateStatus();
+            if(_active)LogQrFilter(); } };
         _sound.IsCheckedChanged += (_, _) => { if (!_configuring) { _settings.ScannerSound = _sound.IsChecked == true; _preferencesChanged?.Invoke(); } };
         _hide.IsCheckedChanged += (_, _) => { if (!_configuring) { _settings.ScannerHideSecrets = _hide.IsChecked == true; _preferencesChanged?.Invoke(); } };
         _timeout.SelectionChanged += (_, _) => { if (!_configuring && _timeout.SelectedItem is string s && int.TryParse(s.Split(' ')[0], out int seconds)) { _settings.ScannerClipboardSeconds = seconds; _preferencesChanged?.Invoke(); } };
@@ -556,7 +613,7 @@ public sealed class ScannerView : UserControl
         if(_busy||_modal||!_active||(region is not null&&_bitmap is null))return;
         CancelRegionGesture();
         Interlocked.Increment(ref _freezeEpoch);_searchRegion=region;ResetSamples();DropHits();_diagnostics=null;_shownAnalyzed=false;
-        _quality=_analyzedQuality=null;_selectedBurstCount=0;_dashboard.Clear();_lastSeen.Clear();_suppressed.Clear();Localize();RenderSurface();UpdateControls();
+        _quality=_analyzedQuality=null;_selectedBurstCount=0;_dashboard.Clear();_presence.Clear();Localize();RenderSurface();UpdateControls();
         if(_bitmap is not null&&(!_cameraLive||_frozen))await Run(Rescan);
     }
     private static void Caption(Button b, Icon icon, string text)
@@ -571,8 +628,31 @@ public sealed class ScannerView : UserControl
         ToolTip.SetTip(button,hint??title);
         Avalonia.Automation.AutomationProperties.SetName(button,title);
     }
+    private void SelectWorkspace(int index)
+    {
+        if(index<0||index>=_workspaceButtons.Length||_modal)return;
+        _workspaceIndex=index;
+        _protocol.Select(index);
+        for(int i=0;i<_workspaceButtons.Length;i++)
+        {
+            var classes=_workspaceButtons[i].Classes;
+            if(i==index){if(!classes.Contains("representation-selected"))classes.Add("representation-selected");}
+            else classes.Remove("representation-selected");
+        }
+        _workspaceTransport.IsVisible=index!=0&&_transportStatus.IsVisible;
+        if(_cameraWorkspace is not null)_cameraWorkspace.IsVisible=index==0;
+        _results.IsVisible=index==1;
+        if(_archiveWorkspace is not null)_archiveWorkspace.IsVisible=index==2;
+        _results.SetDetailsVisible(_active&&index==1);
+    }
     internal void Localize()
     {
+        _workspaceButtons[0].Content=T("Камера","Камера","Camera");
+        _workspaceButtons[1].Content=T("QR-коды","QR-коди","QR codes");
+        _workspaceButtons[2].Content=T("Архив","Архів","Archive");
+        _results.Localize();
+        _protocol.Localize();
+        if(_archiveWorkspace is ScannerArchiveWorkspace archive)archive.Localize();
         ToolIcon(_videoDiagnostics,Icon.DocumentOnePage,T("Журнал видеопотока…","Журнал відеопотоку…","Video stream log…"));
         _settingsTitle.Text=T("Распознавание","Розпізнавання","Recognition");
         ToolIcon(_decoderDiagnostics,Icon.Pulse,T("Оптимизация декодирования…","Оптимізація декодування…","Decoder optimization…"));
@@ -580,7 +660,8 @@ public sealed class ScannerView : UserControl
         _sourceLabel.Text=T("Источник","Джерело","Source");
         _cameraSource.Content=T("Камера","Камера","Camera");_fileSource.Content=T("Файл","Файл","File");_clipboardSource.Content=T("Буфер обмена","Буфер обміну","Clipboard");
         _resolutionLabel.Text=T("Разрешение","Роздільність","Resolution");_sensitivityLabel.Text=T("Режим поиска","Режим пошуку","Search mode");_timeoutLabel.Text=T("Очистка буфера","Очищення буфера","Clipboard clear");
-        ToolIcon(_clearRegion,Icon.DismissCircle,T("Весь кадр — снять ограничение области поиска","Увесь кадр — зняти обмеження ділянки пошуку","Full frame — clear search region"),T("Ctrl + перетаскивание — область поиска; Ctrl + щелчок — весь кадр","Ctrl + перетягування — ділянка пошуку; Ctrl + клацання — увесь кадр","Ctrl + drag — search region; Ctrl + click — full frame"));
+        ToolIcon(_clearRegion,Icon.DismissCircle,T("Снять ограничение области распознавания","Зняти обмеження ділянки розпізнавання","Clear recognition region"),T("Снять выделение и распознавать весь кадр. Ctrl + перетаскивание — задать область; Ctrl + щелчок — сбросить.","Зняти виділення та розпізнавати весь кадр. Ctrl + перетягування — задати ділянку; Ctrl + клацання — скинути.","Clear the selection and recognize the full frame. Ctrl + drag to select a region; Ctrl + click to clear it."));
+        ToolTip.SetShowOnDisabled(_clearRegion,true);
         _dashboard.Localize();
         ToolIcon(_network,Icon.CameraEdit,T("Управление камерами…","Керування камерами…","Manage cameras…"));
         ShowNetworkState();
@@ -592,9 +673,15 @@ public sealed class ScannerView : UserControl
         ToolTip.SetTip(_prev,previousPage);ToolTip.SetTip(_next,nextPage);
         Avalonia.Automation.AutomationProperties.SetName(_prev,previousPage);Avalonia.Automation.AutomationProperties.SetName(_next,nextPage);
         ToolIcon(_rotate, Icon.ArrowRotateClockwise, T("Повернуть", "Повернути", "Rotate"));
-        ToolIcon(_zoomIn, Icon.ZoomIn, T("Увеличить", "Збільшити", "Zoom in"));
-        ToolIcon(_zoomOut, Icon.ZoomOut, T("Уменьшить", "Зменшити", "Zoom out"));
-        ToolIcon(_fit, Icon.ArrowFit, T("Вписать", "Вмістити", "Fit"));
+        ToolIcon(_zoomIn, Icon.ZoomIn, T("Увеличить масштаб", "Збільшити масштаб", "Zoom in"));
+        ToolIcon(_zoomOut, Icon.ZoomOut, T("Уменьшить масштаб", "Зменшити масштаб", "Zoom out"));
+        ToolIcon(_fit, Icon.FullScreenMaximize, T("Вписать изображение в окно", "Вмістити зображення у вікно", "Fit image to viewport"));
+        _fit.Content=ActionIconVectors.Create(Icon.FullScreenMaximize,20);
+        string actualSizeTip=T("Масштаб 1:1 — один пиксель кадра на один пиксель экрана","Масштаб 1:1 — один піксель кадру на один піксель екрана","1:1 — one source pixel per screen pixel");
+        ToolTip.SetTip(_actualSize,actualSizeTip);Avalonia.Automation.AutomationProperties.SetName(_actualSize,actualSizeTip);
+        ToolTip.SetTip(_zoomCaption,T("Текущий масштаб относительно исходных пикселей кадра","Поточний масштаб відносно вихідних пікселів кадру","Current scale relative to source pixels"));
+        ToolIcon(_previewHelp,Icon.QuestionCircle,T("Справка по предпросмотру","Довідка з попереднього перегляду","Preview help"));
+        _previewHelp.Content=ActionIconVectors.Create(Icon.QuestionCircle,20);
         ToolIcon(_rescan, Icon.ArrowSync, T("Распознать снова", "Розпізнати знову", "Scan again"));
         string freezeTitle=_frozen?T("Продолжить камеру","Продовжити камеру","Resume camera"):T("Стоп-кадр","Стоп-кадр","Freeze");
         ToolIcon(_freeze,_frozen?Icon.Play:Icon.Camera,freezeTitle,_frozen?freezeTitle:freezeTitle+" — "+T("зафиксировать свежий кадр и выполнить глубокое распознавание","зафіксувати свіжий кадр і виконати глибоке розпізнавання","freeze a recent frame and run deep recognition"));
@@ -615,9 +702,20 @@ public sealed class ScannerView : UserControl
     }
     internal async Task ActivateAsync(UiSettings settings, Action? preferencesChanged = null)
     {
+        if(!ReferenceEquals(_settings,settings)) { _results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
         _settings = settings; _preferencesChanged = preferencesChanged;
+        if(Owner is { } owner && !ReferenceEquals(owner,_workspaceOwner))
+        {
+            if(_workspaceOwner is not null)_workspaceOwner.Closed-=OnWorkspaceOwnerClosed;
+            _workspaceOwner=owner;owner.Closed+=OnWorkspaceOwnerClosed;
+        }
+        _results.Configure(Owner,settings);
         bool alreadyActive = _active;
         _active = true; _configuring = true;
+        _protocol.Configure(settings);
+        _dashboard.ConfigureAllMetrics(settings.ScannerAllMetrics);
+        _protocolReady=true;
+        SelectWorkspace(_workspaceIndex);
         _scanSensitivity = (ScannerSensitivity)Math.Clamp(settings.ScannerSensitivity,0,2);
         _all.IsChecked = settings.ScannerAllCodes; _sound.IsChecked = settings.ScannerSound; _hide.IsChecked = settings.ScannerHideSecrets;
         var times = new[] { 5, 10, 15, 30, 60, 120, 300, Math.Clamp(settings.ScannerClipboardSeconds, 5, 300) }.Distinct().Order().Select(s => s + " s").ToArray();
@@ -625,8 +723,15 @@ public sealed class ScannerView : UserControl
         _configuring = false; Localize();
         if (!alreadyActive) await Run(RefreshDevices);
     }
+    private void OnWorkspaceOwnerClosed(object? sender,EventArgs e)
+    {
+        _results.Clear();_protocol.ClearAll();ResetProtocolSource();
+        if(_workspaceOwner is not null)_workspaceOwner.Closed-=OnWorkspaceOwnerClosed;
+        _workspaceOwner=null;
+    }
     internal async Task DeactivateAsync()
     {
+        _results.SetDetailsVisible(false);
         if (!_active && !_cameraLive && _capture is null && _bitmap is null && _hits.Count == 0) return;
         _active = false;
         await ClearSource();
@@ -748,7 +853,9 @@ public sealed class ScannerView : UserControl
         _clearRegion.IsEnabled=ready&&_searchRegion is not null;
         _freeze.IsVisible=_cameraLive&&!NetworkFailed;_freeze.IsEnabled=ready&&_cameraLive&&(_frozen||_quality is not null);
         _hardware.IsVisible=actions.Camera&&_cameraLive&&!NetworkLive;_hardware.IsEnabled=ready&&!_frozen;
-        foreach(var c in new[]{_rotate,_zoomOut,_fit,_zoomIn}){c.IsVisible=hasImage;c.IsEnabled=ready;}
+        _rotate.IsVisible=hasImage;_rotate.IsEnabled=ready;
+        _zoomTools.IsVisible=_zoomPresets.IsVisible=hasImage;
+        foreach(var c in new[]{_zoomOut,_fit,_zoomIn,_actualSize})c.IsEnabled=ready&&hasImage;
         _rescan.IsVisible=hasImage&&(!_cameraLive||_frozen);_rescan.IsEnabled=ready&&hasImage&&(!_cameraLive||_frozen);
         _clearRegion.IsVisible=hasImage||_searchRegion is not null;
         _pdfOptions.IsVisible=actions.File&&_pdf is not null;
@@ -786,6 +893,7 @@ public sealed class ScannerView : UserControl
         if(_cameraLive&&!_frozen&&_sourceError.Length==0&&!NetworkFailed)
             _sourceInfo.Text+=" · "+VideoRatesText();
         ToolTip.SetTip(_sourceInfo,_cameraLive?T("Приём / распознавание, среднее за 5 с","Приймання / розпізнавання, середнє за 5 с","Receive / recognition, 5 s average"):null);
+        ObserveProtocolSource();
     }
     private static string PassName(ScanPass pass) => pass switch
     {
@@ -817,9 +925,12 @@ public sealed class ScannerView : UserControl
     {
         if(_status.Text!=text)_status.Text=text;
     }
-    private void ReportPreviewError(string text)
+    private void ReportPreviewError(string text,bool protocolError=true)
     {
-        ResetPreviewStatusScope();_previewError=text;_previewErrorUntil=Environment.TickCount64+PreviewStatusHoldMs;
+        ResetPreviewStatusScope();
+        if(protocolError&&_active&&Environment.TickCount64>=_previewErrorUntil)
+            _protocol.Add(1,ProtocolLevel.Error,"Ошибка обработки или распознавания","Помилка обробки або розпізнавання","Processing or recognition error");
+        _previewError=text;_previewErrorUntil=Environment.TickCount64+PreviewStatusHoldMs;
         _previewScanInProgress=false;UpdatePreviewStatus();
     }
     private void UpdatePreviewStatus()
@@ -973,7 +1084,7 @@ public sealed class ScannerView : UserControl
         _networkState=NetworkCameraState.Stopped;_networkProtocol=_networkEngine=_networkFormat="";_networkTls=false;_networkRetries=0;
         DropImage(); _pdf?.Dispose(); _pdf = null; _page = _rotation = 0; _zoom = 1;
         _networkEnded=false;_networkDecodeMs=null;_networkWidth=_networkHeight=0;_decoderStreamSample=null;_staticSource=_sourceError=_networkDetail="";
-        _lastSeen.Clear(); _suppressed.Clear(); RenderSurface(); Localize(); UpdateControls();
+        _presence.Clear(); RenderSurface(); Localize(); UpdateControls();
         if(!await _cameraShutdown.WaitAsync())
         {
             _sourceError=T("Остановка камеры не завершилась. Если ошибка сохраняется, перезапустите приложение. Журнал: camera-lifecycle.log.","Зупинка камери не завершилася. Якщо помилка зберігається, перезапустіть застосунок. Журнал: camera-lifecycle.log.","Camera shutdown did not complete. If the error persists, restart the application. Log: camera-lifecycle.log.");
@@ -1078,7 +1189,7 @@ public sealed class ScannerView : UserControl
             if(!_frozen)
             {
                 Interlocked.Increment(ref _freezeEpoch);ResetSamples();DropImage();_quality=_analyzedQuality=null;_selectedBurstCount=0;
-                _dashboard.Clear();_lastSeen.Clear();_suppressed.Clear();RenderSurface();UpdateStatus();
+                _dashboard.Clear();_presence.Clear();RenderSurface();UpdateStatus();
             }
         }
         ShowNetworkState();
@@ -1135,14 +1246,15 @@ public sealed class ScannerView : UserControl
         var profile=SelectedProfile;
         _transportStatus.IsVisible=_inputKind==ScannerInputKind.Camera&&profile is not null;
         UpdateCalibrationStatus();
-        if(!_transportStatus.IsVisible||profile is null){_networkProtection.IsVisible=false;return;}
+        if(!_transportStatus.IsVisible||profile is null){_networkProtection.IsVisible=false;_workspaceTransport.IsVisible=false;return;}
         string protocol=profile.ProtocolLabel;
-        if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;return;}
+        if(protocol=="?"){_transportStatus.IsVisible=false;_networkProtection.IsVisible=false;_workspaceTransport.IsVisible=false;return;}
         bool plain=(protocol is "HTTP" or "RTSP")||protocol=="SRT"&&!profile.SrtEncrypted;
         bool srtProtected=protocol=="SRT"&&profile.SrtEncrypted&&NetworkCameraProfile.ValidSrtPassphrase(profile.SrtPassphrase);
         bool tlsVerified=(protocol is "HTTPS" or "RTSPS")&&profile.Engine!="ffmpeg"&&NetworkLive&&!_networkEnded&&_networkState==NetworkCameraState.Receiving&&_networkTls;
         // SRT status is the configured security class, not a readout of its receive key state.
         bool secure=srtProtected||tlsVerified;
+        ObserveProtocolTransport(protocol,plain,secure);
         string message=plain?T("Небезопасно","Небезпечно","Unsafe"):
             secure?T("Безопасно","Безпечно","Secure"):T("Не проверено","Не перевірено","Unverified");
         string detail=plain?T("Без шифрования. Только демонстрационные карточки.","Без шифрування. Лише демонстраційні картки.","Unencrypted. Demo cards only."):
@@ -1159,6 +1271,12 @@ public sealed class ScannerView : UserControl
         _networkProtection.IsVisible=true;
         ToolTip.SetTip(_networkProtection,detail);ToolTip.SetTip(_transportText,detail);
         Avalonia.Automation.AutomationProperties.SetName(_transportStatus,detail);
+        // The source card is hidden outside Camera; its security class remains visible.
+        _workspaceTransport.Text=protocol+" · "+message;
+        _workspaceTransport.Foreground=_transportText.Foreground;
+        _workspaceTransport.IsVisible=_workspaceIndex!=0;
+        ToolTip.SetTip(_workspaceTransport,detail);
+        Avalonia.Automation.AutomationProperties.SetName(_workspaceTransport,detail);
     }
     private void ShowNetworkState()
     {
@@ -1620,6 +1738,9 @@ public sealed class ScannerView : UserControl
         _analyzedQuality=miss.Quality;_selectedBurstCount=miss.Burst;
         foreach(var hit in _hits)hit.Dispose();_hits=[];
         _diagnostics=miss.Diagnostics;_shownAnalyzed=false;
+        // Only a confirmed absence counts; an undecodable candidate may be the same QR.
+        _presence.Observe([],!miss.Diagnostics.Located&&miss.Diagnostics.FinderPoints==0);
+        ObserveProtocolInvalid(true,false,!miss.Diagnostics.Located&&miss.Diagnostics.FinderPoints==0);
         _dashboard.AddScan(miss.Diagnostics,0,0,miss.Burst,miss.Quality);
         RenderSurface();UpdateStatus();UpdateControls();
     }
@@ -1671,7 +1792,7 @@ public sealed class ScannerView : UserControl
             ResetPreviewStatusScope();_previewScanInProgress=true;UpdatePreviewStatus();
             using var result=await Task.Run(()=>DecodeBitmap(pixels.Bitmap,ScannerSensitivity.Maximum,false,0,Progress(gen,false),_searchRegion,pixels));
             if(!_active||gen!=_generation||!_frozen)return;
-            InstallFrame(result);await AutoPresent(true);
+            InstallFrame(result);await AutoPresent(false);
         }
         finally{pixels.Dispose();}
     }
@@ -1804,7 +1925,7 @@ public sealed class ScannerView : UserControl
         int gen = _generation;
         using var pixels=_displayPixels?.Share();if(pixels is null)return;
         using var frame=await Task.Run(()=>DecodeBitmap(pixels.Bitmap,_frozen?ScannerSensitivity.Maximum:_scanSensitivity,false,0,Progress(gen,false),_searchRegion,pixels));
-        if(gen==_generation&&_active){InstallFrame(frame);await AutoPresent(_frozen);}
+        if(gen==_generation&&_active){InstallFrame(frame);await AutoPresent(false);}
     }
     private sealed class Frame(ScannerPixels pixels,List<ScannerHit> hits,ScanDiagnostics diagnostics,ScannerImageQuality? quality) : IDisposable
     {
@@ -1867,37 +1988,43 @@ public sealed class ScannerView : UserControl
         _dashboard.AddScan(frame.Diagnostics,_hits.Count(h=>h.Payload.Allowed(_all.IsChecked==true)),_hits.Count(h=>h.Payload.Kind==ScannerKind.Invalid),_selectedBurstCount,_analyzedQuality);
         frame.Dispose(); RenderSurface(); UpdateStatus(); UpdateControls();
     }
-    private async Task AutoPresent(bool live)
+    private Task AutoPresent(bool live)
     {
         var valid = _hits.Where(h => h.Payload.Allowed(_all.IsChecked == true)).ToList();
-        if (live)
+        ObserveProtocolInvalid(live,_hits.Any(h=>h.Payload.Kind==ScannerKind.Invalid),_hits.Count>0||_diagnostics is {Located:false,FinderPoints:0});
+        if(live)
         {
-            var visible = valid.Select(h => h.Payload.Fingerprint).ToHashSet();
-            foreach (var old in _lastSeen.Keys.ToArray())
-            {
-                if (visible.Contains(old)) _lastSeen[old] = 0;
-                else if ((_hits.Count > 0 || _diagnostics is { Located: false, FinderPoints: 0 }) && ++_lastSeen[old] >= 3) { _lastSeen.Remove(old); _suppressed.Remove(old); }
-            }
-            foreach (var id in visible) _lastSeen[id] = 0;
-            if (valid.Count > 1) { foreach (var id in visible) _suppressed.Add(id); return; }
-            if (valid.Count == 1 && _suppressed.Contains(valid[0].Payload.Fingerprint)) return;
+            var visible=valid.Select(h=>h.Payload.Fingerprint).ToArray();
+            _presence.Observe(visible,_hits.Count>0||_diagnostics is { Located:false, FinderPoints:0 });
+            if(valid.Count>1){foreach(var id in visible)_presence.Suppress(id);return Task.CompletedTask;}
+            if(valid.Count==1&&_presence.IsSuppressed(visible[0]))return Task.CompletedTask;
         }
-        if (valid.Count == 1 && !_selectingRegion && _previewPanPointer is null) await Present(valid[0], true);
+        return valid.Count==1&&!_selectingRegion&&_previewPanPointer is null
+            ? Present(valid[0],true,forceSelection:!live) : Task.CompletedTask;
     }
-    private async Task Present(ScannerHit hit, bool automatic)
+    private Task Present(ScannerHit hit,bool automatic,bool forceSelection=false)
     {
-        if (_modal || !_active || Owner is not { } owner || !hit.Payload.Allowed(_all.IsChecked == true)) return;
-        _modal = true; UpdateControls();
-        // Independent payload lifetime: changing/detaching the source cannot zero a live dialog's secret.
-        using var payload = hit.Payload.Kind == ScannerKind.Binary ? ScannerPayload.Parse("", hit.Payload.Bytes.ToArray()) : ScannerPayload.Parse(hit.Payload.Text);
-        if (_cameraLive) _suppressed.Add(hit.Payload.Fingerprint);
+        if(_modal||!_active||Owner is null||!hit.Payload.Allowed(_all.IsChecked==true))return Task.CompletedTask;
+        if(_cameraLive)_presence.Suppress(hit.Payload.Fingerprint);
         try
         {
-            if (automatic && _sound.IsChecked == true) ScannerNative.Beep();
-            await ScannerResultDialog.ShowAsync(owner, payload, _settings, hit.Quality, hit.Quality is null?null:_diagnostics?.Milliseconds);
+            // Do not interrupt a result already being used just because another QR enters the frame.
+            bool select=!automatic||forceSelection||_workspaceIndex!=1;
+            bool known=_results.Contains(hit.Payload);
+            if(_results.Remember(hit.Payload,hit.Quality,hit.Quality is null?null:_diagnostics?.Milliseconds,select))
+            {
+                LogQrRecognized(hit.Payload.Kind,known);
+                SelectWorkspace(1);
+                if(automatic&&_sound.IsChecked==true)ScannerNative.Beep();
+            }
+            else
+            {
+                _protocol.Add(1,ProtocolLevel.Warn,"Список QR заполнен","Список QR заповнено","QR result list is full");
+                ReportPreviewError(T("Список QR заполнен. Удалите ненужные результаты.","Список QR заповнено. Видаліть непотрібні результати.","QR list is full. Remove unneeded results."),protocolError:false);
+            }
         }
-        catch { if (_active) ReportPreviewError(T("Не удалось открыть результат", "Не вдалося відкрити результат", "Could not open result")); }
-        finally { _modal = false; UpdateControls(); }
+        catch { if(_active)ReportPreviewError(T("Не удалось открыть результат","Не вдалося відкрити результат","Could not open result")); }
+        return Task.CompletedTask;
     }
     private Rect Rotate(ScannerHit h) => Rotate(new ScannerSearchRegion(h.X,h.Y,h.Width,h.Height));
     private Rect Rotate(ScannerSearchRegion h) => _rotation switch
@@ -1922,6 +2049,7 @@ public sealed class ScannerView : UserControl
         _surface.Children.Clear(); _regions.Clear();
         _placeholder.IsVisible = _bitmap is null && !_textSource;
         double vw = Math.Max(1,_scroll.Bounds.Width-4), vh = Math.Max(1,_scroll.Bounds.Height-4);
+        if (_bitmap is null&&_zoomCaption.Text!="—")_zoomCaption.Text="—";
         if (_bitmap is null && !_textSource) { _surface.Width = vw; _surface.Height = vh; return; }
         double width = vw, height = vh;
         if (_bitmap is not null)
@@ -1930,6 +2058,8 @@ public sealed class ScannerView : UserControl
             double w = original?.Width??_bitmap.PixelSize.Width, h = original?.Height??_bitmap.PixelSize.Height;
             double rw = _rotation % 2 == 0 ? w : h, rh = _rotation % 2 == 0 ? h : w;
             double scale = Math.Min(vw/rw,vh/rh)*_zoom;
+            string caption=$"{scale*(TopLevel.GetTopLevel(_scroll)?.RenderScaling??1)*100:0.#}%";
+            if(_zoomCaption.Text!=caption)_zoomCaption.Text=caption;
             width = rw*scale; height = rh*scale;
             var image = new Image { Source = _bitmap, Width = w*scale, Height = h*scale, Stretch = Stretch.Fill, IsHitTestVisible = false, RenderTransform = new RotateTransform(_rotation * 90), RenderTransformOrigin = RelativePoint.Center };
             Canvas.SetLeft(image, (width-w*scale)/2); Canvas.SetTop(image,(height-h*scale)/2); _surface.Children.Add(image);

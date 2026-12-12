@@ -294,7 +294,7 @@ public partial class MainWindow : Window
     private void OnMainTabsSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         // Keep navigation usable at the narrowest splitter positions.
-        _vm.ShowMainTabCaptions = e.NewSize.Width >= 650;
+        _vm.ShowMainTabCaptions = e.NewSize.Width >= 750;
     }
 
     private bool _sourceWasLoaded;
@@ -1182,7 +1182,7 @@ public partial class MainWindow : Window
     private void OnPreviewWheel(object? sender,PointerWheelEventArgs e)
     {
         var viewport=this.FindControl<Canvas>("PreviewViewport");
-        if(viewport is null || _previewScale is null)return;
+        if(!_vm.ShowOrdinaryPrintPreview || viewport is null || _previewScale is null)return;
         double delta=e.Delta.Y!=0?e.Delta.Y:e.Delta.X;
         if(delta==0)return;
         e.Handled=true;
@@ -1274,7 +1274,7 @@ public partial class MainWindow : Window
 
     private async void OnPreviewShortcutKeyDown(object? sender,KeyEventArgs e)
     {
-        if(e.Handled || e.KeyModifiers!=KeyModifiers.Control)return;
+        if(e.Handled || e.KeyModifiers!=KeyModifiers.Control || _vm.HistoryPreviewActive)return;
         if (_vm.ActiveTab == ShellViewModel.ScannerTabIndex)
         {
             if (e.Key == Key.V && this.FindControl<ScannerView>("ApplicationScannerView") is { } scanner)
@@ -1295,6 +1295,7 @@ public partial class MainWindow : Window
 
     private void StartPreviewPresetZoom(bool fit)
     {
+        if(!_vm.ShowOrdinaryPrintPreview)return;
         var viewport=this.FindControl<Canvas>("PreviewViewport");
         if(viewport is null || viewport.Bounds.Width<=0 || viewport.Bounds.Height<=0)return;
         EnsurePreviewOrigin(viewport);
@@ -1346,7 +1347,7 @@ public partial class MainWindow : Window
     private Size? _lastPrintViewportSize;
     private void OnPreviewViewportSizeChanged(object? sender,SizeChangedEventArgs e)
     {
-        if(!_vm.PrintPreviewActive||sender is not Canvas viewport||e.NewSize.Width<=0||e.NewSize.Height<=0)return;
+        if(!_vm.PrintPreviewActive||!_vm.ShowOrdinaryPrintPreview||sender is not Canvas viewport||e.NewSize.Width<=0||e.NewSize.Height<=0)return;
         var previous=_lastPrintViewportSize??(e.PreviousSize.Width>0&&e.PreviousSize.Height>0?e.PreviousSize:e.NewSize);
         _lastPrintViewportSize=e.NewSize;
         if(!_previewOriginInitialized)
@@ -1512,11 +1513,11 @@ public partial class MainWindow : Window
             }]
         };
         var file=await StorageProvider.SaveFilePickerAsync(picker);
-        if(file is null || _vaultGeneration!=vaultGeneration)return;
+        if(file is null || _vaultGeneration!=vaultGeneration || !_vm.IsOrdinaryPrintMode)return;
         // File picker chooses the destination; no sensitive bytes are created or
         // written until this explicit, always-required red confirmation.
         if(!await AppConfirmations.ConfirmSecretFileAsync(this,_settings.Language,false))return;
-        if(_vaultGeneration!=vaultGeneration)return;
+        if(_vaultGeneration!=vaultGeneration || !_vm.IsOrdinaryPrintMode)return;
         _printExportCancellation?.Cancel();
         var source=new CancellationTokenSource();
         _printExportCancellation=source;
@@ -1577,8 +1578,23 @@ public partial class MainWindow : Window
         if(job is null)return;
         await new PrintDialog(_vm,_settings,job.Value,Persist).ShowDialog(this);
     }
-    private async void OnOpenPrintHistory(object? sender,RoutedEventArgs e)
-        => await new PrintHistoryWindow(_vm).ShowDialog(this);
+    private void OnTemplateRepresentationMode(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { CommandParameter: string mode })
+            _vm.SetTemplateRepresentationMode(mode);
+    }
+
+    private void OnHistorySectionClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { CommandParameter: string section }) return;
+        _vm.HistorySectionIndex = section switch
+        {
+            "jobs" => 0,
+            "cards" => 1,
+            "groups" => 2,
+            _ => _vm.HistorySectionIndex
+        };
+    }
 
     private void OnPreviewToggleToolbarDock(object? sender, RoutedEventArgs e)
     {
@@ -1621,6 +1637,12 @@ public partial class MainWindow : Window
             ToolTip.SetTip(dockButton, UiText.Tr(_settings.PreviewToolbarDock == "side"
                 ? "Размещать панель сверху при достаточной ширине"
                 : "Закрепить панель вертикально слева"));
+    }
+
+    private void OnPrintRepresentationMode(object? sender, RoutedEventArgs e)
+    {
+        if(sender is Button { CommandParameter: string mode })
+            _vm.SetPrintRepresentationMode(mode);
     }
 
     private void OnPreviewPrevious(object? sender, RoutedEventArgs e) => _vm.PreviewPrevious();

@@ -50,6 +50,34 @@ internal static class ScannerSelfTests
             string prefix = "otpauth:" + "//totp/Test?";
             using var totp = ScannerPayload.Parse(prefix + "secret=" + "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" + "&digits=8");
             Require(totp.Kind == ScannerKind.Totp && totp.Code(59) == "94287082" && totp.Code(1111111109) == "07081804", "RFC 6238 SHA-1");
+            using(var store=new ScannerResultStore())
+            {
+                using var copiedTotpPayload=totp.Copy();
+                var saved=store.Remember(copiedTotpPayload,null,null)!;
+                Require(ReferenceEquals(saved,store.Remember(copiedTotpPayload,null,null))&&store.Items.Count==1,"QR result deduplication");
+                copiedTotpPayload.Dispose();
+                Require(saved.Payload.Code(59)=="94287082","QR result survives source disposal");
+                var bytes=saved.Payload.Bytes;var secret=saved.Payload.Secret;
+                store.Remove(saved);
+                Require(store.Items.Count==0&&bytes.All(b=>b==0)&&secret.All(b=>b==0),"QR removal clears owned buffers");
+                for(int i=0;i<ScannerResultStore.MaxResults;i++)
+                {
+                    using var item=ScannerPayload.Parse("result "+i);
+                    Require(store.Remember(item,null,null) is not null,"QR result capacity");
+                }
+                using var overflow=ScannerPayload.Parse("overflow");
+                Require(store.Remember(overflow,null,null) is null,"QR result capacity does not evict existing items");
+                store.Clear();Require(store.Items.Count==0,"QR list clear");
+            }
+            var presence=new ScannerRecognitionPresence();
+            presence.Observe(["a"],true);presence.Suppress("a");
+            for(int i=0;i<5;i++)presence.Observe([],false);
+            Require(presence.IsSuppressed("a"),"Unconfirmed misses do not rearm QR");
+            presence.Observe([],true);presence.Observe([],true);
+            Require(presence.IsSuppressed("a"),"Transient misses do not rearm QR");
+            presence.Observe(["a"],true);presence.Observe([],true);presence.Observe([],true);presence.Observe([],true);
+            Require(!presence.IsSuppressed("a"),"Confirmed removal rearms QR");
+            ScannerProtocolSelfTests.Run();
             using var invalid = ScannerPayload.Parse(prefix + "secret=" + "!!!");
             Require(invalid.Kind == ScannerKind.Invalid && !invalid.Allowed(true), "Invalid OTP must not become text");
             using var web = ScannerPayload.Parse("https://example.invalid/");

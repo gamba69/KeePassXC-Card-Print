@@ -1,5 +1,58 @@
 # Changelog
 
+## [12.4.9] - 2026-12-12
+
+- Add matching preview help buttons and localized gesture reference dialogs for cards/templates and video scanning, including Ctrl interactions, navigation and zoom.
+
+## [12.4.8] - 2026-12-12
+
+- Group video preview zoom controls around the current scale and add template-style Fit and 1:1 presets.
+- Explain the search-region reset button and show its tooltip even when disabled.
+
+## [12.4.7] - 2026-12-11
+
+- Preserve decoder optimization reports across measurement revisions and expose saved measurements independently of the active camera fingerprint or stream format.
+- Warn about previous measurement revisions and unreadable report stores; provide explicit, guarded linking of historical reports without silently assigning them to another camera.
+- Preserve prior measured values after unsuccessful compatibility checks and retain a local backup when replacing the report store.
+- Log report lookup and stream matching diagnostics without camera credentials or addresses.
+
+## [12.4.6] - 2026-12-11
+
+- Add independent in-memory, newest-first scanner event journals, with a shared collapsible and resizable technical panel, persistent local layout and no scanned secrets.
+- Record source, transport, decoder and recognition events; use sustained quality transitions with hysteresis rather than per-frame logging.
+- Reduce the default measurement tables to 12 network-camera, 9 local-camera and 7 static-source metrics; preserve full measurements, graphs and percentile windows, and remember the details switch.
+
+## [12.4.5] - 2026-12-11
+
+- Fix a local variable name collision in the scanner result ownership regression test (CS0136); no production behavior changes.
+
+## [12.4.4] - 2026-12-11
+
+- Split scanning into Camera, QR codes and Archive workspaces using shared switches; keep the existing video host and camera lifecycle independent of inner navigation.
+- Keep recognized application QR results in a bounded, deduplicated memory-only list with inline details and explicit copy, save and browser actions; preserve QR quality and TOTP updates.
+- Distinguish continuous visibility from a new scan, including confirmed misses and explicit rescans. Prepare the archive workspace without implementing archive decoding or recovery.
+
+## [12.4.3] - 2026-12-11
+
+- Use shared compact workspace switch buttons for template and history navigation.
+- Match history list and empty states to the existing themed mapping table surface, including light and dark themes.
+
+## [12.4.2] - 2026-12-10
+
+- Add independent Standard / Archive template editor navigation with seven archive sections and inactive feature placeholders; retain ordinary template editing and persistence.
+- Move print history to a dedicated main workspace with Jobs, Cards and Groups, and selected-job details. Keep the current KDBX ledger format and scope.
+- Persist workspace selections locally, preserve main-tab navigation and adjust the preview toolbar docking after removing its history button.
+
+## [12.4.1] - 2026-12-10
+
+- Fix the Avalonia 12 archive settings placeholder by using TextBox.PlaceholderText instead of the obsolete Watermark property.
+
+## [12.4.0] - 2026-12-10
+
+- Add persistent Standard / Archive / All print representation modes to the existing preview toolbar, with the same button dimensions and adaptive docking.
+- Prepare the archive print settings and preview placeholders without enabling unfinished archive generation. All mode retains standard preview but cannot print or export an incomplete job.
+- Show physical-sheet totals independently of duplex sides; retain the existing print history until its dedicated workspace is introduced.
+
 ## [12.3.6] - 2026-12-10
 
 - Fix independent CLI fixture cleanup on Windows: KeePassXC generates read-only key files. Remove the read-only attribute only from the generated test key after all checks, test cleanup explicitly, and retain the original assertion failure if cleanup also fails.

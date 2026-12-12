@@ -14,6 +14,7 @@ public static class UiText
     private static readonly IReadOnlyDictionary<string, (string Uk, string En)> Lines =
         new Dictionary<string, (string Uk, string En)>(StringComparer.Ordinal)
         {
+            ["Справка по предпросмотру"] = ("Довідка з попереднього перегляду", "Preview help"),
             ["Перетаскивайте для изменения высоты панелей"] = ("Перетягуйте для зміни висоти панелей", "Drag to resize the panels vertically"),
             ["Размещать панель сверху при достаточной ширине"] = ("Розміщувати панель зверху за достатньої ширини", "Place toolbar at the top when space permits"),
             ["Закрепить панель вертикально слева"] = ("Закріпити панель вертикально ліворуч", "Pin toolbar vertically on the left"),

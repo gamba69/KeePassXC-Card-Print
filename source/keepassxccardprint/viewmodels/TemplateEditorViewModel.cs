@@ -8,24 +8,47 @@ public sealed partial class ShellViewModel
     public ObservableCollection<TemplateEditorSection> TemplateEditorSections { get; } = new();
     public ObservableCollection<TemplateEditorGroup> TemplateEditorGroups { get; } = new();
     private TemplateEditorSection? _selectedTemplateEditorSection;
+    private bool _rebuildingTemplateSections;
+    public bool TemplateArchiveMode => _settings.TemplateRepresentationMode == "archive";
+    public bool TemplateStandardMode => !TemplateArchiveMode;
+    public string ArchiveTemplateSectionLabel => _selectedTemplateEditorSection?.Label ?? "";
+    public void SetTemplateRepresentationMode(string mode)
+    {
+        mode = WorkspaceNavigation.TemplateMode(mode);
+        if (_settings.TemplateRepresentationMode == mode) return;
+        _settings.TemplateRepresentationMode = mode;
+        ClearTemplatePreviewSelection();
+        Changed(nameof(TemplateArchiveMode)); Changed(nameof(TemplateStandardMode));
+        RebuildTemplateSections();
+        PreferencesChanged?.Invoke(this, EventArgs.Empty);
+    }
     public TemplateEditorSection? SelectedTemplateEditorSection
     {
         get => _selectedTemplateEditorSection;
         set
         {
-            if (value is null || ReferenceEquals(value, _selectedTemplateEditorSection)) return;
+            if (_rebuildingTemplateSections || value is null || ReferenceEquals(value, _selectedTemplateEditorSection) ||
+                !TemplateEditorSections.Contains(value)) return;
             _selectedTemplateEditorSection = value;
-            Changed();
-            Changed(nameof(TemplateMappingVisible));
-            Changed(nameof(TemplateAppearanceRow));
-            Changed(nameof(TemplateAppearanceRowSpan));
-            Changed(nameof(TemplateAppearanceVisible));
-            Changed(nameof(TemplateAppearanceMaxHeight));
-            RebuildTemplateEditorGroups();
-            HighlightTemplateGroup("");
+            if (TemplateArchiveMode) _settings.ArchiveTemplateSection = value.Id;
+            else _settings.StandardTemplateSection = value.Id;
+            NotifyTemplateSection();
+            PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }
     }
-    public bool TemplateMappingVisible => _selectedTemplateEditorSection?.Id == "mapping";
+    private void NotifyTemplateSection()
+    {
+        Changed(nameof(SelectedTemplateEditorSection));
+        Changed(nameof(ArchiveTemplateSectionLabel));
+        Changed(nameof(TemplateMappingVisible));
+        Changed(nameof(TemplateAppearanceRow));
+        Changed(nameof(TemplateAppearanceRowSpan));
+        Changed(nameof(TemplateAppearanceVisible));
+        Changed(nameof(TemplateAppearanceMaxHeight));
+        RebuildTemplateEditorGroups();
+        HighlightTemplateGroup("");
+    }
+    public bool TemplateMappingVisible => TemplateStandardMode && _selectedTemplateEditorSection?.Id == "mapping";
     private bool _mappingRestrictionsExpanded;
     private double _templateViewportHeight = 300;
     public bool MappingRestrictionsExpanded
@@ -43,7 +66,7 @@ public sealed partial class ShellViewModel
         "Общие ограничения печати", "Загальні обмеження друку", "Global print restrictions");
     public int TemplateAppearanceRow => TemplateMappingVisible ? 2 : 0;
     public int TemplateAppearanceRowSpan => TemplateMappingVisible ? 1 : 3;
-    public bool TemplateAppearanceVisible => !TemplateMappingVisible || MappingRestrictionsExpanded;
+    public bool TemplateAppearanceVisible => TemplateStandardMode && (!TemplateMappingVisible || MappingRestrictionsExpanded);
     public double TemplateAppearanceMaxHeight => TemplateMappingVisible
         ? AdaptiveViewport.RestrictionsHeight(_templateViewportHeight) : double.PositiveInfinity;
     internal void SetTemplateViewportHeight(double height)
@@ -56,13 +79,25 @@ public sealed partial class ShellViewModel
 
     private void RelocalizeTemplateEditor()
     {
-        var id = _selectedTemplateEditorSection?.Id ?? "general";
         Changed(nameof(MappingRestrictionsCaption));
-        TemplateEditorSections.Clear();
-        foreach (var section in TemplateEditorLayout.Sections)
-            TemplateEditorSections.Add(new(section.Id, TemplateEditorLayout.L(_settings.Language, section.Ru, section.Uk, section.En)));
-        SelectedTemplateEditorSection = TemplateEditorSections.First(s => s.Id == id);
+        RebuildTemplateSections();
         RelocalizeTemplatePreview();
+    }
+
+    private void RebuildTemplateSections()
+    {
+        var sections = TemplateArchiveMode ? TemplateEditorLayout.ArchiveSections : TemplateEditorLayout.Sections;
+        var id = WorkspaceNavigation.NormalizeSection(TemplateArchiveMode ? _settings.ArchiveTemplateSection : _settings.StandardTemplateSection, TemplateArchiveMode);
+        _rebuildingTemplateSections = true;
+        try
+        {
+            TemplateEditorSections.Clear();
+            foreach (var section in sections)
+                TemplateEditorSections.Add(new(section.Id, TemplateEditorLayout.L(_settings.Language, section.Ru, section.Uk, section.En)));
+            _selectedTemplateEditorSection = TemplateEditorSections.First(s => s.Id == id);
+        }
+        finally { _rebuildingTemplateSections = false; }
+        NotifyTemplateSection();
     }
 
     private void RebuildTemplateEditorGroups()
@@ -99,6 +134,9 @@ public sealed partial class ShellViewModel
 
     public void NavigateTemplateEditor(string sectionId)
     {
+        // A deliberate Ctrl-click on an ordinary preview navigates to its real editor.
+        if (TemplateArchiveMode && TemplateEditorLayout.Sections.Any(s => s.Id == sectionId))
+            SetTemplateRepresentationMode("standard");
         var section = TemplateEditorSections.FirstOrDefault(s => s.Id == sectionId);
         if (section is null) return;
         ActiveTab = 1;

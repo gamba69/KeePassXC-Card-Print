@@ -23,7 +23,14 @@ internal static class ScannerResultDialog
     internal static void ClearOwnedClipboard() => ScannerNative.TryClearClipboard(_ownedClipboardSequence);
     internal static string T(string ru, string uk, string en) => Localizer.ResolveLanguage(UiText.Language) switch { "en" => en, "uk" => uk, _ => ru };
 
-    internal static async Task ShowAsync(Window owner, ScannerPayload p, UiSettings settings, ScannerQrQuality? quality=null,long? scanMilliseconds=null)
+    internal sealed class ResultPanel(Control content,System.Action dispose) : IDisposable
+    {
+        internal Control Content {get;}=content;
+        public void Dispose()=>dispose();
+    }
+    // The caller transfers an independently owned payload to this panel.
+    internal static ResultPanel CreatePanel(Window owner, ScannerPayload p, UiSettings settings,
+        ScannerQrQuality? quality,long? scanMilliseconds,System.Action<bool> actionState)
     {
         var title = p.Kind switch
         {
@@ -33,10 +40,6 @@ internal static class ScannerResultDialog
             ScannerKind.Binary => T("Бинарные данные", "Двійкові дані", "Binary data"),
             _ => T("Текстовые данные", "Текстові дані", "Text data")
         };
-        var win = new Window { Title = title, Width = 550, MinWidth = 390, MaxHeight = 680,
-            SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            WindowDecorations = WindowDecorations.Full, ShowInTaskbar = false };
-        PrintWindowIcons.Attach(win);
         var root = new DockPanel { LastChildFill = true };
         var actions = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         // Equal margins on every action allow wrapping without unequal row heights.
@@ -74,9 +77,8 @@ internal static class ScannerResultDialog
             details.Children.Add(measurements);
             var measurementCard=new Border{Padding=new Thickness(8),Child=details};measurementCard.Classes.Add("settings-card");stack.Children.Add(measurementCard);
         }
-        var card = new Border { Margin = new Thickness(12), Padding = new Thickness(12), Child = stack }; card.Classes.Add("settings-card");
+        var card = new Border { Margin = new Thickness(0), Padding = new Thickness(9), Child = stack }; card.Classes.Add("settings-card");
         root.Children.Add(new ScrollViewer { Content = card, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
-        win.Content = root;
         var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, IsVisible = false };
         void Feedback(string text){feedback.Text=text;feedback.IsVisible=!string.IsNullOrEmpty(text);}
         Button ResultButton(string text,Icon icon)
@@ -85,9 +87,7 @@ internal static class ScannerResultDialog
             button.Margin=new Thickness(3);
             return button;
         }
-        var close = ResultButton(T("Закрыть", "Закрити", "Close"), Icon.Dismiss);
-        close.Click += (_, _) => win.Close();
-        win.KeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; win.Close(); } };
+        bool disposed=false,running=false;
         DispatcherTimer? timer = null;
         Bitmap? qrBitmap = null;
         var secretBoxes = new List<TextBox>();
@@ -97,10 +97,15 @@ internal static class ScannerResultDialog
             var b = ResultButton(text,icon);
             b.Click += async (_, _) =>
             {
-                b.IsEnabled = false;
+                if(disposed||running)return;
+                running=true;actions.IsEnabled=false;actionState(true);
                 try { await act(); }
-                catch { Feedback(T("Не удалось выполнить операцию.", "Не вдалося виконати операцію.", "The operation could not be completed.")); }
-                finally { b.IsEnabled = true; }
+                catch { if(!disposed)Feedback(T("Не удалось выполнить операцию.", "Не вдалося виконати операцію.", "The operation could not be completed.")); }
+                finally
+                {
+                    running=false;actionState(false);
+                    if(disposed)p.Dispose();else actions.IsEnabled=true;
+                }
             };
             actions.Children.Add(b);
         }
@@ -122,23 +127,25 @@ internal static class ScannerResultDialog
         }
         async Task Copy(string value)
         {
-            if (win.Clipboard is not { } clipboard) return;
+            if (disposed||owner.Clipboard is not { } clipboard) return;
             await clipboard.SetTextAsync(value);
             uint sequence = ScannerNative.GetClipboardSequenceNumber();
             _ownedClipboardSequence = sequence;
+            if(disposed){ScannerNative.TryClearClipboard(sequence);return;}
             _ = ClearClipboardLater(sequence, Math.Clamp(settings.ScannerClipboardSeconds, 5, 300));
             Feedback(T("Скопировано. Буфер будет очищен автоматически.", "Скопійовано. Буфер буде очищено автоматично.", "Copied. Clipboard will be cleared automatically."));
         }
         async Task Save(string extension, byte[] bytes)
         {
-            if (!await AppConfirmations.ConfirmSecretFileAsync(win, UiText.Language, false)) return;
-            var file = await win.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            if(disposed||!await AppConfirmations.ConfirmSecretFileAsync(owner, UiText.Language, false)||disposed)return;
+            var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = T("Сохранить данные", "Зберегти дані", "Save data"), SuggestedFileName = "scan." + extension,
                 DefaultExtension = extension, FileTypeChoices = [new FilePickerFileType(extension.ToUpperInvariant()) { Patterns = ["*." + extension] }]
             });
-            if (file is null) return;
+            if (file is null||disposed) return;
             await using var stream = await file.OpenWriteAsync();
+            if(disposed)return;
             if (stream.CanSeek) stream.SetLength(0);
             await stream.WriteAsync(bytes);
             Feedback(T("Файл сохранён.", "Файл збережено.", "File saved."));
@@ -200,7 +207,7 @@ internal static class ScannerResultDialog
                 Action(T("Копировать", "Копіювати", "Copy"), Icon.Copy, () => Copy(p.Text));
                 Action(T("Открыть", "Відкрити", "Open"), Icon.Open, async () =>
                 {
-                    if (await AppConfirmations.AskAsync(win, title, T("Открыть адрес во внешнем браузере?", "Відкрити адресу в зовнішньому браузері?", "Open the address in your browser?") + "\n" + uri.IdnHost, T("Открыть", "Відкрити", "Open")))
+                    if (!disposed&&await AppConfirmations.AskAsync(owner, title, T("Открыть адрес во внешнем браузере?", "Відкрити адресу в зовнішньому браузері?", "Open the address in your browser?") + "\n" + uri.IdnHost, T("Открыть", "Відкрити", "Open"))&&!disposed)
                         Process.Start(new ProcessStartInfo(p.Text) { UseShellExecute = true });
                 });
                 break;
@@ -217,16 +224,17 @@ internal static class ScannerResultDialog
                 break;
         }
         stack.Children.Add(feedback);
-        actions.Children.Add(close);
-        try { await win.ShowDialog(owner); }
-        finally
+        return new ResultPanel(root,()=>
         {
+            if(disposed)return;disposed=true;
             timer?.Stop();
             foreach (var box in secretBoxes) box.Text = "";
             foreach (var block in secretTexts) block.Text = "";
-            qrBitmap?.Dispose();
-            win.Content = null;
-        }
+            foreach(var image in stack.Children.OfType<Image>())image.Source=null;
+            qrBitmap?.Dispose();qrBitmap=null;
+            root.Children.Clear();actions.Children.Clear();stack.Children.Clear();
+            if(!running)p.Dispose();
+        });
     }
 
     private static async Task ClearClipboardLater(uint sequence, int seconds)

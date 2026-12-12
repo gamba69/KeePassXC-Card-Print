@@ -58,7 +58,7 @@ internal static class LiveVideoSetup
     }
     internal sealed record Result(Configuration Config,bool Passed,double Input,double Decode,double Delivery,double Preview,double Qr,double Cpu,long Skipped,long QueuePeak,double Gap,string Reason,double Seconds=0,int Recoveries=0,bool FastQr=false,VideoTrialMetrics? Metrics=null,int MeasurementRevision=0)
     {
-        internal bool Valid=>Config is {Valid:true}&&new[]{Input,Decode,Delivery,Preview,Qr,Cpu,Gap}.All(x=>double.IsFinite(x)&&x>=0)&&Skipped>=0&&QueuePeak>=0&&double.IsFinite(Seconds)&&Seconds>=0&&Recoveries>=0&&(Metrics is null||Metrics.Valid);
+        internal bool Valid=>Config is {Valid:true}&&Reason is not null&&new[]{Input,Decode,Delivery,Preview,Qr,Cpu,Gap}.All(x=>double.IsFinite(x)&&x>=0)&&Skipped>=0&&QueuePeak>=0&&double.IsFinite(Seconds)&&Seconds>=0&&Recoveries>=0&&(Metrics is null||Metrics.Valid);
         // A completed, degraded measurement with actual delivered pictures can be
         // selected manually. A fatal error, partial trial or readback mismatch cannot.
         internal bool Working=>Valid&&(Passed||Seconds>0&&Decode>0&&Delivery>0&&Preview>0&&Reason is "slow" or "queue" or "gap" or "recovery" or "qr" or "cpu");
@@ -154,7 +154,7 @@ internal static class LiveVideoSetup
     }
     internal static void ResetAll()
     {
-        lock(FileGate){if(File.Exists(PathName))File.Delete(PathName);if(File.Exists(PolicyPath))File.Delete(PolicyPath);Volatile.Write(ref _policy,null);}
+        lock(FileGate){if(File.Exists(PathName))File.Delete(PathName);if(File.Exists(PathName+".bak"))File.Delete(PathName+".bak");if(File.Exists(PolicyPath))File.Delete(PolicyPath);Volatile.Write(ref _policy,null);}
         lock(DraftGate)Drafts.Clear();
         VideoCompatibilityCache.ResetAll();
         RemoveRetiredArtifacts();
@@ -170,26 +170,50 @@ internal static class LiveVideoSetup
         // Migrate these old keys once; never overwrite newer stable assignments.
         lock(FileGate)
         {
-            var all=Read();var legacy=all.Where(r=>r.Key==missing).ToArray();
-            if(legacy.Length>0)
+            // Preserve the original legacy entries. Never rewrite a store which
+            // could not be read, and never discard unrelated historical reports.
+            var state=ReadArchiveCore();
+            var all=state.Reports;
+            if(state.Error.Length==0)
             {
-                var moved=legacy.Where(r=>!all.Any(x=>x.Key==stable&&x.Source.Matches(r.Source))).Select(r=>r with {Key=stable});
-                try{Write(moved.Concat(all.Where(r=>r.Key!=missing)).OrderByDescending(r=>r.Date).ToArray());}
-                catch(IOException){}catch(UnauthorizedAccessException){}
+                var moved=all.Where(r=>r.Key==missing&&r.Valid&&!all.Any(x=>x.Key==stable&&x.Valid&&x.Source.Matches(r.Source)))
+                    .Select(r=>r with {Key=stable}).ToArray();
+                if(moved.Length>0)
+                    try{Write(moved.Concat(all).OrderByDescending(r=>r.Date).ToArray());}
+                    catch(IOException){}catch(UnauthorizedAccessException){}
             }
         }
         return stable;
     }
-    private static Report[] Read()
+    // Persistence, display and applicability are distinct. A report may be
+    // readable even when its hardware configuration is no longer supported.
+    internal sealed record ArchiveState(Report[] Reports,string Error);
+    private static ArchiveState ReadArchiveCore()
     {
         try
         {
-            var f=new FileInfo(PathName);if(!f.Exists||f.Length>4_000_000)return [];
-            using var stream=f.OpenRead();return (JsonSerializer.Deserialize(stream,LiveVideoSetupJson.Default.Store)?.Reports??[])
-                .Where(r=>r is not null).Select(NormalizeLegacy).Where(r=>r is {Valid:true}).Take(128).ToArray();
+            using var stream=new FileStream(PathName,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(stream.Length>4_000_000)return new([],"too-large");
+            var store=JsonSerializer.Deserialize(stream,LiveVideoSetupJson.Default.Store);
+            if(store?.Reports is not { } reports||reports.Length>128||reports.Any(r=>r is null))return new([],"invalid");
+            return new(reports,"");
         }
-        catch{return [];}
+        catch(FileNotFoundException){return new([],"");}
+        catch(DirectoryNotFoundException){return new([],"");}
+        catch(JsonException){return new([],"invalid");}
+        catch(IOException){return new([],"read-error");}
+        catch(UnauthorizedAccessException){return new([],"read-error");}
     }
+    internal static ArchiveState Archive(){lock(FileGate)return ReadArchiveCore();}
+    private static Report[] ReadForWrite()
+    {
+        var state=ReadArchiveCore();
+        if(state.Error.Length!=0)throw new IOException("Decoder report store: "+state.Error);
+        return state.Reports;
+    }
+    internal static bool ReadableReport(Report r)=>r.Key is {Length:64}&&r.Source is {Valid:true}&&r.Results is {Length:>0 and <=128};
+    internal static Result[] ReadableRows(Report r)=>(r.Results??[]).Where(x=>x is not null&&x.Config is {Id:{Length:>0 and <=80}}&&x.Reason is not null).ToArray();
+    private static Report[] Read()=>ReadArchiveCore().Reports.Where(ReadableReport).Select(NormalizeLegacy).Where(r=>r.Valid).ToArray();
     // Keep the old preferred configuration and measurements. A legacy reserve
     // in the same category is replaced by the best proven opposite category.
     private static Report NormalizeLegacy(Report r)
@@ -200,12 +224,15 @@ internal static class LiveVideoSetup
     internal static Report[] Saved(string key){lock(FileGate)return Read().Where(r=>r.Key==key).OrderByDescending(r=>r.Date).ToArray();}
     private static void Write(Report[] reports)
     {
+        if(reports.Length>128)throw new IOException("Decoder report store is full.");
         Directory.CreateDirectory(SettingsLocation.AppDataRoot);string tmp=PathName+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
             using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {JsonSerializer.Serialize(stream,new Store(reports.Take(128).ToArray()),LiveVideoSetupJson.Default.Store);stream.Flush(true);}
-            File.Move(tmp,PathName,true);
+            {JsonSerializer.Serialize(stream,new Store(reports),LiveVideoSetupJson.Default.Store);if(stream.Length>4_000_000)throw new IOException("Decoder report store is full.");stream.Flush(true);}
+            // Replace atomically and retain the previous on-disk store.
+            if(File.Exists(PathName))File.Replace(tmp,PathName,PathName+".bak",true);
+            else File.Move(tmp,PathName);
         }
         finally{try{File.Delete(tmp);}catch{}}
     }
@@ -213,11 +240,28 @@ internal static class LiveVideoSetup
     {
         var r=new Report(key,source,primary,reserve,rows,DateTimeOffset.UtcNow);
         if(!r.Valid)throw new InvalidOperationException("Only working configurations of different decoder categories may be assigned");
-        lock(FileGate){Write(new[]{r}.Concat(Read().Where(x=>x.Key!=key||!x.Source.Matches(source))).ToArray());}
+        lock(FileGate){Write(new[]{r}.Concat(ReadForWrite().Where(x=>x.Key!=key||x.Source is null||!x.Source.Matches(source))).ToArray());}
         ForgetDraft(key,source);return r;
     }
+    // An opaque old key cannot establish camera identity. Only an explicit UI
+    // confirmation may copy its report; never infer identity from resolution.
+    internal static bool CanRestore(Report r,string key,int cap,VideoDecoderCandidate[] inventory,Source? observed)
+        =>r.Valid&&r.Key!=key&&r.Source.Cap==cap&&(observed is null||r.Source.Matches(observed))&&
+            new[]{r.Primary,r.Reserve}.OfType<Configuration>().All(c=>CanTest(c)&&inventory.Any(i=>i.Id==c.Id));
+    internal static bool RestoreReport(Report r,string key,int cap,VideoDecoderCandidate[] inventory,Source? observed)
+    {
+        if(!CanRestore(r,key,cap,inventory,observed))return false;
+        lock(FileGate)
+        {
+            var all=ReadForWrite();
+            var original=all.FirstOrDefault(x=>x.Key==r.Key&&x.Date==r.Date&&x.Source==r.Source);
+            if(original is null||!CanRestore(original,key,cap,inventory,observed)||all.Any(x=>x.Key==key&&x.Source is not null&&x.Source.Matches(r.Source)))return false;
+            Write(new[]{original with {Key=key}}.Concat(all).ToArray());
+        }
+        ForgetDraft(key,r.Source);return true;
+    }
     internal static void Reset(string key,Source? source)
-    {lock(FileGate)Write(Read().Where(r=>r.Key!=key||source is not null&&!r.Source.Matches(source)).ToArray());ForgetDraft(key,source);VideoCompatibilityCache.ResetProfile(key,source);}
+    {lock(FileGate)Write(ReadForWrite().Where(r=>r.Key!=key||source is not null&&(r.Source is null||!r.Source.Matches(source))).ToArray());ForgetDraft(key,source);VideoCompatibilityCache.ResetProfile(key,source);}
     // Rank independently within each category. Degraded paths are visible and
     // manually selectable, but never recommended as stable winners.
     internal static Configuration? Best(IEnumerable<Result> results,bool hardware)
@@ -342,6 +386,8 @@ internal static class LiveVideoSetup
             _inventory=Inventory();
             ct.ThrowIfCancellationRequested();stage?.Invoke("saved decoder settings");
             _saved=Saved(_key);_desired=Default;_requested=Environment.TickCount64;
+            var archive=Archive();
+            stage?.Invoke($"decoder reports: key={_key[..12]}; matching={_saved.Length}; stored={archive.Reports.Length}; read={ (archive.Error.Length==0?"ok":archive.Error)}");
             ct.ThrowIfCancellationRequested();
         }
         // The connection-check path uses the same decoder state machine, but
@@ -527,9 +573,9 @@ internal static class LiveVideoSetup
                 _index=0;_transportRetries=0;_total=_order.Length+(_confirmPair?2:0);
                 foreach(var (config,reason) in blocked)
                 {
-                    // Never copy old benchmark numbers to an unattempted path.
-                    _rows.RemoveAll(r=>r.Config==config);
-                    _rows.Add(new(config,false,0,0,0,0,0,0,0,0,0,reason));
+                    // Preserve prior measurements as historical evidence, not as
+                    // a successful measurement of this failed compatibility check.
+                    Record(new(config,false,0,0,0,0,0,0,0,0,0,reason));
                 }
                 RememberDraft(new(_key,source,_rows.ToArray(),_before));
                 if(_order.Length==0){Finish(Environment.TickCount64);return true;}
@@ -738,11 +784,11 @@ internal static class LiveVideoSetup
         private static double ProcessCpu(){using var p=Process.GetCurrentProcess();return p.TotalProcessorTime.TotalSeconds;}
         private void Record(Result row)
         {
-            // A failed confirmation/retry without any sample must not erase an
-            // earlier measured rate. Mark it as previous evidence, not a pass.
+            // A failed preflight or retry without completed measurements must
+            // not erase earlier numbers or mislabel them as a new successful test.
             var previous=_rows.FirstOrDefault(r=>r.Config==row.Config);
-            if(row.Reason=="partial"&&previous is {Working:true})return;
-            if(!row.Passed&&row.Seconds==0&&previous is {Seconds:>0}&&!VideoCompatibilityCache.IsPreflight(row.Reason))
+            if(row.Reason=="partial"&&previous is {Seconds:>0})return;
+            if(!row.Passed&&row.Seconds==0&&previous is {Seconds:>0})
                 row=previous with {Passed=false,Reason="previous-"+row.Reason};
             _rows.RemoveAll(r=>r.Config==row.Config);_rows.Add(row);
             if(_draft&&_key.Length!=0&&_source is {Valid:true} source)
@@ -846,7 +892,9 @@ internal static class LiveVideoSetup
             if(_source.Fps<=0)
             {
                 _source=_source with {Fps=nominal};RestoreDraft();
-                SelectObservedReport(_saved.FirstOrDefault(r=>r.Source.Matches(_source)),now);
+                var matched=_saved.FirstOrDefault(r=>r.Source.Matches(_source));
+                SelectObservedReport(matched,now);
+                if(_key.Length>=12)CameraLifecycleLog.Mark($"decoder report match / {_key[..12]} / {_source.Codec} {_source.Width}x{_source.Height} {_source.Bits}bit {_source.Fps:F1}fps / {(matched is null?"not found":"found")}");
             }
             else if(Math.Abs(fps-_source.Fps)>Math.Max(.6,_source.Fps*.05))
             {
@@ -1087,6 +1135,13 @@ internal static class LiveVideoSetup
             Regrade([degraded with {Reason="readback"}],src,relaxed)[0].Passed||BestWorking([degraded],false)!=cpu)
             throw new InvalidDataException("Configurable calibration criteria / screening / provisional selection");
         if(!src.Matches(src with {Fps=24.1})||src.Matches(src with {Fps=30})||src.Matches(src with {Bits=10})||src.Matches(src with {Cap=12}))throw new InvalidDataException("Live decoder source identity");
+        var historical=manual with {Results=manual.Results.Select(r=>r with {MeasurementRevision=5}).ToArray()};
+        string newKey=new string('B',64);
+        if(!historical.Valid||!ReadableReport(historical)||ReadableRows(historical).Length!=manual.Results.Length||
+            !CanRestore(historical,newKey,0,inventory,historical.Source)||CanRestore(historical,newKey,12,inventory,historical.Source)||
+            CanRestore(historical,newKey,0,inventory,historical.Source with {Fps=30})||CanRestore(historical,historical.Key,0,inventory,null)||
+            CanRestore(historical,newKey,0,[],null)||Regrade(historical.Results,historical.Source,new Policy()).Any(r=>r.MeasurementRevision!=5))
+            throw new InvalidDataException("Historical decoder measurements / explicit recovery");
         var jpeg=src with {Codec="MJPEG"};
         if(!jpeg.Valid||(jpeg with {Bits=10}).Valid||jpeg.Matches(src)||DefaultFor(jpeg)!=Default||!Configurations(extended,jpeg).SequenceEqual(new[]{Default})||(Default with {JpegParallel=2}).Valid)throw new InvalidDataException("Passive MJPEG decoder plan");
     }

@@ -78,12 +78,15 @@ public static class CloudArchiveSelfTests
             Assert(reported == 2, "UI recovery operations swallow and report their failures");
             log.AppendLine("[PASS] Storage operation observer isolation and guarded UI recovery");
             var sourceUi = new UiSettings { Language = "uk", Theme = "dark",
-                WindowWidth = 1000, LastPrintDevice = "source-printer" };
+                WindowWidth = 1000, LastPrintDevice = "source-printer", PrintRepresentationMode = PrintRepresentation.Archive };
             new UiSettingsStore(source).Save(sourceUi);
             var destinationUi = new UiSettings { Language = "en", Theme = "light",
-                WindowWidth = 1580, LastPrintDevice = "machine-printer",
+                WindowWidth = 1580, LastPrintDevice = "machine-printer", PrintRepresentationMode = PrintRepresentation.All,
                 PrintCalibrations = new() { ["local-printer"] = new PrintCalibration { FrontX = 1.5 } } };
             new UiSettingsStore(destination).Save(destinationUi);
+            Assert(new UiSettingsStore(source).Load().PrintRepresentationMode == PrintRepresentation.Archive &&
+                new UiSettingsStore(destination).Load().PrintRepresentationMode == PrintRepresentation.All,
+                "print representation preference survives reload");
             File.WriteAllText(Path.Combine(source, "appearance.json"), "{\"version\":1}");
             Directory.CreateDirectory(Path.Combine(source, "templates"));
             var embedded = "{\"format\":\"KeePassCardPrint-template-v1\",\"name\":\"test\",\"settings\":{},\"mapping\":{\"email\":{\"Role\":\"text\"}}}";
@@ -116,6 +119,7 @@ public static class CloudArchiveSelfTests
             var applied = new UiSettingsStore(destination).Load();
             Assert(applied.Language == "uk" && applied.Theme == "dark" &&
                 applied.WindowWidth == 1580 && applied.LastPrintDevice == "machine-printer" &&
+                applied.PrintRepresentationMode == PrintRepresentation.All &&
                 applied.PrintCalibrations["local-printer"].FrontX == 1.5,
                 "machine preferences must survive remote apply");
             Assert(File.ReadAllText(Path.Combine(destination, "print-tracking", tracking)) ==

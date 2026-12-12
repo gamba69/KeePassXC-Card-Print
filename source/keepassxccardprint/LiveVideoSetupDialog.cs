@@ -117,7 +117,7 @@ internal static class LiveVideoSetupDialog
     private static bool Assignable(Setup.Configuration c,Setup.Result[] rows,VideoDecoderCandidate[] inventory)
         =>inventory.Any(x=>x.Id==c.Id)&&Setup.CanTest(c)&&rows.Any(r=>r.Config==c&&r.Working);
     private static string ShortResult(Setup.Result? r)=>r is null?T("Не проверен","Не перевірено","Not tested"):
-        r.Working&&r.MeasurementRevision!=Setup.CurrentMeasurementRevision?T("Прежний замер","Попередній замір","Prior measurement"):
+        Measured(r)&&r.MeasurementRevision!=Setup.CurrentMeasurementRevision?T("Прежний замер","Попередній замір","Prior measurement")+$" ({r.MeasurementRevision})":
         r.Passed?(r.Seconds is >0 and <9.5?T("Предварит.","Попередньо","Preliminary"):T("Стабильно","Стабільно","Stable")):r.Working?T("Ограниченно","Обмежено","Degraded"):
         Setup.NeedsMeasurement(r)?T("Не завершён","Не завершено","Incomplete"):T("Недоступен","Недоступний","Unavailable");
     private static string MetricValue(double? value)=>value?.ToString("F1")??"—";
@@ -212,9 +212,9 @@ internal static class LiveVideoSetupDialog
         retry.Click+=(_,_)=>{if(retry.IsEnabled&&choice is not null){retest=true;win.Close();}};
         cancel.Click+=(_,_)=>win.Close();await win.ShowDialog(owner);return (accepted,choice,retest);
     }
-    private static async Task<Setup.Configuration?> Diagnose(Window owner,VideoDecoderCandidate[] inventory,Setup.Configuration[] configs,Setup.Result[] rows,bool canTest)
+    private static async Task<Setup.Configuration?> Diagnose(Window owner,VideoDecoderCandidate[] inventory,Setup.Configuration[] configs,Setup.Result[] rows,bool canTest,bool all=false)
     {
-        var win=CreateWindow(owner,T("Диагностика декодеров","Діагностика декодерів","Decoder diagnostics"),1040,620);
+        var win=CreateWindow(owner,all?T("Сохранённые измерения","Збережені вимірювання","Saved measurements"):T("Диагностика декодеров","Діагностика декодерів","Decoder diagnostics"),1040,620);
         var root=new DockPanel{Margin=new Thickness(12),LastChildFill=true};win.Content=root;
         var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var retry=PrintDialogButtons.Create(T("Проверить выбранный","Перевірити обраний","Test selected"),ActionIconVectors.Create(Icon.ArrowSync));
@@ -222,7 +222,8 @@ internal static class LiveVideoSetupDialog
         var export=PrintDialogButtons.Create(T("Сохранить TXT…","Зберегти TXT…","Save TXT…"),ActionIconVectors.Create(Icon.FolderOpen));
         var close=PrintDialogButtons.Create(T("Закрыть","Закрити","Close"),ActionIconVectors.Create(Icon.Dismiss));
         foreach(var b in new[]{retry,copy,export,close}){b.Margin=new Thickness(4,4,0,0);footer.Children.Add(b);}
-        var items=configs.Where(c=>!Assignable(c,rows,inventory)).ToArray();
+        retry.IsVisible=!all;
+        var items=all?rows.Select(r=>r.Config).Distinct().ToArray():configs.Where(c=>!Assignable(c,rows,inventory)).ToArray();
         var split=new Grid{RowDefinitions=new RowDefinitions("2*,Auto,3*"),RowSpacing=6};root.Children.Add(split);
         var table=new StackPanel{Spacing=0};split.Children.Add(Scroll(Card(table,new Thickness(0))));
         var divider=new GridSplitter{Height=5,HorizontalAlignment=HorizontalAlignment.Stretch,ResizeDirection=GridResizeDirection.Rows};Grid.SetRow(divider,1);split.Children.Add(divider);
@@ -311,6 +312,8 @@ internal static class LiveVideoSetupDialog
         var inventory=await Task.Run(()=>{Setup.RemoveRetiredArtifacts();return Setup.Inventory();});
         string key=live?.StoreKey??await Task.Run(()=>Setup.Key(profile,cap));
         var saved=Setup.Saved(key);Setup.Report? offline=saved.FirstOrDefault();
+        var archiveState=Setup.Archive();Setup.Report[] archiveReports=[];
+        Setup.Report? historical=null;
         var win=CreateWindow(owner,T("Настройка декодирования","Налаштування декодування","Decoder setup"),860,590,580,240);
         // Fit the actual content instead of reserving the old results-table space.
         // Bound the auto-sized viewport so the body remains scrollable on small screens.
@@ -365,6 +368,9 @@ internal static class LiveVideoSetupDialog
         var headerCard=Card(header);headerCard.Margin=new Thickness(0,0,0,7);DockPanel.SetDock(headerCard,Dock.Top);root.Children.Add(headerCard);
         var body=new StackPanel{Spacing=7,Margin=new Thickness(0,0,0,7)};root.Children.Add(Scroll(body));
         var streamPicker=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch};VideoDiagnosticsUi.Combo(owner,streamPicker);body.Children.Add(streamPicker);
+        var historyWarning=Text();historyWarning.Foreground=new SolidColorBrush(Color.Parse("#C58A24"));body.Children.Add(historyWarning);
+        var confirmRestore=new CheckBox{Content=T("Подтверждаю, что отчёт относится к этой камере и оборудованию","Підтверджую, що звіт належить цій камері й обладнанню","I confirm this report belongs to this camera and hardware"),IsVisible=false};body.Children.Add(confirmRestore);
+        var restore=PrintDialogButtons.Create(T("Привязать отчёт к камере","Прив’язати звіт до камери","Link report to camera"),ActionIconVectors.Create(Icon.Checkmark));restore.IsVisible=false;body.Children.Add(restore);
         var selection=new StackPanel{Spacing=6};
         var primary=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};var reserve=new Button{HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         void Field(string label,Control c){selection.Children.Add(Text(label));selection.Children.Add(c);}
@@ -374,8 +380,9 @@ internal static class LiveVideoSetupDialog
         var recommend=PrintDialogButtons.Create(T("Выбрать рекомендуемые","Обрати рекомендовані","Use recommended"),ActionIconVectors.Create(Icon.Star));selection.Children.Add(recommend);
         var impact=Text();impact.FontSize=12;selection.Children.Add(impact);body.Children.Add(Card(selection));
         var technical=PrintDialogButtons.Create(T("Диагностика недоступных и непроверенных","Діагностика недоступних і неперевірених","Unavailable and untested diagnostics"),ActionIconVectors.Create(Icon.Pulse));
+        var measurements=PrintDialogButtons.Create(T("Все измерения","Усі вимірювання","All measurements"),ActionIconVectors.Create(Icon.Pulse));
         var criteria=PrintDialogButtons.Create(T("Критерии стабильности…","Критерії стабільності…","Stability criteria…"),ActionIconVectors.Create(Icon.Settings));
-        var tools=new WrapPanel{Orientation=Orientation.Horizontal};technical.Margin=new Thickness(0,0,6,4);criteria.Margin=new Thickness(0,0,0,4);tools.Children.Add(technical);tools.Children.Add(criteria);body.Children.Add(tools);
+        var tools=new WrapPanel{Orientation=Orientation.Horizontal};technical.Margin=new Thickness(0,0,6,4);measurements.Margin=new Thickness(0,0,6,4);criteria.Margin=new Thickness(0,0,0,4);tools.Children.Add(technical);tools.Children.Add(measurements);tools.Children.Add(criteria);body.Children.Add(tools);
         Setup.Result[] rows=[];Setup.Source? selectedSource=null;Setup.Configuration? chosenPrimary=null,chosenReserve=null;Setup.Snapshot? snapshot=null;
         // UI slots are always GPU and CPU, independently of the runtime priority.
         Setup.Configuration[] configs=[];bool rebuilding=false,choosing=false,changingCapture=false,jpegMode=!nativeVideo;string last="",lastProposal="";
@@ -386,9 +393,13 @@ internal static class LiveVideoSetupDialog
         CaptureState? previousCaptureState=null;bool? previousChanging=null;
         bool IsCapturing(CaptureState state)=>state is CaptureState.Connecting or CaptureState.Receiving or CaptureState.Frozen or CaptureState.Retrying;
         bool Ready()=>captureState()==CaptureState.Receiving;
-        // Selection is independent of transport readiness. Only measurement needs a live stream.
-        bool CanEdit()=>!changingCapture&&!choosing&&captureState()!=CaptureState.Unavailable&&
+        // Archived reports are read-only until explicitly linked. Never apply a
+        // report from an unmatched source or use it as current test evidence.
+        bool CanEdit()=>archiveState.Error.Length==0&&historical is null&&!changingCapture&&!choosing&&captureState()!=CaptureState.Unavailable&&
             selectedSource is {Valid:true};
+        bool CanRestore()=>historical is { } report&&!changingCapture&&!choosing&&actual?.Running!=true&&archiveState.Error.Length==0&&
+            (live is null&&captureState()==CaptureState.Stopped||actual?.Source is {Valid:true})&&
+            !saved.Any(r=>r.Source.Matches(report.Source))&&Setup.CanRestore(report,key,cap,inventory,actual?.Source);
         void RefreshCapture()
         {
             var state=captureState();bool capturing=IsCapturing(state);
@@ -414,7 +425,7 @@ internal static class LiveVideoSetupDialog
         }
         string LabelOf(Setup.Configuration? c)=>Label(inventory,c);
         Setup.Result? ResultFor(Setup.Configuration c)=>rows.FirstOrDefault(r=>r.Config==c);
-        bool CanRunTest()=>!jpegMode&&!changingCapture&&!choosing&&Ready()&&live is not null&&ReferenceEquals(live,currentSession())&&actual is {Running:false,Source:{Valid:true},Active:not null};
+        bool CanRunTest()=>historical is null&&!jpegMode&&!changingCapture&&!choosing&&Ready()&&live is not null&&ReferenceEquals(live,currentSession())&&actual is {Running:false,Source:{Valid:true},Active:not null};
         void BeginTests(Setup.Configuration? only=null,bool rest=false)
         {
             if(!CanRunTest())return;
@@ -466,17 +477,46 @@ internal static class LiveVideoSetupDialog
             jpegMode=!nativeVideo||!currentKnown&&frame is not null&&frame.Format=="JPEG";
             selectedSource=jpegMode?null:snapshot?.Source??offline?.Source??actual?.Source;
             rows=jpegMode?[]:snapshot is not null?snapshot.Results:offline?.Results??[];
-            if(!running&&selectedSource is {Valid:true} gradedSource)rows=Setup.Regrade(rows,gradedSource,Setup.CurrentPolicy);
+            var previousHistory=historical;
+            historical=null;
+            if(!jpegMode&&!running)
+            {
+                int index=streamPicker.SelectedIndex-2;
+                if(index>=0&&index<archiveReports.Length)
+                {
+                    var picked=archiveReports[index];
+                    if(live is null&&captureState()==CaptureState.Stopped&&picked.Key==key&&saved.FirstOrDefault(r=>r.Date==picked.Date&&r.Source==picked.Source) is { } applicable)
+                    {offline=applicable;snapshot=null;selectedSource=applicable.Source;rows=applicable.Results;}
+                    else historical=picked;
+                }
+                else if(streamPicker.SelectedIndex==0&&rows.Length==0)
+                    historical=archiveReports.FirstOrDefault(r=>actual?.Source is {Valid:true} s&&r.Source.Matches(s))??archiveReports.FirstOrDefault();
+            }
+            if(historical is { } report)
+            {
+                selectedSource=report.Source;rows=Setup.ReadableRows(report);
+            }
+            else if(!running&&selectedSource is {Valid:true} gradedSource)rows=Setup.Regrade(rows,gradedSource,Setup.CurrentPolicy);
+            if(!ReferenceEquals(previousHistory,historical)){confirmRestore.IsChecked=false;last=lastProposal="";}
             if(selectionKey!=key||selectionSource is null||selectedSource is null||!selectionSource.Matches(selectedSource))
             {selectionKey=key;selectionSource=selectedSource;manualGpu=manualCpu=manualPrefer=false;lastProposal="";}
-            var proposedPrimary=jpegMode?null:snapshot is not null?snapshot.Primary:offline?.Primary;var proposedReserve=jpegMode?null:snapshot is not null?snapshot.Reserve:offline?.Reserve;
+            var proposedPrimary=historical is not null?historical.Primary:jpegMode?null:snapshot is not null?snapshot.Primary:offline?.Primary;var proposedReserve=historical is not null?historical.Reserve:jpegMode?null:snapshot is not null?snapshot.Reserve:offline?.Reserve;
+            var revisions=rows.Where(Measured).Select(r=>r.MeasurementRevision).Where(r=>r!=Setup.CurrentMeasurementRevision).Distinct().Order().ToArray();
+            var warnings=new List<string>();
+            if(archiveState.Error.Length>0)warnings.Add(T("Не удалось прочитать файл оптимизации. Запись заблокирована.","Не вдалося прочитати файл оптимізації. Запис заблоковано.","Could not read optimization store. Writes are blocked.")+" ("+archiveState.Error+")");
+            if(historical is not null)warnings.Add(T("Сохранённый отчёт · только просмотр. Не используется для текущего потока.","Збережений звіт · лише перегляд. Не використовується для поточного потоку.","Saved report · read only. Not used for the current stream."));
+            if(historical is not null&&!historical.Valid)warnings.Add(T("В отчёте есть несовместимые конфигурации; назначение заблокировано.","У звіті є несумісні конфігурації; призначення заблоковано.","Report contains incompatible configurations; assignment is blocked."));
+            if(revisions.Length>0)warnings.Add(T("Прежние измерения: ревизия ","Попередні вимірювання: ревізія ","Prior measurements: revision ")+string.Join(", ",revisions)+" → "+Setup.CurrentMeasurementRevision+". "+T("Рекомендуется повторная проверка. Значения сохранены.","Рекомендовано повторну перевірку. Значення збережено.","Retesting recommended. Values retained."));
+            historyWarning.Text=string.Join("\n",warnings);historyWarning.IsVisible=warnings.Count>0;
+            confirmRestore.IsVisible=restore.IsVisible=CanRestore();restore.IsEnabled=CanRestore()&&confirmRestore.IsChecked==true;
+            measurements.IsEnabled=rows.Length>0&&!choosing;measurements.IsVisible=!jpegMode;
             RefreshCapture();
             source.Text=protocol+" · "+(jpegMode?(frame is null?"JPEG / MJPEG":$"{frame.Format} · {frame.Width} × {frame.Height}"+(frame.Fps is double fps?$" · {fps:F1} FPS":"")+(cap>0?$" · cap {cap} FPS":"")):
                 Source(selectedSource)+(!currentKnown&&selectedSource is {Valid:true}?" · "+T("предыдущий формат","попередній формат","previous format"):""));
             active.Text=jpegMode&&frame is not null?T("Сейчас используется: ","Зараз використовується: ","Currently active: ")+"SkiaSharp":
                 online&&actual?.Active is { } activeConfig?T("Сейчас используется: ","Зараз використовується: ","Currently active: ")+LabelOf(activeConfig)+(actual?.OnReserve==true?" · "+T("Резерв","Резерв","Reserve"):""):
                 IsCapturing(captureState())?T("Ожидание видеопотока…","Очікування відеопотоку…","Waiting for stream…"):T("Для нового анализа запустите поток.","Для нового аналізу запустіть потік.","Start the stream to optimize.");
-            streamPicker.IsVisible=!jpegMode&&live is null&&saved.Length>1&&!changingCapture;
+            streamPicker.IsVisible=!jpegMode&&archiveReports.Length>0&&!changingCapture&&!running;
             optimize.IsEnabled=CanRunTest();optimize.IsVisible=!jpegMode;
             bool unfinished=!jpegMode&&selectedSource is {Valid:true}&&Setup.Configurations(inventory,selectedSource).Any(c=>Setup.CanTest(c)&&Setup.NeedsMeasurement(ResultFor(c)));
             remaining.IsVisible=unfinished;remaining.IsEnabled=unfinished&&CanRunTest();
@@ -527,8 +567,32 @@ internal static class LiveVideoSetupDialog
             if(retry is not null)BeginTests(retry);
         }
         void RefillSaved()
-        {saved=Setup.Saved(key);offline=saved.FirstOrDefault();rebuilding=true;streamPicker.ItemsSource=saved.Select(r=>Source(r.Source)).ToArray();streamPicker.SelectedIndex=saved.Length==0?-1:0;rebuilding=false;last=lastProposal="";}
-        streamPicker.SelectionChanged+=(_,_)=>{if(rebuilding)return;retained=null;offline=streamPicker.SelectedIndex>=0&&streamPicker.SelectedIndex<saved.Length?saved[streamPicker.SelectedIndex]:null;last=lastProposal="";Refresh();};
+        {
+            saved=Setup.Saved(key);offline=saved.FirstOrDefault();archiveState=Setup.Archive();
+            archiveReports=archiveState.Reports.Where(Setup.ReadableReport).OrderByDescending(r=>r.Key==key).ThenByDescending(r=>r.Date).ToArray();
+            rebuilding=true;
+            streamPicker.ItemsSource=new[]{T("Автоматически","Автоматично","Automatic"),T("Текущий поток / новые измерения","Поточний потік / нові вимірювання","Current stream / new measurements")}
+                .Concat(archiveReports.Select(r=>Source(r.Source)+" · "+r.Date.ToLocalTime().ToString("g")+" · "+(r.Key==key?T("текущий профиль","поточний профіль","current profile"):T("другой ключ","інший ключ","different key"))+" · "+r.Key[..12])).ToArray();
+            streamPicker.SelectedIndex=0;rebuilding=false;historical=null;confirmRestore.IsChecked=false;last=lastProposal="";
+        }
+        streamPicker.SelectionChanged+=(_,_)=>{if(rebuilding)return;offline=saved.FirstOrDefault();confirmRestore.IsChecked=false;last=lastProposal="";Refresh();};
+        confirmRestore.IsCheckedChanged+=(_,_)=>restore.IsEnabled=CanRestore()&&confirmRestore.IsChecked==true;
+        restore.Click+=(_,_)=>
+        {
+            if(!CanRestore()||confirmRestore.IsChecked!=true||historical is not { } report)return;
+            try
+            {
+                if(!Setup.RestoreReport(report,key,cap,inventory,actual?.Source))throw new InvalidOperationException();
+                live?.ReloadSavedSelection();retained=null;RefillSaved();Refresh();
+            }
+            catch{status.Text=T("Не удалось привязать отчёт. Исходные измерения не изменены.","Не вдалося прив’язати звіт. Початкові вимірювання не змінено.","Could not link report. Original measurements unchanged.");}
+        };
+        measurements.Click+=async (_,_)=>
+        {
+            if(choosing||rows.Length==0)return;choosing=true;UpdateApply();RefreshCapture();
+            try{await Diagnose(win,inventory,configs,rows,false,true);}
+            finally{choosing=false;last="";Refresh();}
+        };
         async Task ChangeCapture(bool again)
         {
             var state=captureState();if(changingCapture||choosing||state==CaptureState.Unavailable)return;

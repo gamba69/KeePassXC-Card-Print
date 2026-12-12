@@ -153,7 +153,7 @@ internal sealed class ScannerDashboard : StackPanel
         }
         _detailHeading.VerticalAlignment=VerticalAlignment.Center;
         _detailHeader.Children.Add(_detailHeading);Grid.SetColumn(_allMetrics,1);_detailHeader.Children.Add(_allMetrics);
-        _allMetrics.IsCheckedChanged+=(_,_)=>ReflowMeasurements(Bounds.Width);
+        _allMetrics.IsCheckedChanged+=(_,_)=>{ReflowMeasurements(Bounds.Width);AllMetricsChanged?.Invoke(AllMetrics);};
         Children.Add(_cards);Children.Add(_detailHeader);Children.Add(_windowLabel);Children.Add(_details);Children.Add(_legend);
         Reflow(0);SizeChanged+=(_,e)=>Reflow(e.NewSize.Width);Localize();Refresh(true);
     }
@@ -187,14 +187,30 @@ internal sealed class ScannerDashboard : StackPanel
     internal static (int Columns,int Count) MeasurementLayout(double width,int available,bool all)
         =>(Math.Min(TableColumns(width),Math.Max(1,available)),available);
     private static Metric[] MeasurementSchema(bool camera,bool network,bool all)
-        =>(camera?CameraRows:Array.Empty<Metric>()).Concat(camera&&network?NetworkRows:Array.Empty<Metric>()).Concat(FrameRows).Concat(ScanRows)
-            .Concat(all?ExtraRows:Array.Empty<Metric>()).ToArray();
+    {
+        if(all)return (camera?CameraRows:Array.Empty<Metric>()).Concat(camera&&network?NetworkRows:Array.Empty<Metric>())
+            .Concat(FrameRows).Concat(ScanRows).Concat(ExtraRows).ToArray();
+        // Graphs already display FPS, change, brightness, contrast and detail.
+        return (camera?new[]{Metric.VideoProcessing,Metric.PreviewDelay}:Array.Empty<Metric>())
+            .Concat(camera&&network?new[]{Metric.VideoLag,Metric.VideoDecodeMs,Metric.NetKbps}:Array.Empty<Metric>())
+            .Concat(ScanRows).ToArray();
+    }
+    internal Action<bool>? AllMetricsChanged {get;set;}
+    internal void ConfigureAllMetrics(bool all)=>_allMetrics.IsChecked=all;
+    internal bool AllMetrics=>_allMetrics.IsChecked==true;
+    internal (double? Delay,double? Light,double? Contrast) ProtocolHealth(long now)
+    {
+        double? Recent(Metric metric)=>_entries[metric].Window.Recent(now)?_entries[metric].Value:null;
+        return (Recent(Metric.VideoDelay),Recent(Metric.Light),Recent(Metric.FrameContrast));
+    }
     internal static void VerifyStableLayout()
     {
         foreach(bool camera in new[]{false,true})foreach(bool network in new[]{false,true})
         {
             var compact=MeasurementSchema(camera,network,false);var full=MeasurementSchema(camera,network,true);
-            if(compact.Distinct().Count()!=compact.Length||!full.Take(compact.Length).SequenceEqual(compact)||
+            int expectedCompact=camera?(network?12:9):7;
+            int expectedFull=camera?(network?35:28):22;
+            if(compact.Length!=expectedCompact||full.Length!=expectedFull||compact.Distinct().Count()!=compact.Length||compact.Any(m=>!full.Contains(m))||
                 full.Distinct().Count()!=full.Length||full.Any(m=>m is Metric.Module or Metric.Detail or Metric.Contrast or Metric.Side or Metric.Modules or Metric.QrLight or Metric.QrEdge))
                 throw new InvalidDataException("Stable scanner measurement schema");
         }

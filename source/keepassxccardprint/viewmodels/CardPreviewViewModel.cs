@@ -176,8 +176,8 @@ public sealed partial class ShellViewModel
         }
     }
     public bool HasDesignMessage => !string.IsNullOrWhiteSpace(_designMessage);
-    public SkiaPreviewScene? PreviewScene => TemplatePreviewForced ? _templatePreviewScene : _previewScene;
-    public SkiaPreviewScene? PreviewPreviousScene => TemplatePreviewForced ? null : _previewPreviousScene;
+    public SkiaPreviewScene? PreviewScene => !ShowOrdinaryPrintPreview ? null : TemplatePreviewForced ? _templatePreviewScene : _previewScene;
+    public SkiaPreviewScene? PreviewPreviousScene => !ShowOrdinaryPrintPreview || TemplatePreviewForced ? null : _previewPreviousScene;
     public double PreviewOldOpacity { get=>_previewOldOpacity;private set { _previewOldOpacity=value;Changed();Changed(nameof(TemplateHighlightCaption));Changed(nameof(TemplateHighlightCaptionVisible)); } }
     public bool PreviewUpdating { get=>TemplatePreviewForced ? _templatePreviewBusy : _previewUpdating;private set { if(_previewUpdating==value)return;_previewUpdating=value;Changed();Changed(nameof(PreviewEmpty));Changed(nameof(TemplateHighlightCaption));Changed(nameof(TemplateHighlightCaptionVisible)); } }
     public string PreviewUpdateLabel => Localizer.Text(_settings.Language,"PreviewRebuilding");
@@ -334,26 +334,24 @@ public sealed partial class ShellViewModel
     // Export and printing are the same sensitive operation: neither may start
     // without an open KDBX, at least one selected record, and a current layout.
     // Do not rely solely on a stale preview scene when a vault is closing/loading.
-    public bool PrintReady => _snapshot is not null && !Busy && _selectedCount>0 &&
+    public bool PrintReady => IsOrdinaryPrintMode && _snapshot is not null && !Busy && _selectedCount>0 &&
         !TemplatePreviewForced && _hasPrintSelection && _previewSheets.Count>0 && !_previewExporting &&
         _previewCommittedRevision==_previewRevision && !_appearanceBuildQueued && !_previewTimer.IsEnabled;
-    public bool PreviewEmpty => !TemplatePreviewForced && _previewScene is null && !_previewUpdating &&
+    public bool PreviewEmpty => ShowOrdinaryPrintPreview && !TemplatePreviewForced && _previewScene is null && !_previewUpdating &&
         string.IsNullOrWhiteSpace(_previewError);
-    public string PreviewCardCount => TemplatePreviewForced ? "" : _previewShowSheet
-        ? (_previewSheets.Count==0?"— / —":$"{_previewSheetIndex+1} / {_previewSheets.Count}")
-        : (_cardParts.Count==0?"— / —":$"{_cardIndex+1} / {_cardParts.Count}");
-    public string PreviewFaceLabel => TemplatePreviewForced ? ForcedPreviewCaption : UiText.Tr(_previewShowSheet
+    public string PreviewCardCount => FormatPrintRepresentationCount();
+    public string PreviewFaceLabel => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? ForcedPreviewCaption : UiText.Tr(_previewShowSheet
         ? (_previewSheets.Count>0 && _previewSheets[_previewSheetIndex].Reverse?"Лист · оборот":"Лист · лицо")
         : (_backSide?"Оборотная сторона":"Лицевая сторона"),_settings.Language);
-    public bool PreviewHasCard => _cardParts.Count>0;
-    public bool PreviewDuplexAvailable => _appearance.DuplexEnabled && _cardParts.Count>0;
+    public bool PreviewHasCard => ShowOrdinaryPrintPreview && _cardParts.Count>0;
+    public bool PreviewDuplexAvailable => ShowOrdinaryPrintPreview && _appearance.DuplexEnabled && _cardParts.Count>0;
     public bool PreviewIsFront => !_backSide;
     public bool PreviewIsBack => _backSide && _appearance.DuplexEnabled;
-    public bool PreviewCanGoBack => _previewShowSheet ? _previewSheetIndex>0 :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,-1);
-    public bool PreviewCanGoNext => _previewShowSheet ? _previewSheetIndex+1<_previewSheets.Count :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,+1);
-    public string PreviewError => TemplatePreviewForced ? _templatePreviewError : UiText.Tr(_previewError,_settings.Language);
+    public bool PreviewCanGoBack => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex>0 :
+        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,-1));
+    public bool PreviewCanGoNext => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex+1<_previewSheets.Count :
+        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,_appearance.DuplexEnabled,+1));
+    public string PreviewError => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? _templatePreviewError : UiText.Tr(_previewError,_settings.Language);
 
     public void SetPreviewNotice(string message) { _previewError=message;Changed(nameof(PreviewError)); }
     private void UpdatePreviewDisplayWidth()
@@ -659,6 +657,7 @@ public sealed partial class ShellViewModel
 
     private void PreviewStep(int direction)
     {
+        if(!ShowOrdinaryPrintPreview)return;
         if(TemplatePreviewForced) ResetTemplatePreview();
         if(_previewShowSheet)
         {
@@ -683,6 +682,7 @@ public sealed partial class ShellViewModel
     public void PreviewNext()=>PreviewStep(+1);
     public void PreviewFront()
     {
+        if(!ShowOrdinaryPrintPreview)return;
         if(TemplatePreviewForced) ResetTemplatePreview();
         if(_previewShowSheet)
         {
@@ -696,6 +696,7 @@ public sealed partial class ShellViewModel
     }
     public void PreviewBack()
     {
+        if(!ShowOrdinaryPrintPreview)return;
         if(TemplatePreviewForced) ResetTemplatePreview();
         if(_previewShowSheet)
         {

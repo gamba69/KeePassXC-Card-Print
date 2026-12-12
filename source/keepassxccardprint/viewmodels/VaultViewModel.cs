@@ -255,7 +255,7 @@ public sealed partial class ShellViewModel
             bool ledgerFailed=false;
             try { LoadPrintLedger(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-            { _printLedger=null; ledgerFailed=true; }
+            { _printLedger=null; ledgerFailed=true; ClearHistoryWorkspace(); }
             ApplyRecordFilters();
             UpdateSelectedCount();
             RebuildMapping();
@@ -384,6 +384,7 @@ public sealed partial class ShellViewModel
         }
         VaultRecords.Clear();
         _printLedger=null;
+        ClearHistoryWorkspace();
         _snapshot = null;
         _isDemoMode = false;
         Changed(nameof(IsDemoMode));

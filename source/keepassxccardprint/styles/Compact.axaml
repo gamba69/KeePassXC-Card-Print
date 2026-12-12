@@ -192,6 +192,65 @@
     <Setter Property="Padding" Value="0"/>
     <Setter Property="CornerRadius" Value="3"/>
   </Style>
+  <!-- Shared compact workspace switches: template, history, and scanner pages. -->
+  <Style Selector="ListBox.scanner-results-list">
+    <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="GridSplitter.scanner-results-splitter">
+    <Setter Property="Background" Value="{DynamicResource KpBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.scanner-protocol">
+    <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="4"/>
+  </Style>
+  <Style Selector="GridSplitter.scanner-protocol-splitter">
+    <Setter Property="Background" Value="{DynamicResource KpBorderBrush}"/>
+  </Style>
+  <Style Selector="TextBlock.scanner-protocol-muted">
+    <Setter Property="Foreground" Value="{DynamicResource KpSubtleBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch">
+    <Setter Property="MinHeight" Value="26"/>
+    <Setter Property="Padding" Value="2,3"/>
+    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.workspace-switch:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowHoverBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpBorderBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch.representation-selected">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch.representation-selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch.representation-selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="Button.workspace-switch.representation-selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}"/>
+  </Style>
+  <Style Selector="Button.preview-tool.representation-selected">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+  </Style>
   <Style Selector="ToggleButton.preview-tool:checked">
     <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>

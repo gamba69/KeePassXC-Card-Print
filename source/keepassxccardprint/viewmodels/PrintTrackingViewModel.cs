@@ -20,6 +20,7 @@ public sealed partial class ShellViewModel
         foreach(var record in VaultRecords)
             record.PrintStatus=UiText.Tr(_printLedger?.Status(record.Uuid)??"—",_settings.Language);
         ApplyRecordFilters();
+        RefreshHistoryWorkspace();
     }
     public void MarkPrintStatus(VaultRecord record,string action)
     {
@@ -37,5 +38,8 @@ public sealed partial class ShellViewModel
         RefreshPrintStatuses();
     }
     public void AddPrintHistory(string printer,string mode,string result,IReadOnlyList<CardPrintSheet> sheets)
-        => _printLedger?.AppendHistory(printer,mode,result,sheets);
+    {
+        _printLedger?.AppendHistory(printer,mode,result,sheets);
+        RefreshHistoryWorkspace();
+    }
 }

@@ -357,9 +357,32 @@ internal static class CardEngineSelfTests
                 "source connection scroll is bounded by viewport, leaves room for records");
             Check(AdaptiveViewport.RestrictionsHeight(240)==50 && AdaptiveViewport.RestrictionsHeight(800)==150,
                 "expanded print restrictions leave room for both mapping panes");
-            Check(AdaptiveViewport.UseSideToolbar("top",410,true) && !AdaptiveViewport.UseSideToolbar("top",430,true) &&
-                  !AdaptiveViewport.UseSideToolbar("top",410,false) && AdaptiveViewport.UseSideToolbar("side",800,false),
-                "toolbar automatically docks without changing user preference");
+            Check(AdaptiveViewport.UseSideToolbar("top",524,true) && !AdaptiveViewport.UseSideToolbar("top",525,true) &&
+                  AdaptiveViewport.UseSideToolbar("top",454,false) && !AdaptiveViewport.UseSideToolbar("top",455,false) &&
+                  AdaptiveViewport.UseSideToolbar("side",800,false),
+                "toolbar with help automatically docks without clipping or changing user preference");
+            var navigation = new UiSettings { ActiveTab = 2, TemplateRepresentationMode = "archive",
+                StandardTemplateSection = "mapping", ArchiveTemplateSection = "archive-parity", HistorySectionIndex = 2 };
+            WorkspaceNavigation.Normalize(navigation);
+            Check(navigation.ActiveTab == WorkspaceNavigation.ScannerTab && navigation.MainTabsLayoutVersion == 1,
+                "old scanner tab migrates to its new index");
+            navigation.ActiveTab = WorkspaceNavigation.HistoryTab;
+            WorkspaceNavigation.Normalize(navigation);
+            Check(navigation.ActiveTab == WorkspaceNavigation.HistoryTab && navigation.HistorySectionIndex == 2 &&
+                  navigation.TemplateRepresentationMode == "archive" && navigation.StandardTemplateSection == "mapping" &&
+                  navigation.ArchiveTemplateSection == "archive-parity" && navigation.PrintRepresentationMode == PrintRepresentation.Standard,
+                "workspace choices remain independent and normalization is idempotent");
+            Check(TemplateEditorLayout.ArchiveSections.Length == 7 && TemplateEditorLayout.Sections.Length == 10 &&
+                  WorkspaceNavigation.NormalizeSection("mapping",true) == "archive-general" &&
+                  WorkspaceNavigation.NormalizeSection("archive-parity",false) == "general", "separate stable template navigation schemas");
+            Check(PrintRepresentation.Normalize(null)==PrintRepresentation.Standard &&
+                  PrintRepresentation.Normalize("invalid")==PrintRepresentation.Standard &&
+                  PrintRepresentation.CanPrint(PrintRepresentation.Standard) &&
+                  !PrintRepresentation.CanPrint(PrintRepresentation.Archive) && !PrintRepresentation.CanPrint(PrintRepresentation.All) &&
+                  !PrintRepresentation.ShowsStandard(PrintRepresentation.Archive) &&
+                  PrintRepresentation.ShowsStandard(PrintRepresentation.All) &&
+                  PrintRepresentation.IncludesArchive(PrintRepresentation.Archive) && PrintRepresentation.IncludesArchive(PrintRepresentation.All) &&
+                  !PrintRepresentation.IncludesArchive(PrintRepresentation.Standard), "stage-one print representation policy");
             Check(AdaptiveViewport.DialogHeight(900,1.5)==560 && AdaptiveViewport.DialogHeight(900,2)==410,
                 "dialog work-area limit uses monitor DPI");
             // Host-contract smoke test: no printers, registry writes or vaults are touched.
