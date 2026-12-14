@@ -41,7 +41,9 @@ internal sealed class KpcPrintSetupWindow : Window
         encrypted.IsCheckedChanged+=(_,_)=>{bool enabled=encrypted.IsChecked==true;pw.IsEnabled=confirm.IsEnabled=anon.IsEnabled=enabled;if(!enabled){pw.Text=confirm.Text="";anon.IsChecked=false;}};
         body.Children.Add(encrypted);body.Children.Add(pw);body.Children.Add(confirm);body.Children.Add(anon);
         var warning=Text(mixed?L("Внимание: обычные карточки остаются открытыми даже при шифровании и обезличивании архивных QR.","Увага: звичайні картки залишаються відкритими навіть при шифруванні й знеособленні архівних QR.","Warning: ordinary cards remain readable even with encrypted and anonymized archive QR codes."):
-            L("Без шифрования QR содержит открытые секреты. Пароль восстановления не сохраняется. QR-профиль предварительный; сначала проверьте печать и сканирование.","Без шифрування QR містить відкриті секрети. Пароль відновлення не зберігається. QR-профіль попередній; спочатку перевірте друк і сканування.","Unencrypted QR codes contain readable secrets. The recovery password is not stored. QR profile is provisional; test printing and scanning first."));warning.Classes.Add("hint");body.Children.Add(warning);
+            L("Без шифрования QR содержит открытые секреты. QR-профиль предварительный; сначала проверьте печать и сканирование.","Без шифрування QR містить відкриті секрети. QR-профіль попередній; спочатку перевірте друк і сканування.","Unencrypted QR codes contain readable secrets. QR profile is provisional; test printing and scanning first."));warning.Classes.Add("hint");body.Children.Add(warning);
+        var storageHint=Text(L("Выбранный состав, пароль восстановления и идентификаторы архива не сохраняются в настройках.","Вибраний склад, пароль відновлення та ідентифікатори архіву не зберігаються в налаштуваннях.","Selected contents, recovery password and archive identifiers are not stored in settings."));
+        storageHint.Classes.Add("hint");body.Children.Add(storageHint);
         var notice=Text("");notice.Classes.Add("hint");body.Children.Add(notice);
         start.Click+=(_,_)=>
         {

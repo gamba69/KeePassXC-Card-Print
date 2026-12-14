@@ -35,8 +35,13 @@ public sealed class TemplateEditorGroup(string id, string label, IReadOnlyList<A
     // Stable group IDs keep the glyph independent of localization and user settings.
     public FluentIcons.Common.Icon Glyph => Id switch
     {
-        "geometry" => FluentIcons.Common.Icon.Resize,
-        "archive-geometry" => FluentIcons.Common.Icon.Archive,
+        "geometry" or "archive-geometry" => FluentIcons.Common.Icon.Resize,
+        "archive-title" => FluentIcons.Common.Icon.TextHeader1,
+        "archive-info" => FluentIcons.Common.Icon.Info,
+        "archive-content" => FluentIcons.Common.Icon.Table,
+        "archive-parity" => FluentIcons.Common.Icon.DocumentCopy,
+        "archive-descriptor" => FluentIcons.Common.Icon.Shield,
+        "archive-manifest" => FluentIcons.Common.Icon.TextBulletList,
         "frame" => FluentIcons.Common.Icon.BorderAll,
         "title" => FluentIcons.Common.Icon.TextHeader1,
         "header-info" => FluentIcons.Common.Icon.Info,
@@ -75,7 +80,11 @@ public sealed class TemplateEditorGroup(string id, string label, IReadOnlyList<A
         _ => throw new InvalidOperationException("Missing Fluent heading glyph for group: " + Id)
     };
     public IReadOnlyList<AppearanceField> Fields { get; } = fields;
-    public bool IsVisible => Fields.Any(f => f.EditorVisible);
+    public bool HasFields => Fields.Count != 0;
+    public bool HasHelp => !string.IsNullOrWhiteSpace(Help);
+    // Preserve the mapping-specific help binding required by the UI contract.
+    public bool HasArchiveHelp => HasHelp && Id.StartsWith("archive-", StringComparison.Ordinal);
+    public bool IsVisible => HasFields ? Fields.Any(f => f.EditorVisible) : HasHelp;
     public bool IsPrintPermissionGroup => Id == "legacy-fields";
     public bool IsPalette => Id == "palette";
     public bool CanEditPalette => IsPalette && Fields.All(f => f.IsEditable);
@@ -122,7 +131,8 @@ internal static class TemplateEditorLayout
     ];
     internal static readonly Group[] Groups =
     [
-        G("archive-general", "archive-geometry", "Геометрия архива", "Геометрія архіву", "Archive geometry", "archive_width_mm archive_height_mm archive_qr_size_mm archive_title_size_pt"),
+        G("archive-general", "archive-geometry", "Размер и геометрия", "Розмір і геометрія", "Size and geometry", "archive_width_mm archive_height_mm archive_qr_size_mm"),
+        G("archive-general", "archive-title", "Оформление текста", "Оформлення тексту", "Text styling", "archive_title_size_pt"),
         G("general", "geometry", "Размер и геометрия", "Розмір і геометрія", "Size and geometry", "width_mm height_mm padding_mm density style"),
         G("general", "frame", "Рамка", "Рамка", "Frame", "frame frame_width_pt corner_radius_mm frame_color"),
         G("header", "title", "Заголовок записи", "Заголовок запису", "Entry title", "title_font title_size_pt title_weight title_align title_color"),
@@ -160,6 +170,12 @@ internal static class TemplateEditorLayout
         G("printing", "cut", "Метки резки", "Позначки різання", "Cut guides", "crop_marks cut_guide_mode cut_cross_size_mm cut_cross_width_pt"),
         G("printing", "alignment", "Переворот и совмещение сторон", "Переворот і суміщення сторін", "Duplex alignment", "duplex_flip duplex_back_offset_x_mm duplex_back_offset_y_mm")
     ];
+
+    // These archive pages already expose the same four settings. Project the
+    // canonical groups instead of registering duplicate appearance keys.
+    internal static IEnumerable<Group> GroupsForSection(string? sectionId) =>
+        Groups.Where(g => g.SectionId == (sectionId is "archive-data" or "archive-printing"
+            ? "archive-general" : sectionId));
 
     internal static string L(string language, string ru, string uk, string en) =>
         Localizer.ResolveLanguage(language) switch { "uk" => uk, "en" => en, _ => ru };

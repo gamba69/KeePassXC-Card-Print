@@ -22,26 +22,62 @@ public sealed partial class ShellViewModel
     private Guid[] SelectedArchiveEntries()=>VaultRecords.Where(r=>r.Selected).Select(r=>r.Uuid).ToArray();
     private bool HasCurrentArchiveJob => _preparedArchive is { } job && ReferenceEquals(job.Source,_snapshot) &&
         job.Mode==_settings.PrintRepresentationMode && job.Entries.SequenceEqual(SelectedArchiveEntries());
-    public bool ArchivePreviewWaiting => ShowArchivePrintSettings && !HasCurrentArchiveJob;
+    private ArchivePreparationState ArchiveState => PrintRepresentation.ResolveArchivePreparationState(
+        _archiveBuild is not null, Busy, _snapshot is not null, _snapshot?.Archive is not null,
+        _selectedCount, _previewExporting, HasCurrentArchiveJob, _archiveStatusCode);
+    private PrintPreviewPrerequisite PreviewPrerequisite => PrintRepresentation.ResolvePreviewPrerequisite(
+        _snapshot is not null, _selectedCount, Busy, TemplatePreviewForced);
+    public bool CommonPreviewWaiting => PreviewPrerequisite != PrintPreviewPrerequisite.None;
+    public bool CommonPreviewOpenVisible => PreviewPrerequisite == PrintPreviewPrerequisite.NoVault;
+    public bool ShowPrintPreviewViewport => ShowOrdinaryPrintPreview && !CommonPreviewWaiting;
+    public bool ArchivePreviewWaiting => PrintRepresentation.ShowsArchivePreparation(
+        _settings.PrintRepresentationMode, PreviewPrerequisite, HasCurrentArchiveJob);
+    public string CommonPreviewTitle => PreviewPrerequisite == PrintPreviewPrerequisite.NoSelection
+        ? LArchive("Карточки","Картки","Cards")
+        : LArchive("База данных KeePassXC","База даних KeePassXC","KeePassXC database");
+    public FluentIcons.Common.Icon CommonPreviewGlyph => PreviewPrerequisite == PrintPreviewPrerequisite.NoSelection
+        ? FluentIcons.Common.Icon.DocumentOnePage : FluentIcons.Common.Icon.Database;
+    public string CommonPreviewMessage => PreviewPrerequisiteMessage(PreviewPrerequisite);
+    private string PreviewPrerequisiteMessage(PrintPreviewPrerequisite state) => state switch
+    {
+        PrintPreviewPrerequisite.NoVault => LArchive("Откройте базу данных для просмотра и печати карточек.","Відкрийте базу даних для перегляду та друку карток.","Open a database to preview and print cards."),
+        PrintPreviewPrerequisite.NoSelection => LArchive("Выберите записи для просмотра и печати карточек.","Виберіть записи для перегляду та друку карток.","Select entries to preview and print cards."),
+        PrintPreviewPrerequisite.VaultBusy => LArchive("Дождитесь завершения операции с базой.","Дочекайтеся завершення операції з базою.","Wait for the database operation to finish."),
+        _ => ""
+    };
     public bool CanPrepareArchive => ShowArchivePrintSettings && !Busy && !_previewExporting && _archiveBuild is null &&
         _snapshot?.Archive is not null && _selectedCount>0;
     public bool ArchiveBuildActive=>_archiveBuild is not null;
+    public string CommonPreviewOpenLabel=>LArchive("Открыть базу…","Відкрити базу…","Open database…");
     public string ArchivePrepareLabel=>LArchive("Сформировать архив…","Сформувати архів…","Prepare archive…");
-    public string ArchiveCancelLabel=>LArchive("Отменить формирование","Скасувати формування","Cancel preparation");
-    public string ArchiveJobStatus=>_archiveStatusCode switch
+    public string ArchiveCancelLabel=>LArchive("Отмена","Скасувати","Cancel");
+    public string ArchiveJobStatus=>ArchiveState switch
     {
-        "building"=>LArchive("Формирование архивных карточек…","Формування архівних карток…","Preparing archive cards…"),
-        "ready" when HasCurrentArchiveJob && _preparedArchive is { } j=>
+        ArchivePreparationState.NoVault=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.NoVault),
+        ArchivePreparationState.VaultBusy=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.VaultBusy),
+        ArchivePreparationState.Unavailable=>LArchive("Архивные данные недоступны. Попробуйте заново открыть базу.","Архівні дані недоступні. Спробуйте повторно відкрити базу.","Archive data is unavailable. Try reopening the database."),
+        ArchivePreparationState.NoSelection=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.NoSelection),
+        ArchivePreparationState.Building=>LArchive("Формирование архивных карточек…","Формування архівних карток…","Preparing archive cards…"),
+        ArchivePreparationState.Ready when _preparedArchive is { } j=>
             LArchive("Архив зафиксирован: ","Архів зафіксовано: ","Archive fixed: ")+j.Plan.Cards.Count+" "+LArchive("карточек","карток","cards")+" / "+j.Plan.SideCount+" "+LArchive("сторон","сторін","faces")+" · QR Q · "+QrDensityProfiles.Get(j.Plan.Profile.Density).Label(_settings.Language)+" · "+j.Plan.Profile.SideMm.ToString("0.##",CultureInfo.InvariantCulture)+" mm. "+
             LArchive("Для изменения состава или шаблона сформируйте новый архив.","Для зміни складу або шаблону сформуйте новий архів.","Prepare a new archive to change the selection or template."),
-        "failed"=>LArchive("Архив не сформирован. Проверьте состав, геометрию и ограничения. ","Архів не сформовано. Перевірте склад, геометрію та обмеження. ","Archive not prepared. Check selection, geometry and limits. ")+_archiveFailure,
-        "cancelled"=>LArchive("Формирование отменено.","Формування скасовано.","Preparation cancelled."),
-        _=>LArchive("Сформируйте архив выбранных записей. Состав, пароль и идентификаторы не сохраняются в настройках.","Сформуйте архів вибраних записів. Склад, пароль та ідентифікатори не зберігаються в налаштуваннях.","Prepare an archive of selected entries. Contents, credentials and identifiers are not saved in settings.")
+        ArchivePreparationState.Failed=>LArchive("Архив не сформирован. Проверьте состав, геометрию и ограничения. ","Архів не сформовано. Перевірте склад, геометрію та обмеження. ","Archive not prepared. Check selection, geometry and limits. ")+_archiveFailure,
+        ArchivePreparationState.Cancelled=>LArchive("Формирование отменено.","Формування скасовано.","Preparation cancelled."),
+        ArchivePreparationState.Exporting=>LArchive("Дождитесь завершения экспорта.","Дочекайтеся завершення експорту.","Wait for the export to finish."),
+        _=>LArchive("Сформируйте архив для предпросмотра и печати карточек.","Сформуйте архів для попереднього перегляду та друку карток.","Prepare an archive to preview and print cards.")
     };
+    private void NotifyPreviewPrerequisites()
+    {
+        foreach(var name in new[]{nameof(CommonPreviewWaiting),nameof(CommonPreviewOpenVisible),nameof(CommonPreviewOpenLabel),
+            nameof(CommonPreviewTitle),nameof(CommonPreviewGlyph),nameof(CommonPreviewMessage),nameof(ShowPrintPreviewViewport),
+            nameof(ArchivePreviewWaiting)})Changed(name);
+    }
     private void NotifyArchivePrint()
     {
-        foreach(var name in new[]{nameof(ArchivePreviewWaiting),nameof(CanPrepareArchive),nameof(ArchiveBuildActive),nameof(ArchiveJobStatus),
-            nameof(ArchivePrepareLabel),nameof(ArchiveCancelLabel),nameof(ShowOrdinaryPrintPreview),nameof(PreviewScene),nameof(PreviewPreviousScene),nameof(PrintReady),nameof(PreviewCardCount)})Changed(name);
+        NotifyPreviewPrerequisites();
+        foreach(var name in new[]{nameof(CanPrepareArchive),nameof(ArchiveBuildActive),nameof(ArchiveJobStatus),
+            nameof(ArchivePrepareLabel),nameof(ArchiveCancelLabel),
+            nameof(ShowOrdinaryPrintPreview),nameof(PreviewScene),nameof(PreviewPreviousScene),nameof(PrintReady),nameof(PreviewCardCount)})Changed(name);
     }
     private CardAppearance EffectivePrintAppearance=>ShowArchivePrintSettings && HasCurrentArchiveJob?_preparedArchive!.Appearance:_appearance;
     internal IDisposable? BorrowArchivePrintJob()=>ShowArchivePrintSettings && HasCurrentArchiveJob?_preparedArchive!.Plan.Borrow():null;
@@ -155,26 +191,8 @@ public sealed partial class ShellViewModel
         }
     }
 
-    public string ArchiveWidthCaption=>LArchive("Ширина, мм","Ширина, мм","Width, mm");
-    public string ArchiveHeightCaption=>LArchive("Высота, мм","Висота, мм","Height, mm");
-    public string ArchiveQrCaption=>LArchive("QR, мм (до 50)","QR, мм (до 50)","QR, mm (up to 50)");
-    public string ArchiveTitleCaption=>LArchive("Название, пт","Назва, пт","Title, pt");
     public string ArchiveTemplateHint=>LArchive("Для смешанной печати используются размеры обычного шаблона. QR и обязательные подписи защищены от изменения контраста. Новый шаблон применяется при формировании нового архива.","Для змішаного друку використовуються розміри звичайного шаблону. QR і обов’язкові підписи захищені від зміни контрасту. Новий шаблон застосовується при формуванні нового архіву.","Mixed printing uses standard template dimensions. QR and mandatory captions keep their contrast. Template changes apply to newly prepared archives.");
-    public bool ArchiveTemplateGeometry=>TemplateArchiveMode&&_selectedTemplateEditorSection?.Id is "archive-general" or "archive-data" or "archive-printing";
-    public string ArchiveWidthText {get=>Num(_appearance.ArchiveWidthMm);set=>EditArchiveNumber(value,35,205,v=>_appearance.ArchiveWidthMm=v,nameof(ArchiveWidthText));}
-    public string ArchiveHeightText {get=>Num(_appearance.ArchiveHeightMm);set=>EditArchiveNumber(value,45,292,v=>_appearance.ArchiveHeightMm=v,nameof(ArchiveHeightText));}
-    public string ArchiveQrText {get=>Num(_appearance.ArchiveQrSizeMm);set=>EditArchiveNumber(value,30,50,v=>_appearance.ArchiveQrSizeMm=v,nameof(ArchiveQrText));}
-    public string ArchiveTitleText {get=>Num(_appearance.ArchiveTitleSizePt);set=>EditArchiveNumber(value,6,12,v=>_appearance.ArchiveTitleSizePt=v,nameof(ArchiveTitleText));}
-    private static string Num(double v)=>v.ToString("0.##",CultureInfo.InvariantCulture);
-    private void EditArchiveNumber(string text,double min,double max,Action<double> set,string property)
-    {
-        if(!CanEditAppearance||!double.TryParse(text.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out double v)||!double.IsFinite(v)||v<min||v>max)return;
-        set(v);Changed(property);AppearanceEdited();
-    }
-    private void NotifyArchiveTemplate()
-    {
-        foreach(var n in new[]{nameof(ArchiveTemplateGeometry),nameof(ArchiveWidthCaption),nameof(ArchiveHeightCaption),nameof(ArchiveQrCaption),nameof(ArchiveTitleCaption),nameof(ArchiveTemplateHint),nameof(ArchiveWidthText),nameof(ArchiveHeightText),nameof(ArchiveQrText),nameof(ArchiveTitleText)})Changed(n);
-    }
+    private void NotifyArchiveTemplate() => Changed(nameof(ArchiveTemplateHint));
     internal double ArchiveQrSize=>_appearance.ArchiveQrSizeMm;
     internal void SetQrDensityProfiles(int application,int archive)
     {

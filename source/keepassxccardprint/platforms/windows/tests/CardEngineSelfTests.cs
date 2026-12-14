@@ -383,6 +383,49 @@ internal static class CardEngineSelfTests
                   PrintRepresentation.ShowsStandard(PrintRepresentation.All) &&
                   PrintRepresentation.IncludesArchive(PrintRepresentation.Archive) && PrintRepresentation.IncludesArchive(PrintRepresentation.All) &&
                   !PrintRepresentation.IncludesArchive(PrintRepresentation.Standard), "stage-one print representation policy");
+            Check(new UiSettings().PrintRepresentationMode==PrintRepresentation.Standard &&
+                  PrintRepresentation.Normalize(PrintRepresentation.Archive)==PrintRepresentation.Archive &&
+                  PrintRepresentation.Normalize(PrintRepresentation.All)==PrintRepresentation.All,
+                "ordinary default and persisted archive/mixed representation modes");
+            foreach (var previewMode in new[]{PrintRepresentation.Standard,PrintRepresentation.Archive,PrintRepresentation.All})
+            {
+                var noVault=PrintRepresentation.ResolvePreviewPrerequisite(false,0,false,false);
+                var noSelection=PrintRepresentation.ResolvePreviewPrerequisite(true,0,false,false);
+                var vaultBusy=PrintRepresentation.ResolvePreviewPrerequisite(false,0,true,false);
+                var hasSelection=PrintRepresentation.ResolvePreviewPrerequisite(true,1,false,false);
+                Check(noVault==PrintPreviewPrerequisite.NoVault && noSelection==PrintPreviewPrerequisite.NoSelection &&
+                      vaultBusy==PrintPreviewPrerequisite.VaultBusy && hasSelection==PrintPreviewPrerequisite.None &&
+                      !PrintRepresentation.ShowsArchivePreparation(previewMode,noVault,false) &&
+                      !PrintRepresentation.ShowsArchivePreparation(previewMode,noSelection,false) &&
+                      !PrintRepresentation.ShowsArchivePreparation(previewMode,vaultBusy,false) &&
+                      PrintRepresentation.ShowsArchivePreparation(previewMode,hasSelection,false)==PrintRepresentation.IncludesArchive(previewMode) &&
+                      !PrintRepresentation.ShowsArchivePreparation(previewMode,hasSelection,true),
+                    "shared empty preview prerequisites and archive preparation: "+previewMode);
+            }
+            Check(PrintRepresentation.ResolvePreviewPrerequisite(false,0,false,true)==PrintPreviewPrerequisite.None &&
+                  PrintRepresentation.ResolvePreviewPrerequisite(true,0,false,true)==PrintPreviewPrerequisite.None,
+                "explicit template sample preview remains available without a database or selection");
+            ArchivePreparationState ArchiveStateForTest(bool building=false,bool busy=false,bool vault=true,
+                bool archive=true,int selected=1,bool exporting=false,bool ready=false,string status="prepare") =>
+                PrintRepresentation.ResolveArchivePreparationState(building,busy,vault,archive,selected,exporting,ready,status);
+            Check(ArchiveStateForTest(vault:false,archive:false,selected:0)==ArchivePreparationState.NoVault &&
+                  ArchiveStateForTest(vault:false,archive:false,selected:0,status:"failed")==ArchivePreparationState.NoVault,
+                "archive startup and source close show open-database instructions even after a failed attempt");
+            Check(ArchiveStateForTest(busy:true,vault:false,archive:false)==ArchivePreparationState.VaultBusy &&
+                  ArchiveStateForTest(archive:false)==ArchivePreparationState.Unavailable &&
+                  ArchiveStateForTest(archive:false,selected:0)==ArchivePreparationState.NoSelection &&
+                  ArchiveStateForTest(selected:0,status:"cancelled")==ArchivePreparationState.NoSelection,
+                "archive prerequisites take precedence over stale attempt status");
+            Check(ArchiveStateForTest()==ArchivePreparationState.Prepare &&
+                  ArchiveStateForTest(building:true)==ArchivePreparationState.Building &&
+                  ArchiveStateForTest(building:true,vault:false,archive:false)==ArchivePreparationState.Building &&
+                  ArchiveStateForTest(ready:true)==ArchivePreparationState.Ready,
+                "archive prepare, build, cancellation in flight and ready states");
+            Check(ArchiveStateForTest(status:"failed")==ArchivePreparationState.Failed &&
+                  ArchiveStateForTest(status:"cancelled")==ArchivePreparationState.Cancelled &&
+                  ArchiveStateForTest(exporting:true)==ArchivePreparationState.Exporting &&
+                  ArchiveStateForTest(status:"ready")==ArchivePreparationState.Prepare,
+                "archive errors and retries remain visible only with current prerequisites");
             Check(AdaptiveViewport.DialogHeight(900,1.5)==560 && AdaptiveViewport.DialogHeight(900,2)==410,
                 "dialog work-area limit uses monitor DPI");
             // Host-contract smoke test: no printers, registry writes or vaults are touched.
@@ -628,6 +671,43 @@ internal static class CardEngineSelfTests
                 ("archive_qr_size_mm",50,30,50,45,a=>a.ArchiveQrSizeMm),
                 ("archive_title_size_pt",9.5,6,12,10.5,a=>a.ArchiveTitleSizePt)
             };
+            var archiveKeys=archiveCases.Select(c=>c.Key).ToArray();
+            foreach(var section in TemplateEditorLayout.ArchiveSections)
+            {
+                var groups=TemplateEditorLayout.GroupsForSection(section.Id).ToArray();
+                bool editable=section.Id is "archive-general" or "archive-data" or "archive-printing";
+                Check(editable ? groups.Length==2 && groups.SelectMany(g=>g.Keys).SequenceEqual(archiveKeys)
+                               : groups.Length==0, "archive shared editor groups: "+section.Id);
+                if (!editable)
+                {
+                    var notice=new TemplateEditorGroup(section.Id,section.En,Array.Empty<AppearanceField>()) { Help="Information" };
+                    Check(notice.IsVisible && notice.HasHelp && notice.HasArchiveHelp && !notice.HasFields &&
+                          notice.Glyph==new TemplateEditorSection(section.Id,section.En).Glyph,
+                          "archive deferred section notice: "+section.Id);
+                }
+            }
+            var archiveInfo=new TemplateEditorGroup("archive-info","Information",Array.Empty<AppearanceField>()) { Help="Information" };
+            Check(archiveInfo.IsVisible && !archiveInfo.HasFields && archiveInfo.HasHelp &&
+                  archiveInfo.HasArchiveHelp && !archiveInfo.IsPrintPermissionGroup &&
+                  archiveInfo.Glyph==FluentIcons.Common.Icon.Info,"archive shared help-only card");
+            var emptyArchiveInfo=new TemplateEditorGroup("archive-info","Information",Array.Empty<AppearanceField>());
+            Check(!emptyArchiveInfo.IsVisible && !emptyArchiveInfo.HasArchiveHelp,
+                  "empty help-only card stays hidden");
+            var mappingHelpGroup=new TemplateEditorGroup("legacy-fields","Restrictions",Array.Empty<AppearanceField>()) { Help="Information" };
+            Check(mappingHelpGroup.IsPrintPermissionGroup && mappingHelpGroup.HasHelp && !mappingHelpGroup.HasArchiveHelp,
+                  "mapping restriction help retains its dedicated visibility binding without duplicate archive help");
+            Check(TemplateEditorLayout.Sections.All(s=>TemplateEditorLayout.GroupsForSection(s.Id)
+                  .SequenceEqual(TemplateEditorLayout.Groups.Where(g=>g.SectionId==s.Id))),"ordinary editor grouping unchanged");
+            foreach(var lang in new[]{"ru","uk","en"})
+            {
+                foreach(var key in archiveKeys)
+                {
+                    var field=archiveFields[key];
+                    field.Relocalize(lang);
+                    Check(field.EditorLabel.Length<=20 && !string.IsNullOrWhiteSpace(field.Description),
+                          "compact localized archive field: "+lang+"/"+key);
+                }
+            }
             foreach(var item in archiveCases)
             {
                 var field=archiveFields[item.Key];

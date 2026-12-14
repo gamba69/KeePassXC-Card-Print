@@ -99,6 +99,7 @@ public sealed partial class ShellViewModel
     {
         _templateHoverRegion=null;
         NotifyTemplateHighlight();
+        NotifyPreviewPrerequisites();
         foreach(var property in new[]{nameof(TemplatePreviewForced),nameof(PreviewScene),nameof(PreviewPreviousScene),
             nameof(PreviewDisplayWidth),nameof(PreviewDisplayHeight),nameof(PreviewUpdating),nameof(PreviewEmpty),
             nameof(PreviewError),nameof(PreviewFaceLabel),nameof(PreviewCardCount),nameof(TemplateHighlightSection),nameof(TemplateHighlightGroup),nameof(PrintReady)})

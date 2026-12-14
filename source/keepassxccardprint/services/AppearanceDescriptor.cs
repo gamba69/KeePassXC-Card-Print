@@ -141,6 +141,10 @@ public sealed class AppearanceField : INotifyPropertyChanged
                 "title_font" or "label_font" or "secret_font" or "header_group_font" or
                 "page_badge_font" or "auth_badge_font" or
                 "back_caption_title_font" or "back_caption_subtitle_font" => TemplateEditorLayout.L(_language,"Шрифт","Шрифт","Font"),
+                "archive_width_mm" => TemplateEditorLayout.L(_language,"Ширина","Ширина","Width"),
+                "archive_height_mm" => TemplateEditorLayout.L(_language,"Высота","Висота","Height"),
+                "archive_qr_size_mm" => TemplateEditorLayout.L(_language,"Размер QR","Розмір QR","QR size"),
+                "archive_title_size_pt" => TemplateEditorLayout.L(_language,"Размер названия","Розмір назви","Title size"),
                 "title_size_pt" or "label_size_pt" or "value_size_pt" or "header_group_size_pt" or
                 "footer_size_pt" or "auth_badge_size_pt" or
                 "footer_uuid_size_pt" or "footer_date_size_pt" or "back_caption_title_size_pt" or

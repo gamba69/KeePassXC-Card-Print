@@ -1,5 +1,28 @@
 # Changelog
 
+## [12.6.9] - 2026-12-14
+
+- Show a single mode-independent database and selection placeholder before the ordinary, archive or mixed print preview; retain the saved representation and explicit template sample preview.
+- Open the database using the existing credential workflow and show archive preparation only after the common prerequisites are satisfied.
+- Add regression coverage for all three representation modes and the template sample exception.
+
+## [12.6.8] - 2026-12-14
+
+- Show contextual archive preview instructions for database opening, record selection, preparation, cancellation, errors and export; hide unavailable prepare actions in the empty preview.
+- Reuse the normal database opening and credential workflow, retain the persisted print representation, and move the storage notice into the archive setup dialog.
+- Add regression checks for archive preparation state precedence and the default/persisted representation contract.
+
+## [12.6.7] - 2026-12-14
+
+- Restore the mapping restriction help visibility binding required by the existing UI preflight; render archive notices through their own visibility predicate in the shared settings-card template.
+- Verify that mapping help and archive help are mutually exclusive and that empty archive notices stay hidden. Keep all existing build checks enabled.
+
+## [12.6.6] - 2026-12-14
+
+- Use the ordinary template editor's shared settings cards, Fluent headings, wrapping layout, numeric spinners and localized field help for all archive template sections.
+- Keep the four existing archive appearance keys and bounds; present the same shared fields in General, Data cards and Print and layout without duplicate ownership.
+- Present deferred archive sections as consistent informational cards without introducing unfinished controls. Add shared grouping, notice and localization regression checks.
+
 ## [12.6.5] - 2026-12-13
 
 - Label the metadata regression fixture credential with the approved SYNTHETIC prefix; keep the round-trip and metadata leakage assertions intact.

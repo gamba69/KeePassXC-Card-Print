@@ -1043,12 +1043,29 @@ public partial class MainWindow : Window
             Title = "KeePassXC Card Print  ·  UI settings could not be saved";
         }
     }
-    private async void OnBrowseDatabase(object? sender, RoutedEventArgs e)
+    private async void OnBrowseDatabase(object? sender, RoutedEventArgs e) => await BrowseDatabaseAsync();
+
+    private async Task BrowseDatabaseAsync()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         { Title = UiText.Tr("Открыть базу KeePassXC"), AllowMultiple = false,
           FileTypeFilter = [new FilePickerFileType("KeePass KDBX") { Patterns = ["*.kdbx"] }] });
         if (files.Count != 0 && files[0].TryGetLocalPath() is string path) _vm.DatabasePath = path;
+    }
+
+    // Go through the ordinary database/credential workflow, never attempt an
+    // automatic unlock from the shared preview placeholder with missing credentials.
+    private async void OnPreviewOpenDatabase(object? sender, RoutedEventArgs e)
+    {
+        if (!_vm.CommonPreviewOpenVisible || !_vm.CanOpen) return;
+        _vm.ActiveTab = 0;
+        if (string.IsNullOrWhiteSpace(_vm.DatabasePath)) await BrowseDatabaseAsync();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm.ActiveTab != 0 || !_vm.CommonPreviewOpenVisible) return;
+            var target = string.IsNullOrWhiteSpace(_vm.DatabasePath) ? "DatabaseBox" : "PasswordBox";
+            this.FindControl<TextBox>(target)?.Focus();
+        }, DispatcherPriority.Loaded);
     }
 
     private async void OnBrowseKeyFile(object? sender, RoutedEventArgs e)

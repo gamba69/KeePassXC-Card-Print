@@ -66,7 +66,7 @@ public sealed partial class ShellViewModel
         "Общие ограничения печати", "Загальні обмеження друку", "Global print restrictions");
     public int TemplateAppearanceRow => TemplateMappingVisible ? 2 : 0;
     public int TemplateAppearanceRowSpan => TemplateMappingVisible ? 1 : 3;
-    public bool TemplateAppearanceVisible => TemplateStandardMode && (!TemplateMappingVisible || MappingRestrictionsExpanded);
+    public bool TemplateAppearanceVisible => !TemplateMappingVisible || MappingRestrictionsExpanded;
     public double TemplateAppearanceMaxHeight => TemplateMappingVisible
         ? AdaptiveViewport.RestrictionsHeight(_templateViewportHeight) : double.PositiveInfinity;
     internal void SetTemplateViewportHeight(double height)
@@ -104,7 +104,7 @@ public sealed partial class ShellViewModel
     {
         TemplateEditorGroups.Clear();
         var fields = AppearanceFields.ToDictionary(f => f.Key, StringComparer.Ordinal);
-        foreach (var group in TemplateEditorLayout.Groups.Where(g => g.SectionId == _selectedTemplateEditorSection?.Id))
+        foreach (var group in TemplateEditorLayout.GroupsForSection(_selectedTemplateEditorSection?.Id))
         {
             var members = group.Keys.Select(key => fields[key]).ToArray();
             TemplateEditorGroups.Add(new(group.Id, TemplateEditorLayout.L(_settings.Language, group.Ru, group.Uk, group.En), members)
@@ -114,6 +114,18 @@ public sealed partial class ShellViewModel
                     "Общий запрет действует на все записи. Если поле разрешено здесь, его печать, порядок и формат определяются правилом маппинга выше.",
                     "Загальна заборона діє на всі записи. Якщо поле дозволене тут, його друк, порядок і формат визначає правило мапінгу вище.",
                     "A global restriction applies to all entries. If allowed here, printing, order and formatting are controlled by the mapping rule above.") : ""
+            });
+        }
+        if (TemplateArchiveMode && _selectedTemplateEditorSection is { } section)
+        {
+            // Use the same card and heading presenter even on deferred pages.
+            // A help-only group has no editable fields and does not own JSON keys.
+            bool available = TemplateEditorGroups.Count != 0;
+            TemplateEditorGroups.Add(new(available ? "archive-info" : section.Id,
+                available ? TemplateEditorLayout.L(_settings.Language, "Информация", "Інформація", "Information") : section.Label,
+                Array.Empty<AppearanceField>())
+            {
+                Help = available ? ArchiveTemplateHint : ArchivePrintUnavailableLabel + "\n\n" + ArchiveTemplateHint
             });
         }
         RefreshTemplateEditorVisibility();

@@ -356,25 +356,6 @@
                 </ListBox.ItemTemplate>
               </ListBox>
               </Grid>
-              <Grid Grid.Column="1" Grid.RowSpan="3" IsVisible="{Binding TemplateArchiveMode}" MinHeight="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                  <StackPanel Spacing="6" Margin="10">
-                    <TextBlock Text="{Binding ArchiveTemplateSectionLabel}" Classes="section-heading" TextWrapping="Wrap"/>
-                    <Grid IsVisible="{Binding ArchiveTemplateGeometry}" IsEnabled="{Binding CanEditAppearance}" ColumnDefinitions="*,100" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
-                      <TextBlock Text="{Binding ArchiveWidthCaption}" VerticalAlignment="Center"/>
-                      <TextBox Grid.Column="1" Text="{Binding ArchiveWidthText,Mode=TwoWay}"/>
-                      <TextBlock Grid.Row="1" Text="{Binding ArchiveHeightCaption}" VerticalAlignment="Center"/>
-                      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ArchiveHeightText,Mode=TwoWay}"/>
-                      <TextBlock Grid.Row="2" Text="{Binding ArchiveQrCaption}" VerticalAlignment="Center"/>
-                      <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ArchiveQrText,Mode=TwoWay}"/>
-                      <TextBlock Grid.Row="3" Text="{Binding ArchiveTitleCaption}" VerticalAlignment="Center"/>
-                      <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ArchiveTitleText,Mode=TwoWay}"/>
-                    </Grid>
-                    <TextBlock Text="{Binding ArchiveTemplateHint}" Classes="hint" TextWrapping="Wrap"/>
-                    <TextBlock IsVisible="{Binding !ArchiveTemplateGeometry}" Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" TextWrapping="Wrap"/>
-                  </StackPanel>
-                </ScrollViewer>
-              </Grid>
               <Grid Grid.Column="1" x:Name="MappingPage" IsVisible="{Binding TemplateMappingVisible}"
                     MinHeight="0" ClipToBounds="True">
                 <Grid.RowDefinitions>
@@ -837,7 +818,8 @@
                             </Button>
                           </Grid>
                           <controls:UiProseTextBlock Classes="hint" SourceText="{Binding Help}" TextWrapping="Wrap" IsVisible="{Binding IsPrintPermissionGroup}"/>
-                          <ItemsControl ItemsSource="{Binding Fields}">
+                          <controls:UiProseTextBlock Classes="hint" SourceText="{Binding Help}" TextWrapping="Wrap" IsVisible="{Binding HasArchiveHelp}"/>
+                          <ItemsControl ItemsSource="{Binding Fields}" IsVisible="{Binding HasFields}">
                             <ItemsControl.ItemsPanel>
                               <ItemsPanelTemplate><WrapPanel Orientation="Horizontal"/></ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
@@ -1209,7 +1191,7 @@
           <Grid>
             <!-- Stable viewport: zoom alters only a Skia/Avalonia visual transform,
                  never the page's layout or a ScrollViewer's clamped offset. -->
-            <Grid ColumnDefinitions="*,7" RowDefinitions="*,7" MinHeight="0" IsVisible="{Binding ShowOrdinaryPrintPreview}">
+            <Grid ColumnDefinitions="*,7" RowDefinitions="*,7" MinHeight="0" IsVisible="{Binding ShowPrintPreviewViewport}">
               <Canvas x:Name="PreviewViewport" Grid.Row="0" Grid.Column="0" Background="Transparent"
                       ClipToBounds="True" UseLayoutRounding="False" SizeChanged="OnPreviewViewportSizeChanged">
                 <Grid x:Name="PreviewPageHost" Background="Transparent" Cursor="Hand" UseLayoutRounding="False"
@@ -1264,10 +1246,27 @@
                              Foreground="{DynamicResource KpSubtleBrush}" HorizontalAlignment="Center"/>
               <TextBlock Text="{Binding ArchivePrintPreviewLabel}" Classes="section-heading" TextAlignment="Center"/>
               <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextAlignment="Center" TextWrapping="Wrap"/>
-              <Button HorizontalAlignment="Center" IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive" Content="{Binding ArchivePrepareLabel}"/>
+              <Button HorizontalAlignment="Center" IsVisible="{Binding CanPrepareArchive}" IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                  <fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding ArchivePrepareLabel}" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
               <Button HorizontalAlignment="Center" IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
             </StackPanel>
-            <TextBlock IsVisible="{Binding ShowOrdinaryPrintPreview}" Text="{Binding PreviewError}" Classes="hint" TextTrimming="CharacterEllipsis"
+            <StackPanel IsVisible="{Binding CommonPreviewWaiting}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Margin="12" MaxWidth="440">
+              <fi:FluentIcon Icon="{Binding CommonPreviewGlyph}" IconVariant="Regular" IconSize="Size20" Width="28" Height="28" FontSize="28"
+                             Foreground="{DynamicResource KpSubtleBrush}" HorizontalAlignment="Center"/>
+              <TextBlock Text="{Binding CommonPreviewTitle}" Classes="section-heading" TextAlignment="Center" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding CommonPreviewMessage}" Classes="hint" TextAlignment="Center" TextWrapping="Wrap"/>
+              <Button HorizontalAlignment="Center" IsVisible="{Binding CommonPreviewOpenVisible}" IsEnabled="{Binding CanOpen}" Click="OnPreviewOpenDatabase">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                  <fi:FluentIcon Icon="FolderOpen" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding CommonPreviewOpenLabel}" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
+            </StackPanel>
+            <TextBlock IsVisible="{Binding ShowPrintPreviewViewport}" Text="{Binding PreviewError}" Classes="hint" TextTrimming="CharacterEllipsis"
                        VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8" ToolTip.Tip="{Binding PreviewError}"/>
           </Grid>
           </Border>
