@@ -79,10 +79,7 @@ internal static class AppearanceDescriptions
         ["footer_date_color"] = "Цвет даты справа в подвале (#RRGGBB), не влияет на UUID и цвет других элементов карточки.",
         ["width_mm"] = "Физическая ширина одной карточки в миллиметрах. Определяет доступную ширину строк, колонок и QR; при изменении компоновка пересчитывается.",
         ["height_mm"] = "Физическая высота одной карточки в миллиметрах. Определяет, сколько содержимого помещается до переноса на следующую сторону или карточку.",
-        ["archive_width_mm"] = "Физическая ширина архивной карточки (35–205 мм). В смешанном задании используется ширина обычного шаблона; изменения действуют при подготовке нового архива.",
-        ["archive_height_mm"] = "Физическая высота архивной карточки (45–292 мм). В смешанном задании используется высота обычного шаблона; изменения действуют при подготовке нового архива.",
         ["archive_qr_size_mm"] = "Предпочтительная сторона архивного QR (30–50 мм), включая свободную зону. Выбранный профиль плотности и размеры карточки ограничивают вместимость.",
-        ["archive_title_size_pt"] = "Предпочтительный размер названия на архивной карточке (6–12 pt). Не влияет на бинарные данные QR; обезличивание исключает исходное название записи.",
         ["density"] = "Общая плотность размещения элементов. Компактная уменьшает размеры текста и отступы, крупная увеличивает; размер самой карточки не меняется.",
         ["style"] = "Визуальный стиль лицевой стороны: оформление шапки, разделителей и акцентов. Не меняет исходные данные KeePassXC.",
         ["secret_font"] = "Моноширинная гарнитура для паролей, TOTP и recovery-кодов. Каждая буква занимает одинаковую ширину; шрифты берутся из portable-папки fonts.",
@@ -176,9 +173,13 @@ internal static class AppearanceDescriptions
     internal static string For(string key, string label) =>
         CardIconColoring.IsModeKey(key) ? CardIconColoring.Help(key,label,"ru") :
         CardPalette.IsColorKey(key) ? CardPalette.Help(key, label, "ru") :
+        ArchiveTemplateStyle.Help(key, "ru") is { } archiveHelp ? label + "\n\n" + archiveHelp :
         Help.TryGetValue(key, out var explanation)
             ? label + "\n\n" + explanation
             : label;
 
-    internal static bool Covers(string key) => Help.ContainsKey(key) || CardPalette.IsColorKey(key) || CardIconColoring.IsModeKey(key);
+    // Use the same providers as For/AppearanceTranslations.Description. A
+    // newly registered archive field without real help must still fail coverage.
+    internal static bool Covers(string key) => Help.ContainsKey(key) || CardPalette.IsColorKey(key) ||
+        CardIconColoring.IsModeKey(key) || ArchiveTemplateStyle.Help(key, "ru") is not null;
 }

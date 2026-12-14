@@ -833,7 +833,9 @@
                                   </TextBlock>
                                   <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Height="26" VerticalAlignment="Center" HorizontalAlignment="Left">
                                     <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="2" Height="26" HorizontalAlignment="Left" VerticalAlignment="Center" IsVisible="{Binding ManualTextVisible}" IsEnabled="{Binding IsEditable}">
-                                      <TextBox Grid.Column="0" Width="{Binding EditorWidth}" MaxWidth="112" Height="26" Text="{Binding TextValue,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"/>
+                                      <TextBox Grid.Column="0" Width="{Binding EditorWidth}" MaxWidth="112" Height="26" Text="{Binding EditorText,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                                               Classes.invalid="{Binding NumericDraftInvalid}" ToolTip.Tip="{Binding NumericEditorHint}"
+                                               KeyDown="OnAppearanceNumericKeyDown" LostFocus="OnAppearanceNumericLostFocus"/>
                                       <!-- Fixed 26-DIP spinner with vector glyphs: no font baseline shifts,
                                            no contribution to row height and no full-width numeric editor. -->
                                       <Grid Grid.Column="1" RowDefinitions="13,13" Width="16" Height="26" IsVisible="{Binding IsNumeric}" VerticalAlignment="Center">
@@ -1030,7 +1032,7 @@
         <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="7" MinHeight="24">
           <TextBlock Classes="section-heading" Text="{Binding UiPreview}" VerticalAlignment="Center"/>
           <ComboBox Grid.Column="1" ItemsSource="{Binding TemplatePreviewModes}" SelectedItem="{Binding TemplatePreviewMode,Mode=TwoWay}"
-                    IsVisible="{Binding TemplateEditorActive}" IsEnabled="{Binding ShowOrdinaryPrintPreview}" MaxWidth="150" HorizontalAlignment="Stretch">
+                    IsVisible="{Binding TemplatePreviewOptionsVisible}" IsEnabled="{Binding ShowOrdinaryPrintPreview}" MaxWidth="150" HorizontalAlignment="Stretch">
             <ComboBox.ItemTemplate>
               <DataTemplate x:DataType="svc:TemplateEditorSection"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></DataTemplate>
             </ComboBox.ItemTemplate>
@@ -1070,7 +1072,7 @@
                 <fi:FluentIcon Icon="DocumentMultiple" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
               </Button>
             </StackPanel>
-            <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding ShowOrdinaryPrintPreview}"
+            <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding PreviewSheetToggleEnabled}"
                           ToolTip.Tip="Переключить: карточка / полный лист">
               <fi:FluentIcon Icon="Grid" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
             </ToggleButton>

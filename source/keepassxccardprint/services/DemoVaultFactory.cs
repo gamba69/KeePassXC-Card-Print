@@ -68,6 +68,7 @@ internal static class DemoVaultFactory
     internal static VaultSnapshot Create()
     {
         var records = new List<VaultRecord>(Examples.Length);
+        var rawFields = new Dictionary<Guid,ArchiveField[]>();
         for (int i = 0; i < Examples.Length; i++)
         {
             var (group, title, host, iconId) = Examples[i];
@@ -221,10 +222,14 @@ internal static class DemoVaultFactory
                 HasAttachments = title is "Document Archive" or "Long Multiline Notes",
                 Selected = InitiallySelected.Contains(title)
             });
+            var record=records[^1];
+            rawFields.Add(record.Uuid,DemoArchiveFactory.Fields(record,extras,alternativeUrls));
         }
+        var rootUuid=Guid.NewGuid();
         return new VaultSnapshot
         {
-            RootUuid = Guid.NewGuid(), DisplayName = "DEMO · Printing showcase",
+            RootUuid = rootUuid, DisplayName = "DEMO · Printing showcase",
+            Archive = DemoArchiveFactory.Create(rootUuid,records,rawFields),
             CipherName = "Not a KDBX file", KdfName = "None",
             GroupCount = Examples.Select(item => item.Group).Distinct(StringComparer.Ordinal).Count(),
             Records = records

@@ -138,7 +138,7 @@ public static class CloudConnectionStore
             RemoteFolder(profile);
             if (!File.Exists(VerificationPath) || new FileInfo(VerificationPath).Length > 4096)
                 return false;
-            var record = JsonSerializer.Deserialize(File.ReadAllBytes(VerificationPath),
+            var record = JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(VerificationPath, 4096),
                 CloudSyncJsonContext.Default.CloudConnectionVerification);
             return record is not null && VerificationMatches(record, profile);
         }
@@ -148,24 +148,17 @@ public static class CloudConnectionStore
     public static bool IsCurrentVerified() => IsVerified(Load());
     public static void InvalidateVerification()
     {
-        if (File.Exists(VerificationPath)) File.Delete(VerificationPath);
+        ConfigurationFile.Delete(VerificationPath);
     }
     public static void MarkVerified(CloudConnectionProfile profile)
     {
         // Guard against actual connection edits, not unrelated update preferences.
         if (!SameConnection(profile, Load()))
             throw new InvalidOperationException("Connection settings changed during verification.");
-        Directory.CreateDirectory(SettingsLocation.AppDataRoot);
-        var temp = VerificationPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(
-                new CloudConnectionVerification { ProfileHash = ConnectionFingerprint(profile),
-                    VerifiedUtc = DateTime.UtcNow },
-                CloudSyncJsonContext.Default.CloudConnectionVerification));
-            File.Move(temp, VerificationPath, true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        ConfigurationFile.Write(VerificationPath, JsonSerializer.SerializeToUtf8Bytes(
+            new CloudConnectionVerification { ProfileHash = ConnectionFingerprint(profile),
+                VerifiedUtc = DateTime.UtcNow },
+            CloudSyncJsonContext.Default.CloudConnectionVerification));
     }
 
     public static CloudConnectionProfile Load()
@@ -173,7 +166,7 @@ public static class CloudConnectionStore
         try
         {
             if (File.Exists(PathName) && new FileInfo(PathName).Length <= 16_384)
-                return JsonSerializer.Deserialize(File.ReadAllBytes(PathName),
+                return JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(PathName, 16_384),
                     CloudSyncJsonContext.Default.CloudConnectionProfile) ?? new();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
@@ -192,17 +185,10 @@ public static class CloudConnectionStore
         var connectionChanged = !SameConnection(previous, profile);
         // Preserve verification when only local presentation preferences change.
         var wasVerified = !connectionChanged && IsVerified(previous);
-        Directory.CreateDirectory(SettingsLocation.AppDataRoot);
-        var temp = PathName + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(profile,
-                CloudSyncJsonContext.Default.CloudConnectionProfile));
-            File.Move(temp, PathName, true);
-            if (connectionChanged) InvalidateVerification();
-            else if (wasVerified && !IsVerified(profile)) MarkVerified(profile);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        ConfigurationFile.Write(PathName, JsonSerializer.SerializeToUtf8Bytes(profile,
+            CloudSyncJsonContext.Default.CloudConnectionProfile));
+        if (connectionChanged) InvalidateVerification();
+        else if (wasVerified && !IsVerified(profile)) MarkVerified(profile);
     }
 }
 
@@ -272,7 +258,7 @@ public sealed class CloudConfigurationSync : IDisposable
             CloudSyncDiagnostics.Record("file-watcher", e.GetException());
             SetStatus("Error", "File watcher reported an error; use Sync now to retry.");
         };
-        _watcher.EnableRaisingEvents = true;
+        _watcher.EnableRaisingEvents = false;
         // Start after the MainWindow has installed its pre-apply safety gate.
     }
     private string JournalPath => Path.Combine(SettingsLocation.AppDataRoot, "cloud-sync-journal.json");
@@ -283,7 +269,7 @@ public sealed class CloudConfigurationSync : IDisposable
             var path = Path.Combine(SettingsLocation.AppDataRoot, "cloud-sync-journal.json");
             if (File.Exists(path) && new FileInfo(path).Length <= 16_384)
             {
-                var journal = JsonSerializer.Deserialize(File.ReadAllBytes(path),
+                var journal = JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(path, 16_384),
                     CloudSyncJsonContext.Default.CloudSyncJournal) ?? new();
                 CloudSavePolicy.Migrate(journal);
                 return journal;
@@ -294,15 +280,8 @@ public sealed class CloudConfigurationSync : IDisposable
     }
     private void SaveJournal()
     {
-        Directory.CreateDirectory(SettingsLocation.AppDataRoot);
-        var temp = JournalPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(_journal,
-                CloudSyncJsonContext.Default.CloudSyncJournal));
-            File.Move(temp, JournalPath, true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        ConfigurationFile.Write(JournalPath, JsonSerializer.SerializeToUtf8Bytes(_journal,
+            CloudSyncJsonContext.Default.CloudSyncJournal));
     }
     private void SetStatus(string status, string detail = "")
     {
@@ -336,19 +315,18 @@ public sealed class CloudConfigurationSync : IDisposable
     private void OnFileRenamed(object sender, RenamedEventArgs e) => OnFileChanged(sender, e);
     private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        if (_disposed || _applying || SettingsLocation.Mode != ConfigurationStorage.Cloud) return;
+        if (_disposed || !_started || _applying || SettingsLocation.Mode != ConfigurationStorage.Cloud) return;
         try
         {
             var name = Path.GetRelativePath(_root, e.FullPath).Replace('\\', '/');
             if (!CloudConfigurationArchive.IsPortableChange(name)) return;
             // Ignore private UI-shell changes and duplicate notifications.
-            if (!HasUnconfirmedChanges()) return;
+            if (!HasUnconfirmedChanges() || !_started) return;
             if (Activity.Stage is "Idle" or "Success" or "Pending") SetActivity("Pending");
             if (_started)
                 _debounce.Change(TimeSpan.FromMilliseconds(900), Timeout.InfiniteTimeSpan);
         }
-        catch (Exception ex) when (ex is ObjectDisposedException or IOException or
-            UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex)
         { CloudSyncDiagnostics.Record("file-change", ex); }
     }
     public void Start()
@@ -356,13 +334,17 @@ public sealed class CloudConfigurationSync : IDisposable
         if (_disposed) return;
         if (CloudMappingRecovery.ReviewRequired)
         {
-            _started = false;
+            Stop();
             SetStatus("Pending", "Mapping recovery requires review before manual synchronization.");
             SetActivity("Error", "Mapping recovery requires review before manual synchronization.");
             return;
         }
         _started = true;
-        try { _poll.Change(TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(90)); }
+        try
+        {
+            _watcher.EnableRaisingEvents = true;
+            _poll.Change(TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(90));
+        }
         catch (ObjectDisposedException) { return; }
         RunBackground();
     }
@@ -372,6 +354,7 @@ public sealed class CloudConfigurationSync : IDisposable
         if (_disposed) return;
         try
         {
+            _watcher.EnableRaisingEvents = false;
             _poll.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _debounce.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }

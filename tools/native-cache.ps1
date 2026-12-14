@@ -89,7 +89,8 @@ function Remove-KpcGeneratedDirectory([string]$Path, [switch]$ProtectUserData) {
 function Clear-KpcBuildTree([string]$Root) {
     # Only these exact project-owned output roots. No git clean, global caches,
     # fonts, local settings, or arbitrary recursive search for bin/obj folders.
-    $relative = @('publish','dist','source/keepassxccardprint/bin','source/keepassxccardprint/obj','.build-cache')
+    $relative = @('publish','dist','source/keepassxccardprint/bin','source/keepassxccardprint/obj','.build-cache',
+        'tests/regression/obj/managed/artifacts','tests/regression/obj/aot/artifacts')
     if (Test-Path -LiteralPath (Join-Path $Root '.git')) {
         $tracked = @(& git -C $Root ls-files -- @relative)
         if ($LASTEXITCODE -ne 0) { throw 'Cannot verify tracked paths before cleanup.' }
@@ -114,14 +115,67 @@ function Clear-KpcBuildTree([string]$Root) {
     Write-Host ('[PASS] Cleaned generated files: {0:N1} MiB (logical size).' -f ($total / 1MB)) -ForegroundColor Green
 }
 
+$script:KpcTimingRows = New-Object 'System.Collections.Generic.List[object]'
 function Add-KpcTiming([string]$Name, [string]$Status, [System.Diagnostics.Stopwatch]$Watch) {
     $Watch.Stop()
+    $script:KpcTimingRows.Add([pscustomobject]@{ Name=$Name; Status=$Status; Seconds=[Math]::Round($Watch.Elapsed.TotalSeconds, 3) })
     Write-Host ('[{0}] {1} ({2:N1} s)' -f $Status, $Name, $Watch.Elapsed.TotalSeconds)
 }
 
-function Show-KpcTimings([System.Diagnostics.Stopwatch]$Total) {
+# Windows PowerShell 5.1 emits a JSON array as one pipeline object. Assign
+# first, then enumerate with foreach; wrapping the pipeline in @() can nest it.
+function ConvertFrom-KpcTimingHistory([string]$Json) {
+    $previous = @{}
+    $stored = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+    foreach ($row in $stored) {
+        if ($null -eq $row -or $row.Name -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($row.Name) -or $null -eq $row.Seconds -or
+            $row.Seconds -is [array] -or $row.Seconds -is [bool]) {
+            throw 'Invalid timing history row.'
+        }
+        $seconds = [double]$row.Seconds
+        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -lt 0) {
+            throw 'Invalid timing history duration.'
+        }
+        $previous[$row.Name] = $seconds
+    }
+    return $previous
+}
+
+function Show-KpcTimings([System.Diagnostics.Stopwatch]$Total, [string]$Root, [string]$Mode, [switch]$Success) {
     $Total.Stop()
     Write-Host ('Total elapsed: {0:N1} s' -f $Total.Elapsed.TotalSeconds)
+    if (-not $Success -or [string]::IsNullOrEmpty($Root) -or $Mode -notin @('dev','fast','release','clean')) { return }
+    try {
+        $folder = Join-Path $Root '.build-cache\timings'
+        New-KpcDirectory $folder
+        $path = Join-Path $folder ($Mode + '.json')
+        $previous = @{}
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe timing record.' }
+            try {
+                $previous = ConvertFrom-KpcTimingHistory ([IO.File]::ReadAllText($path))
+            } catch {
+                # A stale or malformed history must not prevent a fresh summary
+                # or the successful build from saving a new baseline.
+                $previous = @{}
+                Write-Warning 'Previous build timing history ignored; recording a fresh baseline.'
+            }
+        }
+        $rows = @($script:KpcTimingRows.ToArray()) + @([pscustomobject]@{ Name='TOTAL'; Status='PASS'; Seconds=[Math]::Round($Total.Elapsed.TotalSeconds,3) })
+        Write-Host ''
+        Write-Host 'Build timing summary (wall-clock stages; overlapping stages are not additive):' -ForegroundColor Cyan
+        foreach ($row in $rows) {
+            $delta = if ($previous.ContainsKey($row.Name)) { '{0:+0.0;-0.0;0.0} s' -f ($row.Seconds - $previous[$row.Name]) } else { '-' }
+            Write-Host ('{0,-55} {1,9:N1} s  {2,12}  {3}' -f $row.Name,$row.Seconds,$delta,$row.Status)
+        }
+        $temp = $path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        try {
+            [IO.File]::WriteAllText($temp, (ConvertTo-Json -InputObject $rows -Depth 3), [Text.UTF8Encoding]::new($false))
+            Move-Item -LiteralPath $temp -Destination $path -Force
+        } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
+    } catch { Write-Warning ('Build timing history unavailable: ' + $_.Exception.Message) }
 }
 
 function Get-KpcVerifiedDownload([string]$Url, [string]$Path, [string]$Sha256) {

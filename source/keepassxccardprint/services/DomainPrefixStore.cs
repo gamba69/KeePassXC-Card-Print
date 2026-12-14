@@ -40,7 +40,7 @@ public static partial class DomainPrefixStore
         {
             if (new FileInfo(DomainPath).Length > 128000)
                 throw new InvalidDataException("Файл служебных поддоменов слишком велик.");
-            var obj = JsonSerializer.Deserialize(File.ReadAllBytes(DomainPath), DomainPrefixContext.Default.DomainPrefixFile);
+            var obj = JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(DomainPath, 128000), DomainPrefixContext.Default.DomainPrefixFile);
             if (obj is null || obj.Format != "KeePassCardPrint-auth-subdomains-v1")
                 throw new InvalidDataException("Неизвестный формат списка поддоменов.");
             return Normalize(obj.Prefixes ?? []);
@@ -54,9 +54,6 @@ public static partial class DomainPrefixStore
     {
         var file = new DomainPrefixFile{Prefixes=Normalize(values)};
         var bytes=JsonSerializer.SerializeToUtf8Bytes(file,DomainPrefixContext.Default.DomainPrefixFile);
-        Directory.CreateDirectory(SettingsLocation.DirectoryPath);
-        var tmp=DomainPath+".tmp";
-        try { File.WriteAllBytes(tmp,bytes);File.Move(tmp,DomainPath,true); }
-        finally { if(File.Exists(tmp))File.Delete(tmp); }
+        ConfigurationFile.Write(DomainPath, bytes);
     }
 }

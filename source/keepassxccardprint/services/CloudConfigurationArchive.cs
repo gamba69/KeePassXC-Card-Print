@@ -84,8 +84,14 @@ public static class CloudConfigurationArchive
 
     private static SortedDictionary<string, byte[]> Collect(string root)
     {
+        // Capture one coherent local snapshot; no network operation runs under this lock.
+        lock (ConfigurationFile.SyncRoot) return CollectCore(root);
+    }
+
+    private static SortedDictionary<string, byte[]> CollectCore(string root)
+    {
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var ui = new UiSettingsStore(root).Load();
+        var ui = new UiSettingsStore(root).LoadForCloud();
         files["portable-ui.json"] = JsonSerializer.SerializeToUtf8Bytes(
             new CloudPortableUi { Language = ui.Language, Theme = ui.Theme },
             CloudArchiveJsonContext.Default.CloudPortableUi);
@@ -94,7 +100,7 @@ public static class CloudConfigurationArchive
             var path = Path.Combine(root, name);
             if (!File.Exists(path)) continue;
             CheckFile(path);
-            files[name] = File.ReadAllBytes(path);
+            files[name] = ConfigurationFile.ReadAllBytes(path, (int)MaxFileBytes);
         }
         foreach (var directory in new[] { "templates", "print-tracking" })
         {
@@ -107,7 +113,7 @@ public static class CloudConfigurationArchive
                 var name = directory + "/" + Path.GetFileName(path);
                 if (!PortablePath(name)) throw new InvalidDataException("Unsafe configuration file name.");
                 CheckFile(path);
-                files.Add(name, File.ReadAllBytes(path));
+                files.Add(name, ConfigurationFile.ReadAllBytes(path, (int)MaxFileBytes));
             }
         }
         if (files.Count > MaxFiles || files.Values.Sum(x => (long)x.Length) > MaxExtractedBytes)
@@ -283,6 +289,13 @@ public static class CloudConfigurationArchive
     public static void ApplyVerified(string destinationRoot, string stageRoot,
         CloudArchiveManifest manifest, string? backupBase = null)
     {
+        lock (ConfigurationFile.SyncRoot)
+            ApplyVerifiedCore(destinationRoot, stageRoot, manifest, backupBase);
+    }
+
+    private static void ApplyVerifiedCore(string destinationRoot, string stageRoot,
+        CloudArchiveManifest manifest, string? backupBase)
+    {
         var originals = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in FlatFiles)
             if (File.Exists(Path.Combine(destinationRoot, name))) originals.Add(name);
@@ -329,6 +342,7 @@ public static class CloudConfigurationArchive
         var rollback = Path.Combine(Path.GetTempPath(), "kpc-cloud-rollback-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(rollback);
         var changed = new List<string>();
+        bool rollbackFailed = false;
         try
         {
             foreach (var name in originals)
@@ -336,30 +350,28 @@ public static class CloudConfigurationArchive
                 var source = Path.Combine(destinationRoot, name.Replace('/', Path.DirectorySeparatorChar));
                 CheckFile(source);
                 var target = Path.Combine(rollback, name.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(source, target);
+                ConfigurationFile.Write(target, ConfigurationFile.ReadAllBytes(source, (int)MaxFileBytes), overwrite: false);
             }
             foreach (var name in touched)
             {
                 var target = Path.Combine(destinationRoot, name.Replace('/', Path.DirectorySeparatorChar));
-                changed.Add(name);
                 if (newNames.Contains(name))
                 {
                     var staged = Path.Combine(stageRoot, name.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Copy(staged, target, overwrite: true);
+                    ConfigurationFile.Write(target, ConfigurationFile.ReadAllBytes(staged, (int)MaxFileBytes));
                 }
-                else if (File.Exists(target)) File.Delete(target);
+                else ConfigurationFile.Delete(target);
+                changed.Add(name);
             }
             var ui = JsonSerializer.Deserialize(
                 File.ReadAllBytes(Path.Combine(stageRoot, "portable-ui.json")),
                 CloudArchiveJsonContext.Default.CloudPortableUi)!;
             var store = new UiSettingsStore(destinationRoot);
-            var current = store.Load();
+            var current = store.LoadForCloud();
             current.Language = ui.Language;
             current.Theme = ui.Theme;
-            changed.Add("ui-shell.json");
             store.Save(current);
+            changed.Add("ui-shell.json");
         }
         catch
         {
@@ -368,14 +380,22 @@ public static class CloudConfigurationArchive
                 var name = changed[i];
                 var target = Path.Combine(destinationRoot, name.Replace('/', Path.DirectorySeparatorChar));
                 var saved = Path.Combine(rollback, name.Replace('/', Path.DirectorySeparatorChar));
-                if (originals.Contains(name)) File.Copy(saved, target, overwrite: true);
-                else if (File.Exists(target)) File.Delete(target);
+                try
+                {
+                    if (originals.Contains(name)) ConfigurationFile.Write(target, ConfigurationFile.ReadAllBytes(saved, (int)MaxFileBytes));
+                    else ConfigurationFile.Delete(target);
+                }
+                catch (Exception ex)
+                {
+                    rollbackFailed = true;
+                    CloudSyncDiagnostics.Record("cloud-rollback", ex);
+                }
             }
             throw;
         }
         finally
         {
-            if (Directory.Exists(rollback)) Directory.Delete(rollback, recursive: true);
+            if (!rollbackFailed && Directory.Exists(rollback)) Directory.Delete(rollback, recursive: true);
         }
     }
 }

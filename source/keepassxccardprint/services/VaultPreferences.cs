@@ -37,7 +37,7 @@ public static class PrivateUiState
             try
             {
                 if (new FileInfo(StateFile).Length > 2_000_000) return new();
-                var prefs = JsonSerializer.Deserialize(File.ReadAllBytes(StateFile), VaultJsonContext.Default.VaultPreferences);
+                var prefs = JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(StateFile, 2_000_000), VaultJsonContext.Default.VaultPreferences);
                 if (prefs is not null) return prefs;
             }
             catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
@@ -57,10 +57,7 @@ public static class PrivateUiState
             Selections = prefs.RememberSelection ? prefs.Selections : new()
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(safe, VaultJsonContext.Default.VaultPreferences);
-        Directory.CreateDirectory(Root);
-        var tmp = StateFile + ".tmp";
-        try { File.WriteAllBytes(tmp, bytes); File.Move(tmp, StateFile, true); }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        ConfigurationFile.Write(StateFile, bytes);
     }
 
     // Stable privacy-preserving selection tokens; raw KDBX paths are not persisted here.

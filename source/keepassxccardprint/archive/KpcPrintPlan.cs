@@ -12,12 +12,12 @@ internal readonly record struct KpcQrProfile(double SideMm, int MaxVersion, int 
 {
     private static readonly int[] Capacities = [11,20,32,46,60,74,86,108,130,151,177,203,241,258,292,322,364,394,442,482,509,565,611,661,715];
     internal const int DataOverhead = KpcPacketCodec.Overhead + KpcPacketCodec.DataHeaderSize;
-    internal static KpcQrProfile Resolve(double width, double height, double preferredSide = 50, int density=3)
+    internal static KpcQrProfile Resolve(double width, double height, double preferredSide = 50, int density=3, double padding=2, double verticalReserve=28)
     {
         KpcLimits.Require(double.IsFinite(width) && double.IsFinite(height) && double.IsFinite(preferredSide) &&
             width is >= 35 and <= 205 && height is >= 45 and <= 292 && preferredSide is >= 30 and <= 50, KpcError.Invalid);
-        // Two millimetres lateral margins, 14 mm header and footer on both ends.
-        double side = Math.Min(preferredSide, Math.Min(width - 4, height - 28));
+        KpcLimits.Require(double.IsFinite(padding) && padding>=2 && double.IsFinite(verticalReserve) && verticalReserve>=28,KpcError.Invalid);
+        double side = Math.Min(preferredSide, Math.Min(width - 2*padding, height - verticalReserve));
         var chosen=QrDensityProfiles.Get(density);
         int version = chosen.MaxVersion;
         while (version > 0 && side / Modules(version) + 1e-10 < chosen.ModuleMm) version--;
@@ -67,13 +67,19 @@ internal sealed class KpcPrintedSide : IDisposable
     internal double MinModuleMm { get; }
     internal QrCalibrationSpec? Calibration { get; }
     internal string Label { get; private set; }
+    internal string[] Captions { get; private set; } = [];
+    internal VaultRecord? HeaderRecord { get; private set; }
+    internal bool Anonymized { get; }
     internal string VisualId => ShortId(CardId);
     internal static string ShortId(Guid id) => id.ToString("N")[..8].ToUpperInvariant().Insert(4,"-");
 
     internal KpcPrintedSide(Guid cardId, KpcSide side, KpcDataHeader header, ReadOnlySpan<byte> fragment,
-        KpcQrProfile profile, string label)
+        KpcQrProfile profile, string label, string[]? captions=null, VaultRecord? headerRecord=null, bool anonymized=false)
     {
         CardId = cardId; Side = side; Header = header; Label = label; QrSideMm = profile.SideMm; MinModuleMm=profile.MinModuleMm;
+        Captions=anonymized?[]:captions??[];
+        HeaderRecord=anonymized?null:headerRecord; Anonymized=anonymized;
+        if(anonymized)Label=ShortId(header.RecordId);
         var bytes = KpcPacketCodec.Data(cardId, side, header, fragment);
         try
         {
@@ -140,7 +146,7 @@ internal sealed class KpcPrintedSide : IDisposable
         lock (_gate)
         {
             if (_modules is not null) CryptographicOperations.ZeroMemory(_modules);
-            _modules = null; Label = "";
+            _modules = null; Label = ""; Captions=[]; HeaderRecord=null;
         }
     }
 }
@@ -184,7 +190,7 @@ internal sealed class KpcPrintPlan : IDisposable
 
     internal static KpcPrintPlan Build(ArchiveDatabase source, KpcSourceIdentity identity,
         IReadOnlyList<KpcPrintRequest> requests, KpcPrintOptions options, KpcQrProfile profile,
-        KpcEncryptionContext? encryption, CancellationToken token=default)
+        KpcEncryptionContext? encryption, CancellationToken token=default, CardAppearance? appearance=null)
     {
         KpcLimits.Require(options.Encrypted == (encryption is not null) && (!options.Anonymize || options.Encrypted), KpcError.Selection);
         KpcLimits.Require(requests.Count is > 0 and <= MaxSides && requests.Select(r=>r.EntryId).Distinct().Count()==requests.Count,KpcError.Selection);
@@ -194,14 +200,9 @@ internal sealed class KpcPrintPlan : IDisposable
         {
             token.ThrowIfCancellationRequested();
             using var revision = KpcArchiveCore.Create(source,identity,request.EntryId,request.Selection,encryption,token);
-            var entry = identity.Find(source,request.EntryId,token).Entry;
-            string title = options.Anonymize ? KpcPrintedSide.ShortId(revision.RecordId) :
-                entry.Fields.FirstOrDefault(f=>f.Name=="Title")?.Value ?? "";
-            // Titles may contain controls or bidi formatting. Never allow them to
-            // masquerade as the mandatory identity/footer. Preserve source in CBOR.
-            title = CleanLabel(title);
-            if(string.IsNullOrWhiteSpace(title))title=KpcPrintedSide.ShortId(revision.RecordId);
-            builder.Add(revision,title,token);
+            var (entry,path) = identity.Find(source,request.EntryId,token);
+            var heading=ArchiveTemplateStyle.HeaderRecord(source,entry,path,request.Selection,options.Anonymize,revision.RecordId);
+            builder.Add(revision,heading.Title,token,ArchiveTemplateStyle.Captions(appearance,options.Anonymize,entry,path,request.Selection),heading,options.Anonymize);
             var envelope=KpcEnvelope.Inspect(revision.Bytes);
             var metadata=new VaultMetaRevision(1,identity.DatabaseId,revision.RevisionId,request.EntryId,revision.RecordId,envelope.Encrypted,options.Anonymize);
             var passport=new VaultMetaPassport(1,identity.DatabaseId,revision.RevisionId,(int)request.Selection.Mode,(int)request.Selection.Flags,
@@ -232,7 +233,7 @@ internal sealed class KpcPrintPlan : IDisposable
         private readonly HashSet<string> _shortIds=new(StringComparer.Ordinal);
         private KpcPrintedSide? _pending;
         private bool _finished;
-        internal void Add(KpcRevision revision,string title,CancellationToken token=default)
+        internal void Add(KpcRevision revision,string title,CancellationToken token=default,string[]? captions=null,VaultRecord? heading=null,bool anonymized=false)
         {
             KpcLimits.Require(!_finished && _revisions.Add(revision.RevisionId),KpcError.Identity);
             int length=revision.Bytes.Length;
@@ -252,7 +253,7 @@ internal sealed class KpcPrintPlan : IDisposable
                 }
                 else { card=_pending.CardId;face=KpcSide.B; }
                 var header=new KpcDataHeader(revision.RecordId,revision.RevisionId,length,range.Offset,i,count);
-                var side=new KpcPrintedSide(card,face,header,revision.Bytes.Span.Slice(range.Offset,range.Length),profile,title);
+                var side=new KpcPrintedSide(card,face,header,revision.Bytes.Span.Slice(range.Offset,range.Length),profile,title,captions,heading,anonymized);
                 _sides.Add(side);
                 if(_pending is null) { _pending=side;if(!duplex)Flush(); }
                 else { _cards.Add(ToCard(_pending,side));_pending=null; }

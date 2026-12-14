@@ -61,8 +61,8 @@ public partial class MainWindow
         panel.IsVisible = true;
     }
 
-    // Called only after the ordinary unsaved-template decision. Stop polling,
-    // flush UI debounce, save portable state once and then await verified data.
+    // Save the actual local state first. Cloud validation/transport failures are
+    // a separate decision and must never be reported as failed local writes.
     private async Task<bool> PrepareCloudExitAsync()
     {
         if (SettingsLocation.Mode != ConfigurationStorage.Cloud) return true;
@@ -70,34 +70,79 @@ public partial class MainWindow
         if (_cloudExitPreparing) return false;
         _cloudExitPreparing = true;
         _cloudWasStarted = _cloudSync.IsStarted;
-        _cloudSync.Stop();
         try
         {
+            _cloudSync.Stop();
             _preferencesSaveTimer.Stop();
-            _vm.SaveVaultPreferences();
-            _vm.SaveCardAppearance(throwOnFailure: true);
-            CaptureLayout();
-            _store.Save(_settings); // unlike ordinary debounced Persist(), do not swallow I/O failure
-            if (_cloudSync.HasUnconfirmedChanges() || _cloudSync.Activity.Stage is "Uploading" or "Downloading" or "Verifying")
+            while (true)
+            {
+                string stage = "vault-state.json";
+                try
+                {
+                    // No awaits under the snapshot lock. In-flight transfers may
+                    // finish, but cannot observe our intermediate local state.
+                    lock (ConfigurationFile.SyncRoot)
+                    {
+                        _vm.SaveVaultPreferences(throwOnFailure: true);
+                        stage = "appearance.json / appearance-template-source.json";
+                        _vm.SaveCardAppearance(throwOnFailure: true);
+                        stage = "ui-shell.json";
+                        CaptureLayout();
+                        _store.Save(_settings);
+                    }
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    CloudSyncDiagnostics.Record("exit-local-save", ex);
+                    // Show only fixed file names and safe exception metadata.
+                    string reason = ex is UnauthorizedAccessException
+                        ? CloudL("Windows отказала в доступе при сохранении. Возможна блокировка файла другой операцией.",
+                            "Windows відмовила в доступі під час збереження. Можливе блокування файла іншою операцією.",
+                            "Windows denied access while saving. Another operation may be holding the file.")
+                        : CloudL("Не удалось завершить запись настроек.", "Не вдалося завершити запис налаштувань.",
+                            "Could not complete writing settings.");
+                    bool retry = await AppConfirmations.AskAsync(this,
+                        CloudL("Не удалось сохранить настройки", "Не вдалося зберегти налаштування", "Settings save failed"),
+                        stage + " · " + $"0x{ex.HResult:X8}\n" + reason + "\n" +
+                        CloudL("Повторите сохранение или отмените выход. Прежние файлы не удаляются.",
+                            "Повторіть збереження або скасуйте вихід. Попередні файли не видаляються.",
+                            "Retry saving or cancel exit. Existing files are not deleted."),
+                        CloudL("Повторить", "Повторити", "Retry"), actionIcon: "reset",
+                        cancelText: CloudL("Отменить выход", "Скасувати вихід", "Cancel exit"));
+                    if (!retry) return false;
+                }
+            }
+            bool needsSync;
+            try
+            {
+                needsSync = _cloudSync.HasUnconfirmedChanges() ||
+                    _cloudSync.Activity.Stage is "Uploading" or "Downloading" or "Verifying";
+            }
+            catch (Exception ex)
+            {
+                // A snapshot/validation failure is retried by the cloud dialog,
+                // which permits a conscious exit with the saved local copy.
+                CloudSyncDiagnostics.Record("exit-cloud-check", ex);
+                needsSync = true;
+            }
+            if (needsSync)
             {
                 var result = await new CloudExitDialog(_cloudSync, _settings.Language).RunAsync(this);
                 if (result == CloudExitChoice.Cancel) return false;
-                // A successful dialog result is based on the actual journal and
-                // local signature, not on a timer or an earlier status message.
             }
             _cloudExitPrepared = true;
             return true;
         }
         catch (Exception ex)
         {
-            CloudSyncDiagnostics.Record("exit-local-save", ex);
+            CloudSyncDiagnostics.Record("exit-cloud-prepare", ex);
             await AppConfirmations.AskAsync(this,
-                CloudL("Не удалось сохранить локально", "Не вдалося зберегти локально", "Local save failed"),
-                CloudL("Выход отменён. Проверьте доступ к локальному кэшу и повторите сохранение.",
-                    "Вихід скасовано. Перевірте доступ до локального кешу та повторіть збереження.",
-                    "Exit cancelled. Check access to the local cache and try saving again."),
-                CloudL("Понятно", "Зрозуміло", "OK"), actionIcon: "warning",
-                cancelText: CloudL("Закрыть", "Закрити", "Close"));
+                CloudL("Не удалось завершить выход", "Не вдалося завершити вихід", "Exit preparation failed"),
+                CloudL("Выход отменён. Подробности в cloud-sync-errors.log.",
+                    "Вихід скасовано. Подробиці у cloud-sync-errors.log.",
+                    "Exit cancelled. See cloud-sync-errors.log for details."),
+                CloudL("Понятно", "Зрозуміло", "OK"), cancelText: CloudL("Отмена", "Скасувати", "Cancel"));
             return false;
         }
         finally

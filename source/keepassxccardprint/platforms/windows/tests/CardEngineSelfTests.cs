@@ -347,6 +347,7 @@ internal static class CardEngineSelfTests
         _testLog.Clear();
         try
         {
+            ConfigurationFileSelfTests.Run(Check);
             TestPasskeyQr();
             OtpQrMappingSelfTests.Run(Check);
             PaginationSelfTests.Run(Check);
@@ -372,7 +373,7 @@ internal static class CardEngineSelfTests
                   navigation.TemplateRepresentationMode == "archive" && navigation.StandardTemplateSection == "mapping" &&
                   navigation.ArchiveTemplateSection == "archive-parity" && navigation.PrintRepresentationMode == PrintRepresentation.Standard,
                 "workspace choices remain independent and normalization is idempotent");
-            Check(TemplateEditorLayout.ArchiveSections.Length == 7 && TemplateEditorLayout.Sections.Length == 10 &&
+            Check(TemplateEditorLayout.ArchiveSections.Length == 10 && TemplateEditorLayout.Sections.Length == 10 &&
                   WorkspaceNavigation.NormalizeSection("mapping",true) == "archive-general" &&
                   WorkspaceNavigation.NormalizeSection("archive-parity",false) == "general", "separate stable template navigation schemas");
             Check(PrintRepresentation.Normalize(null)==PrintRepresentation.Standard &&
@@ -452,6 +453,12 @@ internal static class CardEngineSelfTests
                 "preview P95 handles one collected sample");
             var demo = DemoVaultFactory.Create();
             var nextDemo = DemoVaultFactory.Create();
+            Check(demo.Archive is not null && demo.Archive.RootUuid==demo.RootUuid && nextDemo.Archive is not null,
+                "existing DEMO corpus has an archive source for the same root");
+            using(var demoIdentity=KeePassXCCardPrint.Archive.KpcSourceIdentity.New(demo.Archive!))
+                Check(demo.Records.All(r=>demoIdentity.Find(demo.Archive!,r.Uuid,CancellationToken.None).Entry.Fields.Any(f=>f.Name=="Title" && f.Value==r.Title)),
+                    "all DEMO records resolve through the real archive source");
+            demo.ReleaseArchive(); nextDemo.ReleaseArchive();
             Check(demo.RootUuid != Guid.Empty && demo.RootUuid != nextDemo.RootUuid,
                 "demo uses a fresh in-memory database identity each time");
             Check(demo.Records.Count == 40 && demo.GroupCount >= 9 &&
@@ -661,23 +668,29 @@ internal static class CardEngineSelfTests
 
             var settings=Defaults();
             var appearanceFields=AppearanceDescriptor.Create(settings);
-            Check(appearanceFields.Count==197,"all 197 editable appearance parameters");
+            Check(appearanceFields.Count==204,"all 204 editable appearance parameters");
             var archiveModel=new CardAppearance();
             var archiveFields=AppearanceDescriptor.Create(archiveModel).ToDictionary(f=>f.Key,StringComparer.Ordinal);
             var archiveCases=new (string Key,double Default,double Min,double Max,double Sample,Func<CardAppearance,double> Read)[]
             {
-                ("archive_width_mm",54,35,205,60,a=>a.ArchiveWidthMm),
-                ("archive_height_mm",85.6,45,292,90.5,a=>a.ArchiveHeightMm),
-                ("archive_qr_size_mm",50,30,50,45,a=>a.ArchiveQrSizeMm),
-                ("archive_title_size_pt",9.5,6,12,10.5,a=>a.ArchiveTitleSizePt)
+                ("archive_qr_size_mm",50,30,50,45,a=>a.ArchiveQrSizeMm)
             };
             var archiveKeys=archiveCases.Select(c=>c.Key).ToArray();
             foreach(var section in TemplateEditorLayout.ArchiveSections)
             {
-                var groups=TemplateEditorLayout.GroupsForSection(section.Id).ToArray();
-                bool editable=section.Id is "archive-general" or "archive-data" or "archive-printing";
-                Check(editable ? groups.Length==2 && groups.SelectMany(g=>g.Keys).SequenceEqual(archiveKeys)
-                               : groups.Length==0, "archive shared editor groups: "+section.Id);
+                var groups=TemplateEditorLayout.GroupsForSection(section.Id,true).ToArray();
+                bool editable=section.Id is "archive-general" or "header" or "footer" or "background" or "archive-content" or "archive-data" or "archive-printing";
+                var expectedArchiveSectionKeys=section.Id switch
+                {
+                    "archive-general" => "width_mm height_mm padding_mm density style frame frame_width_pt corner_radius_mm frame_color".Split(' '),
+                    "header" or "footer" => TemplateEditorLayout.GroupsForSection(section.Id).SelectMany(g=>g.Keys).ToArray(),
+                    "background" => TemplateEditorLayout.GroupsForSection("background").Where(g=>g.Id!="empty-background").SelectMany(g=>g.Keys).ToArray(),
+                    "archive-content" => "archive_scope archive_field_names archive_attachments archive_history archive_custom_icons".Split(' '),
+                    "archive-data" => "archive_qr_size_mm archive_show_qr_info archive_show_username archive_show_url archive_show_modified label_font label_size_pt label_weight".Split(' '),
+                    "archive-printing" => "archive_one_record duplex_enabled crop_marks cut_guide_mode cut_cross_size_mm cut_cross_width_pt duplex_flip duplex_back_offset_x_mm duplex_back_offset_y_mm".Split(' '),
+                    _ => Array.Empty<string>()
+                };
+                Check(groups.SelectMany(g=>g.Keys).SequenceEqual(expectedArchiveSectionKeys),"archive shared editor groups: "+section.Id);
                 if (!editable)
                 {
                     var notice=new TemplateEditorGroup(section.Id,section.En,Array.Empty<AppearanceField>()) { Help="Information" };
@@ -686,6 +699,7 @@ internal static class CardEngineSelfTests
                           "archive deferred section notice: "+section.Id);
                 }
             }
+            ArchiveTemplateSelfTests.Run(Check);
             var archiveInfo=new TemplateEditorGroup("archive-info","Information",Array.Empty<AppearanceField>()) { Help="Information" };
             Check(archiveInfo.IsVisible && !archiveInfo.HasFields && archiveInfo.HasHelp &&
                   archiveInfo.HasArchiveHelp && !archiveInfo.IsPrintPermissionGroup &&
@@ -712,7 +726,8 @@ internal static class CardEngineSelfTests
             {
                 var field=archiveFields[item.Key];
                 Check(field.IsNumeric && !field.IsInteger && item.Read(archiveModel)==item.Default,"archive descriptor default: "+item.Key);
-                Check(TemplateEditorLayout.Groups.Single(g=>g.Keys.Contains(item.Key)).SectionId=="archive-general","archive group ownership: "+item.Key);
+                var archiveFieldOwner=TemplateEditorLayout.Groups.Single(g=>g.Keys.Contains(item.Key));
+                Check(archiveFieldOwner.SectionId=="archive-data" && archiveFieldOwner.Id=="archive-geometry","archive group ownership: "+item.Key);
                 field.TextValue="-1000";
                 Check(item.Read(archiveModel)==item.Min,"archive descriptor lower bound: "+item.Key);
                 field.Nudge(-1);
@@ -730,14 +745,59 @@ internal static class CardEngineSelfTests
                 field.TextValue=item.Sample.ToString(System.Globalization.CultureInfo.InvariantCulture).Replace('.',',');
                 Check(item.Read(archiveModel)==item.Sample,"archive decimal input: "+item.Key);
             }
+            // Exercise the actual text-box binding, not the immediate programmatic setter.
+            var numericModel=new CardAppearance();
+            var numericFields=AppearanceDescriptor.Create(numericModel).ToDictionary(f=>f.Key,StringComparer.Ordinal);
+            var widthDraft=numericFields["archive_qr_size_mm"];
+            int numericChanges=0, editorEchoes=0;
+            widthDraft.ValueChanged+=(_,_)=>numericChanges++;
+            widthDraft.PropertyChanged+=(_,e)=> { if(e.PropertyName==nameof(AppearanceField.EditorText)) editorEchoes++; };
+            widthDraft.EditorText="";
+            Check(widthDraft.HasNumericDraft && widthDraft.NumericDraftInvalid && !widthDraft.ApplyNumericDraft(false) && numericModel.ArchiveQrSizeMm==50 && widthDraft.EditorText=="","empty numeric draft survives preview");
+            widthDraft.EditorText="6";
+            Check(widthDraft.NumericDraftInvalid && !widthDraft.ApplyNumericDraft(false) && numericModel.ArchiveQrSizeMm==50 && widthDraft.EditorText=="6","first digit below minimum is not clamped mid-input");
+            widthDraft.EditorText="43,";
+            Check(widthDraft.NumericDraftInvalid && !widthDraft.ApplyNumericDraft(false) && widthDraft.EditorText=="43,","unfinished decimal separator survives");
+            widthDraft.EditorText="43,5";
+            Check(!widthDraft.NumericDraftInvalid && widthDraft.ApplyNumericDraft(false) && numericModel.ArchiveQrSizeMm==43.5 && widthDraft.EditorText=="43,5" && numericChanges==1 && editorEchoes==0,"live preview applies without rewriting the typed text");
+            Check(widthDraft.ApplyNumericDraft(false) && numericChanges==1,"same draft does not rebuild preview repeatedly");
+            Check(widthDraft.ApplyNumericDraft(true) && !widthDraft.HasNumericDraft && widthDraft.EditorText=="43.5" && numericChanges==1,"commit canonicalizes once without duplicate model update");
+            widthDraft.EditorText="999";
+            Check(!widthDraft.ApplyNumericDraft(true) && widthDraft.NumericDraftInvalid && widthDraft.EditorText=="999" && numericModel.ArchiveQrSizeMm==43.5,"out-of-range commit retains last valid model and draft");
+            widthDraft.DiscardNumericDraft();
+            Check(widthDraft.EditorText=="43.5" && !widthDraft.HasNumericDraft,"Esc discards only the unapplied draft");
+            widthDraft.EditorText="44"; widthDraft.Nudge(1);
+            Check(numericModel.ArchiveQrSizeMm==44.1 && !widthDraft.HasNumericDraft,"spinner uses complete draft and applies immediately");
+            widthDraft.EditorText="NaN"; widthDraft.Nudge(-1);
+            Check(widthDraft.NumericDraftInvalid && numericModel.ArchiveQrSizeMm==44.1,"invalid draft is not replaced by a spinner step");
+            widthDraft.IsReadOnly=true; widthDraft.EditorText="45";
+            Check(!widthDraft.HasNumericDraft && numericModel.ArchiveQrSizeMm==44.1,"read-only transition drops pending draft and rejects edits");
+            var ordinaryDraft=numericFields["width_mm"];
+            ordinaryDraft.EditorText="6";
+            Check(ordinaryDraft.NumericDraftInvalid && !ordinaryDraft.ApplyNumericDraft(false) && numericModel.WidthMm==62,"ordinary width uses the layout engine bounds");
+            ordinaryDraft.EditorText="63";
+            Check(ordinaryDraft.ApplyNumericDraft(true) && numericModel.WidthMm==63,"ordinary numeric editor uses the same draft contract");
+            var automaticDraft=numericFields["header_height_mm"];
+            automaticDraft.TextValue="12"; automaticDraft.EditorText="0";
+            Check(automaticDraft.ApplyNumericDraft(false) && numericModel.HeaderHeightMm==12 && automaticDraft.ManualTextVisible,"typing zero cannot hide the numeric box before commit");
+            Check(automaticDraft.ApplyNumericDraft(true) && automaticDraft.AutomaticValue && !automaticDraft.ManualTextVisible,"explicit zero enables automatic mode");
+            var integerDraft=numericFields["footer_uuid_length"];
+            integerDraft.EditorText="12.5";
+            Check(integerDraft.NumericDraftInvalid && !integerDraft.ApplyNumericDraft(true) && numericModel.FooterUuidLength==12,"integer fields reject fractions without rewriting text");
+            integerDraft.DiscardNumericDraft();
+            var negativeDraft=numericFields["duplex_back_offset_x_mm"];
+            negativeDraft.EditorText="-";
+            Check(negativeDraft.NumericDraftInvalid && negativeDraft.EditorText=="-","minus sign is preserved");
+            negativeDraft.EditorText="-0,5";
+            Check(negativeDraft.ApplyNumericDraft(true) && numericModel.DuplexBackOffsetXMm==-.5,"negative decimal with comma commits");
             archiveModel.ApplicationQrDensity=5;
             var archiveJson=JsonSerializer.SerializeToUtf8Bytes(archiveModel,CardAppearanceJsonContext.Default.CardAppearance);
             var archiveRestored=JsonSerializer.Deserialize(archiveJson,CardAppearanceJsonContext.Default.CardAppearance)!;
             Check(archiveCases.All(c=>c.Read(archiveRestored)==c.Sample),"archive template JSON round trip");
             Check(archiveRestored.ApplicationQrDensity==0,"application QR preference is not part of the template JSON");
             var archiveOld=JsonSerializer.Deserialize("{}",CardAppearanceJsonContext.Default.CardAppearance)!;
-            Check(archiveCases.All(c=>c.Read(archiveOld)==c.Default),"old templates inherit archive geometry defaults");
-            Check(archiveRestored.WidthMm==archiveModel.WidthMm && archiveRestored.HeightMm==archiveModel.HeightMm,"archive geometry does not modify ordinary card geometry");
+            Check(archiveCases.All(c=>c.Read(archiveOld)==c.Default),"old templates inherit archive QR defaults");
+            Check(archiveRestored.WidthMm==archiveModel.WidthMm && archiveRestored.HeightMm==archiveModel.HeightMm,"archive QR setting does not modify common card geometry");
             var iconColorModel=Defaults();
             var iconColorFields=AppearanceDescriptor.Create(iconColorModel).ToDictionary(f=>f.Key,StringComparer.Ordinal);
             var iconSharedField=iconColorFields["palette_icon_color_mode"];
@@ -875,7 +935,7 @@ internal static class CardEngineSelfTests
             foreach (var field in appearanceFields) field.Relocalize("ru");
             TemplateEditorLayout.Validate(appearanceFields.Select(f=>f.Key));
             var ownership=TemplateEditorLayout.Groups.SelectMany(g=>g.Keys).ToArray();
-            Check(ownership.Length==197 && ownership.Distinct().Count()==197,"unified editor owns every setting exactly once");
+            Check(ownership.Length==204 && ownership.Distinct().Count()==204,"unified editor owns every setting exactly once");
             var navigationGlyphs=TemplateEditorLayout.Sections
                 .Select(s=>new TemplateEditorSection(s.Id,s.En).Glyph).ToArray();
             Check(navigationGlyphs.Length==10 && navigationGlyphs.Distinct().Count()==10,
@@ -1052,9 +1112,24 @@ internal static class CardEngineSelfTests
                 "vector icons have their own section");
             Check(appearanceFields.Single(f=>f.Key=="back_rules_style").Group=="Линии оборота",
                 "line controls have their own section");
-            Check(appearanceFields.All(f=>AppearanceDescriptions.Covers(f.Key) &&
-                  f.Description.Length>f.Label.Length+40 && f.Description.Contains('\n')),
-                  "every appearance parameter has a meaningful label tooltip");
+            var invalidAppearanceTooltips=appearanceFields.Where(f=>!AppearanceDescriptions.Covers(f.Key) ||
+                  f.Description.Length<=f.Label.Length+40 || !f.Description.Contains('\n')).Select(f=>f.Key).ToArray();
+            Check(invalidAppearanceTooltips.Length==0,
+                  "every appearance parameter has a meaningful label tooltip" +
+                  (invalidAppearanceTooltips.Length==0 ? "" : ": " + string.Join(", ",invalidAppearanceTooltips)));
+            foreach (var archiveHelpField in appearanceFields.Where(f=>f.Key.StartsWith("archive_",StringComparison.Ordinal)))
+            {
+                Check(AppearanceDescriptions.For(archiveHelpField.Key,archiveHelpField.Label)==archiveHelpField.Description,
+                      "archive tooltip registry and editor use the same Russian help: "+archiveHelpField.Key);
+                foreach (var archiveHelpLanguage in new[]{"uk","en"})
+                {
+                    archiveHelpField.Relocalize(archiveHelpLanguage);
+                    Check(archiveHelpField.Description.StartsWith(archiveHelpField.Label+"\n\n",StringComparison.Ordinal) &&
+                          archiveHelpField.Description.Length>archiveHelpField.Label.Length+40,
+                          "detailed localized archive tooltip: "+archiveHelpLanguage+"/"+archiveHelpField.Key);
+                }
+                archiveHelpField.Relocalize("ru");
+            }
             Check(appearanceFields.Where(f=>f.IsNumeric).All(f=>f.EditorWidth<=100) &&
                   appearanceFields.Where(f=>!f.IsNumeric && !f.IsColor).All(f=>f.EditorWidth>=180) &&
                   appearanceFields.Where(f=>f.IsColor).All(f=>f.EditorWidth>=130),
@@ -1070,9 +1145,9 @@ internal static class CardEngineSelfTests
             var serializedKeys = serializedAppearance.RootElement.EnumerateObject()
                 .Select(p => p.Name).ToArray();
             var keyNames = serializedKeys.ToHashSet(StringComparer.Ordinal);
-            Check(serializedKeys.Length == 197,
-                $"persisted appearance JSON has 197 properties (actual {serializedKeys.Length})");
-            Check(keyNames.Count==197,
+            Check(serializedKeys.Length == 204,
+                $"persisted appearance JSON has 204 properties (actual {serializedKeys.Length})");
+            Check(keyNames.Count==204,
                 $"original and new appearance keys (actual {keyNames.Count})");
             Check(appearanceFields.Select(f=>f.Key).Distinct(StringComparer.Ordinal).Count()==appearanceFields.Count,
                 "appearance editor has unique property keys");

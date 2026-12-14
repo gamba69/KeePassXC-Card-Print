@@ -203,7 +203,7 @@ internal static class HyphenationPackages
         string path = Path.Combine(root, ConfigName);
         if (!File.Exists(path)) return new(StringComparer.Ordinal);
         if (new FileInfo(path).Length > MaxBytes) throw new InvalidDataException("Invalid hyphenation configuration size.");
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+        using var doc = JsonDocument.Parse(ConfigurationFile.ReadAllBytes(path, (int)MaxBytes));
         return Parse(doc.RootElement);
     }
     internal static Dictionary<string, Pin> Parse(JsonElement json)
@@ -229,26 +229,20 @@ internal static class HyphenationPackages
     }
     private static void Save(string root, Dictionary<string, Pin> pins)
     {
-        Directory.CreateDirectory(root);
         var path = Path.Combine(root, ConfigName);
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new() { Indented = true }))
         {
-            using (var stream = File.Create(temp))
-            using (var writer = new Utf8JsonWriter(stream, new() { Indented = true }))
+            writer.WriteStartObject(); writer.WriteNumber("version", 1); writer.WriteStartObject("packages");
+            foreach (var (code, pin) in pins.OrderBy(x => x.Key, StringComparer.Ordinal))
             {
-                writer.WriteStartObject(); writer.WriteNumber("version", 1); writer.WriteStartObject("packages");
-                foreach (var (code, pin) in pins.OrderBy(x => x.Key, StringComparer.Ordinal))
-                {
-                    writer.WriteStartObject(code); writer.WriteString("revision", pin.Revision);
-                    writer.WriteString("pattern", pin.Pattern); writer.WriteString("exceptions", pin.Exceptions);
-                    writer.WriteString("source", pin.Source); writer.WriteEndObject();
-                }
-                writer.WriteEndObject(); writer.WriteEndObject();
+                writer.WriteStartObject(code); writer.WriteString("revision", pin.Revision);
+                writer.WriteString("pattern", pin.Pattern); writer.WriteString("exceptions", pin.Exceptions);
+                writer.WriteString("source", pin.Source); writer.WriteEndObject();
             }
-            File.Move(temp, path, true);
+            writer.WriteEndObject(); writer.WriteEndObject();
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        ConfigurationFile.Write(path, stream.ToArray());
     }
     internal static string ChoicesFor(string selected)
     {

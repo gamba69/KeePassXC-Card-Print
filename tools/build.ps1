@@ -1,5 +1,5 @@
 ﻿# Encoding: UTF-8 with BOM (required by Windows PowerShell 5.1 when script contains Cyrillic).
-param([ValidateSet('fast','release','clean')][string]$Mode = 'release')
+param([ValidateSet('dev','fast','release','clean')][string]$Mode = 'fast')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # Preserve UTF-8 compiler and self-test output in the foreground console.
@@ -8,17 +8,21 @@ $OutputEncoding = [Console]::OutputEncoding
 $ProgressPreference = 'SilentlyContinue'
 $buildLock = $null
 $nativeBuildDir = $null
+$buildSucceeded = $false
 $totalWatch = [Diagnostics.Stopwatch]::StartNew()
 try {
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'native-cache.ps1')
 . (Join-Path $PSScriptRoot 'native-components.ps1')
+. (Join-Path $PSScriptRoot 'build-modes.ps1')
 $buildLock = Enter-KpcBuildLock $root
 Assert-KpcBuildScripts $PSScriptRoot
-# CI must never accidentally run the fast path.
-if ($env:GITHUB_ACTIONS -eq 'true' -and $Mode -eq 'fast') { throw 'GitHub Actions must use release or clean mode.' }
-$runTests = $Mode -ne 'fast'
+# Only release/clean may run in CI; FAST also produces a local update package.
+Assert-KpcBuildModeContract
+$plan = Get-KpcBuildPlan $Mode
+if ($env:GITHUB_ACTIONS -eq 'true' -and -not $plan.Release) { throw 'GitHub Actions must use release or clean mode.' }
+$runTests = $plan.Release
 Write-Host "BUILD MODE: $Mode" -ForegroundColor Cyan
 if ($Mode -eq 'clean') {
     $phase = [Diagnostics.Stopwatch]::StartNew()
@@ -29,7 +33,6 @@ $phase = [Diagnostics.Stopwatch]::StartNew()
 # Check the checkout before restore, Native AOT compilation or release packaging.
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify_repository_privacy.ps1') -Root $root
 if ($LASTEXITCODE -ne 0) { throw 'Repository privacy validation failed.' }
-if ($runTests) {
 # All repository directories must have lowercase names. Check before any build
 # so Windows' case-insensitive filesystem does not hide portability regressions.
 # Generated directories and existing user configuration are excluded.
@@ -53,7 +56,6 @@ foreach ($directoryName in $sourceDirectoryRoots) {
     }
 }
 Write-Host '[PASS] lowercase source-tree directory naming.' -ForegroundColor Green
-}
 
 $sourceRoot = Join-Path $root 'source\keepassxccardprint'
 $nativeSource = Join-Path $sourceRoot 'platforms\windows\native\KpcXpsBridge.cpp'
@@ -66,21 +68,18 @@ if (-not (Test-Path -LiteralPath $nativeSource -PathType Leaf)) {
 }
 Write-Host '[PASS] native XPS bridge is isolated under platforms/windows/native.' -ForegroundColor Green
 $project = Join-Path $root 'source\keepassxccardprint\KeePassXCCardPrint.csproj'
-# Exactly two generated delivery locations at the repository root.
-# MSBuild and MSVC intermediates remain under the ignored source/obj tree.
-$publish = Join-Path $root 'publish'
+# Keep runnable outputs separate; FAST and RELEASE/CLEAN share the package directory.
+$publish = Join-Path $root $plan.Output
 $dist = Join-Path $root 'dist'
-# Prevent regressions to per-build folders, mutable latest-build pointers,
-# or release assets uploaded from the repository root.
+# Keep the release layout fixed; the local launcher only selects known outputs.
 $runSource = Get-Content -LiteralPath (Join-Path $root 'run.bat') -Raw -Encoding UTF8
 $releaseWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\draft-release.yml') -Raw -Encoding UTF8
-if ($runSource -notmatch 'publish\\KeePassXCCardPrint[.]exe' -or
-    $runSource -match 'latest-build|out\\' -or
+if ($runSource -notmatch 'run-local[.]ps1' -or
     $releaseWorkflow -notmatch 'dist/KeePassXCCardPrint-' -or
     $releaseWorkflow -match '(?m)^\s+KeePassXCCardPrint-\$\{\{ needs[.]preflight[.]outputs[.]version \}\}-win-x64[.]zip') {
-    throw 'OUTPUT LAYOUT CONTRACT: use publish/ for the application and dist/ for both release files.'
+    throw 'OUTPUT LAYOUT CONTRACT: local launcher and fixed publish/ and dist/ release paths are required.'
 }
-Write-Host '[PASS] build runner and GitHub release use publish/ and dist/.' -ForegroundColor Green
+Write-Host '[PASS] isolated local run outputs; GitHub release uses publish/ and dist/.' -ForegroundColor Green
 
 $projectText = Get-Content -LiteralPath $project -Raw -Encoding UTF8
 $versionMatch = [regex]::Match($projectText, '<Version>\s*([^<]+)\s*</Version>')
@@ -89,7 +88,6 @@ $sourceVersion = $versionMatch.Groups[1].Value.Trim()
 Write-Host "BUILD SOURCE: $sourceVersion" -ForegroundColor Cyan
 Write-Host "SOURCE ROOT: $root" -ForegroundColor Cyan
 if ($sourceVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid application version.' }
-if ($runTests) {
 # Build contract checks for the current source tree.
 $programText = Get-Content -LiteralPath (Join-Path $sourceRoot 'platforms\windows\Program.cs') -Raw -Encoding UTF8
 $xpsCanvasText = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\platforms\windows\printing\XpsCardCanvas.cs') -Raw -Encoding UTF8
@@ -1190,9 +1188,6 @@ if ($aboutViewSource -match '\bclipboard\.SetTextAsync\s*\(' -and
     throw 'AVALONIA 12 CLIPBOARD: AboutView must import Avalonia.Input.Platform for SetTextAsync.'
 }
 Write-Host '[PASS] Avalonia 12 clipboard extension import.' -ForegroundColor Green
-} else {
-    Write-Host '[SKIP] Functional source-contract checks (fast build).'
-}
 Add-KpcTiming 'Source / privacy checks' 'PASS' $phase
 $phase = [Diagnostics.Stopwatch]::StartNew()
 
@@ -1255,15 +1250,25 @@ $nativeBuildDir = Join-Path (Join-Path $cacheRoot 'w') ([Guid]::NewGuid().ToStri
 New-KpcDirectory $nativeBuildDir
 $nativeDll = Join-Path $nativeBuildDir 'KpcXpsBridge.dll'
 $specs = @(Get-KpcNativeSpecs $root)
-Write-Host "Security preflight: resolving Native AOT package with .NET SDK $sdk ..."
-& dotnet restore $project -r win-x64 '-p:PublishAot=true' '-p:SelfContained=true' '-p:Configuration=Release'
+if ($runTests) { Assert-KpcBuildLaunchContract (Join-Path $nativeBuildDir 'launch-contract') }
+# Restore only the graph that will be used. The SDK/NuGet safety checks stay on.
+$devArtifacts = Join-Path $cacheRoot 'managed-dev'
+if ($plan.Managed) {
+    Write-Host "Security preflight: resolving managed dependencies with .NET SDK $sdk ..."
+    & dotnet restore $project -r win-x64 --artifacts-path $devArtifacts '-p:PublishAot=false' '-p:PublishTrimmed=false' '-p:SelfContained=true' '-p:Configuration=Release'
+    $assetsPath = Join-Path $devArtifacts 'obj\KeePassXCCardPrint\project.assets.json'
+} else {
+    Write-Host "Security preflight: resolving Native AOT package with .NET SDK $sdk ..."
+    & dotnet restore $project -r win-x64 '-p:PublishAot=true' '-p:SelfContained=true' '-p:Configuration=Release'
+    $assetsPath = Join-Path (Split-Path -Parent $project) 'obj\project.assets.json'
+}
 if ($LASTEXITCODE -ne 0) { throw 'NuGet restore / security preflight failed.' }
-$assetsPath = Join-Path (Split-Path -Parent $project) 'obj\project.assets.json'
 if (-not (Test-Path -LiteralPath $assetsPath -PathType Leaf)) {
     throw 'Security preflight: NuGet restore did not create project.assets.json.'
 }
 $assets = Get-Content -LiteralPath $assetsPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $resolved = @($assets.libraries.PSObject.Properties.Name)
+if (-not $plan.Managed) {
 $ilcPackages = @($resolved | Where-Object { $_ -match '^Microsoft\.DotNet\.ILCompiler/' })
 if ($ilcPackages.Count -ne 1) {
     throw ('SECURITY: unable to verify selected Native AOT compiler (found: ' +
@@ -1276,21 +1281,29 @@ if ($ilcVersion.Major -ne 10 -or $ilcVersion -lt [Version]'10.0.14') {
     throw "SECURITY: selected Microsoft.DotNet.ILCompiler $ilcVersionString is vulnerable or unsupported (CVE-2026-111497). Update .NET 10 SDK to 10.0.114 or 10.0.403 (or newer patched) and rebuild: https://dotnet.microsoft.com/download/dotnet/10.0"
 }
 Write-Host "Security OK: Microsoft.DotNet.ILCompiler $ilcVersionString (patched; SDK $sdk)." -ForegroundColor Green
+} else {
+    Write-Host '[INFO] Native AOT compiler check is not applicable to the managed DEV graph.'
+}
 Add-KpcTiming 'SDK / fonts / NuGet restore' 'PASS' $phase
 $phase = [Diagnostics.Stopwatch]::StartNew()
 
-# Each build replaces the single publish directory and its distribution files.
-# Never delete local portable settings, including settings accidentally created
-# inside publish by running the executable outside its development tree.
-if (Test-Path -LiteralPath (Join-Path $publish 'data')) {
-    throw 'SAFETY: publish/data contains local application state. Move/back it up outside publish before rebuilding.'
+# Validate the selected output before invalidating its previous completion marker.
+# DEV reuses its build output; FAST/RELEASE get fresh delivery trees.
+[void](Get-KpcTreeBytes $publish -ProtectUserData)
+if ($plan.Package) { [void](Get-KpcTreeBytes $dist -ProtectUserData) }
+Clear-KpcBuildReady $root $plan.Key
+if (-not $plan.Managed) {
+    [void](Remove-KpcGeneratedDirectory $publish -ProtectUserData)
 }
-foreach ($generated in @($publish, $dist)) {
-    [void](Remove-KpcGeneratedDirectory $generated -ProtectUserData)
-    New-KpcDirectory $generated
+New-KpcDirectory $publish
+if ($plan.Package) {
+    # Retain the previous distribution until the new ZIP passes every package check.
+    Write-Host '[INFO] Previous dist/ retained until the new package is verified.'
+} else {
+    Write-Host '[INFO] Release publish/ and dist/ are unchanged in managed DEV mode.'
 }
-Write-Host '[PASS] clean publish/ and dist/ output directories.' -ForegroundColor Green
-Add-KpcTiming 'Delivery directory cleanup' 'DONE' $phase
+Write-Host "[PASS] selected output directory: $publish" -ForegroundColor Green
+Add-KpcTiming 'Delivery directory preparation' 'DONE' $phase
 
 # The per-invocation work area and monitor were initialized before restore.
 $phase = [Diagnostics.Stopwatch]::StartNew()
@@ -1329,7 +1342,7 @@ $managedFonts = Join-Path $managedDir 'fonts'
 New-Item -Path $managedFonts -ItemType Directory -Force | Out-Null
 foreach ($name in (Get-Content -LiteralPath (Join-Path $fontDirectory 'PORTABLE_FONT_FILES.txt') -Encoding ASCII)) {
     if (-not [string]::IsNullOrWhiteSpace($name)) {
-        Copy-Item -LiteralPath (Join-Path $fontDirectory $name) -Destination $managedFonts -Force
+        Copy-KpcFileIfChanged (Join-Path $fontDirectory $name) (Join-Path $managedFonts $name)
     }
 }
 $pretestLog = Join-Path $managedDir 'layout-pre-aot-selftest.txt'
@@ -1389,10 +1402,16 @@ if ($null -ne $publishWorker) {
 Add-KpcTiming 'Pre-publish validation (including overlapping work)' 'PASS' $phase
 } else {
     $publishWorker = $null
-    Write-Host '[SKIP] Pre-publish smoke tests and regressions (fast build).'
+    Write-Host '[SKIP] Pre-publish smoke tests and regressions (local build).'
     Add-KpcTiming 'Pre-publish smoke tests and regressions (Managed / Native AOT)' 'SKIPPED' $phase
 }
-if ($null -eq $publishWorker) {
+if ($plan.Managed) {
+    $phase = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "Application managed DEV build: $publish"
+    & dotnet build $project -c Release -r win-x64 --self-contained true --artifacts-path $devArtifacts --no-restore -o $publish '-p:PublishAot=false' '-p:PublishTrimmed=false'
+    if ($LASTEXITCODE -ne 0) { throw 'Managed DEV build failed.' }
+    Add-KpcTiming 'Managed DEV build' 'BUILT' $phase
+} elseif ($null -eq $publishWorker) {
     $phase = [Diagnostics.Stopwatch]::StartNew()
     Write-Host "Application Native AOT publish: $publish"
     & dotnet publish $project -c Release -r win-x64 --self-contained true '-p:PublishAot=true' --no-restore -o $publish
@@ -1401,7 +1420,7 @@ if ($null -eq $publishWorker) {
 }
 $phase = [Diagnostics.Stopwatch]::StartNew()
 # The library is standalone and AOT-safe: only Windows SDK / MSVC runtime.
-Copy-Item -LiteralPath $nativeDll -Destination (Join-Path $publish 'KpcXpsBridge.dll') -Force
+Copy-KpcFileIfChanged $nativeDll (Join-Path $publish 'KpcXpsBridge.dll')
 if (-not (Test-Path -LiteralPath (Join-Path $publish 'KpcXpsBridge.dll'))) {
     throw 'Native XPS printer bridge is missing from the published distribution.'
 }
@@ -1409,7 +1428,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $publish 'KpcXpsBridge.dll'))) {
 # Verify selected Windows runtime versions before attempting to use the published binary.
 # Avalonia.Skia 12.1.x permits SkiaSharp >= 3.x; this application deliberately
 # resolves SkiaSharp 4.x and must not accidentally package a 3.x native DLL.
-$assetsPath = Join-Path (Split-Path -Parent $project) 'obj\project.assets.json'
 if (-not (Test-Path -LiteralPath $assetsPath)) { throw 'NuGet restore assets were not produced.' }
 $assets = Get-Content -LiteralPath $assetsPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $resolved = @($assets.libraries.PSObject.Properties.Name)
@@ -1455,10 +1473,10 @@ if ($otherPlatform.Count -gt 0) {
 Write-Host '[PASS] Windows renderer: SkiaSharp 4.154.0 + HarfBuzzSharp 14.2.1.400 (Avalonia 12.1.5).' -ForegroundColor Green
 $exe = Join-Path $publish 'KeePassXCCardPrint.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-    throw 'Native AOT publish did not produce KeePassXCCardPrint.exe.'
+    throw 'Application build did not produce KeePassXCCardPrint.exe.'
 }
 
-# Bundle portable fallback fonts beside each AOT EXE, without Windows UI font copies.
+# Bundle portable fallback fonts beside every runnable output.
 $publishedFonts = Join-Path $publish 'fonts'
 New-Item -ItemType Directory -Path $publishedFonts -Force | Out-Null
 $fontManifest = Join-Path $fontDirectory 'PORTABLE_FONT_FILES.txt'
@@ -1469,7 +1487,7 @@ foreach ($name in $fontNames) {
     if ($name -notmatch '^[A-Za-z0-9_-]+\.ttf$') { throw "Invalid font manifest entry: $name" }
     $source = Join-Path $fontDirectory $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing font: $name" }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $publishedFonts $name) -Force
+    Copy-KpcFileIfChanged $source (Join-Path $publishedFonts $name)
 }
 # Publish exactly the licenses corresponding to current bundled fonts.
 # Copy only the licenses declared by the current font manifest.
@@ -1484,10 +1502,21 @@ foreach ($name in $licenseNames) {
     if ($name -notmatch '^[A-Za-z0-9_-]+\.txt$') { throw "Invalid license manifest entry: $name" }
     $source = Join-Path (Join-Path $fontDirectory 'licenses') $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing font license: $name" }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $publishedLicenses $name) -Force
+    Copy-KpcFileIfChanged $source (Join-Path $publishedLicenses $name)
 }
 
-Add-KpcTiming 'Runtime / fonts / XPS deployment' 'PASS' $phase
+# Local builds must deploy both native bridges, even though they do not run the release tests.
+Copy-KpcFileIfChanged (Join-Path $nativeBuildDir 'KpcVideoBridge.dll') (Join-Path $publish 'KpcVideoBridge.dll')
+Add-KpcTiming 'Runtime / fonts / native bridges deployment' 'PASS' $phase
+if (-not $plan.Package) {
+    Set-KpcBuildReady $root $plan.Key $sourceVersion
+    $buildSucceeded = $true
+    Write-Host '[PASS] Local build completed (not a tested release).' -ForegroundColor Green
+    Write-Host "EXE: $exe"
+    Write-Host 'No ZIP or SHA-256 generated. Existing release artifacts are unchanged.'
+    Write-Host 'Launch with run.bat.'
+    return
+}
 $phase = [Diagnostics.Stopwatch]::StartNew()
 if ($runTests) {
 # Run the actual tests inside the published Native AOT binary, after portable fonts are installed.
@@ -1547,8 +1576,6 @@ Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'PASS' $phase
     Write-Host '[SKIP] Native AOT layout, vault, mapping and updater tests.'
     Add-KpcTiming 'AOT layout / vault / mapping / updater tests' 'SKIPPED' $phase
 }
-# Deploy the shared Windows video device/capability bridge before scanner tests.
-Copy-Item -LiteralPath (Join-Path $nativeBuildDir 'KpcVideoBridge.dll') -Destination (Join-Path $publish 'KpcVideoBridge.dll') -Force
 $phase = [Diagnostics.Stopwatch]::StartNew()
 if ($runTests) {
 Write-Host 'Running Native AOT scanner / PDF self-tests ...'
@@ -1615,7 +1642,9 @@ if ($files.Count -eq 0) { throw 'Portable payload is empty.' }
 
 # Stable filename: the same version/tag always produces the same asset names.
 # ZIP and checksum are the only files in dist/ after a successful build.
-$zip = Join-Path $dist ('KeePassXCCardPrint-' + $sourceVersion + '-win-x64.zip')
+$packageStage = Join-Path $nativeBuildDir 'distribution'
+New-KpcDirectory $packageStage
+$zip = Join-Path $packageStage ('KeePassXCCardPrint-' + $sourceVersion + '-win-x64.zip')
 $checksum = $zip + '.sha256'
 Add-Type -AssemblyName System.IO.Compression
 
@@ -1680,8 +1709,31 @@ if ($packageSmoke.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $packageTestLo
 }
 Remove-Item -LiteralPath $packageTestLog -Force
 
+# Promote only the verified pair. Keep the old directory available for rollback.
+$previousDist = Join-Path $nativeBuildDir 'previous-dist'
+[void](Get-KpcTreeBytes $dist -ProtectUserData)
+if (Test-Path -LiteralPath $dist) { [IO.Directory]::Move($dist, $previousDist) }
+try {
+    [IO.Directory]::Move($packageStage, $dist)
+} catch {
+    if (Test-Path -LiteralPath $previousDist) {
+        try { [IO.Directory]::Move($previousDist, $dist) }
+        catch {
+            # Preserve the backup if restoration itself fails; the finally block
+            # must not delete the only previous package.
+            Write-Warning "Previous distribution retained at $previousDist; restore it manually."
+            $nativeBuildDir = $null
+            throw
+        }
+    }
+    throw
+}
+$zip = Join-Path $dist ([IO.Path]::GetFileName($zip))
+$checksum = $zip + '.sha256'
 Add-KpcTiming 'ZIP / SHA-256 / updater acceptance' 'PASS' $phase
-if (-not $runTests) { Write-Warning 'FAST BUILD: functional tests were skipped; use build.bat release before distributing.' }
+if (-not $runTests) { Write-Warning 'FAST package verified for local updates; full functional tests were skipped. Use build.bat release before distribution.' }
+Set-KpcBuildReady $root $plan.Key $sourceVersion
+$buildSucceeded = $true
 
 Write-Host ''
 Write-Host '[PASS] Native AOT build completed.'
@@ -1706,7 +1758,7 @@ Write-Host 'Launch with run.bat.'
                     Add-KpcTiming 'Temporary work cleanup' 'RETAINED' $cleanupWatch
                 }
             }
-            Show-KpcTimings $totalWatch
+            Show-KpcTimings $totalWatch -Root $root -Mode $Mode -Success:$buildSucceeded
         } finally { $buildLock.ReleaseMutex(); $buildLock.Dispose() }
     }
 }

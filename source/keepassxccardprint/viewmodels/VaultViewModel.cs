@@ -405,16 +405,19 @@ public sealed partial class ShellViewModel
         PasswordInput = "";
     }
 
-    public void SaveVaultPreferences()
+    public void SaveVaultPreferences() => SaveVaultPreferences(throwOnFailure: false);
+
+    public void SaveVaultPreferences(bool throwOnFailure)
     {
+        if (throwOnFailure) _selectionSaveTimer.Stop();
         try
         {
             if (_snapshot is not null && !_isDemoMode)
                 PrivateUiState.CaptureSelection(_prefs, DatabasePath, VaultRecords.ToList());
             PrivateUiState.Save(_prefs);
         }
-        catch (IOException) { VaultStatus = "Не удалось сохранить настройки."; }
-        catch (UnauthorizedAccessException) { VaultStatus = "Нет доступа для сохранения настроек."; }
+        catch (IOException) { VaultStatus = "Не удалось сохранить настройки."; if (throwOnFailure) throw; }
+        catch (UnauthorizedAccessException) { VaultStatus = "Нет доступа для сохранения настроек."; if (throwOnFailure) throw; }
     }
 
 }

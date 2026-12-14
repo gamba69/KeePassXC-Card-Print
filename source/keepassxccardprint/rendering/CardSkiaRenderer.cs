@@ -63,7 +63,7 @@ public static class CardSkiaRenderer
     {
         int w=(int)Math.Round(Px(a.WidthMm)),h=(int)Math.Round(Px(a.HeightMm));
         if (w < 100 || h < 100) throw new InvalidOperationException("Недопустимый размер карточки.");
-        if(card.IsArchive){KpcArchiveRenderer.Draw(c,card,a,back);return;}
+        if(card.IsArchive){KpcArchiveRenderer.Draw(c,card,a,back,hits);return;}
         PortableFonts.RequireSecretFont(a.SecretFont);
         var backgroundGroup=!back?(a.FrontBgOverride?"front-background":"common-background"):
             card.Continuation is not null?(a.BackBgOverride?"back-background":"common-background") : "empty-background";
@@ -115,7 +115,7 @@ public static class CardSkiaRenderer
         }
         DrawText(c,text,x,baseline,fontPx,color,family,weight,trackingPt,markZero);
     }
-    private static void Frame(ICardCanvas c,int w,int h,CardAppearance a)
+    internal static void Frame(ICardCanvas c,int w,int h,CardAppearance a)
     {
         if(!a.Frame)return;
         float stroke=Math.Max(.55f,Pt(a.FrameWidthPt));
@@ -160,10 +160,10 @@ public static class CardSkiaRenderer
         }
     }
 
-    private static void DrawHeader(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,
-        SKColor ink,SKColor muted,SKColor accent,SKColor rule)
+    internal static void DrawHeader(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,
+        SKColor ink,SKColor muted,SKColor accent,SKColor rule,string? authOverride=null,bool suppressIcon=false)
     {
-        var plan=CardHeaderLayout.Measure(a,part.Record);
+        var plan=CardHeaderLayout.Measure(a,part.Record,authOverride,suppressIcon);
         float radius=Px(Math.Clamp(a.CornerRadiusMm,0,6));
         // Header paint stops at the actual header boundary; the spacing below it
         // is transparent and only moves the start of the card's contents.
@@ -275,7 +275,7 @@ public static class CardSkiaRenderer
             DrawInfo(auth,auth.Text,a.AuthBadgeTextColor,a.AuthBadgeBackgroundColor,a.AuthBadgeFill);
     }
 
-    private static void DrawFooter(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,List<PreviewHitRegion>? hits=null)
+    internal static void DrawFooter(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,List<PreviewHitRegion>? hits=null)
     {
         float left=Px(a.PaddingMm),right=w-left;
         float footerTop=h-Px(a.FooterBottomInsetMm+a.FooterHeightMm);
@@ -681,9 +681,9 @@ public static class CardSkiaRenderer
     /// <summary>Decorative reverse side without credential data.  Each layer is
     /// optional and independently enabled, while a blank duplex_back_fill
     /// always means an entirely blank back.</summary>
-    private static void AddHeaderHits(List<PreviewHitRegion> hits,CardAppearance a,CardPart part,int w)
+    internal static void AddHeaderHits(List<PreviewHitRegion> hits,CardAppearance a,CardPart part,int w,string? authOverride=null,bool suppressIcon=false)
     {
-        var plan=CardHeaderLayout.Measure(a,part.Record);
+        var plan=CardHeaderLayout.Measure(a,part.Record,authOverride,suppressIcon);
         hits.Add(new("header","header-layout",new SKRect(0,0,w,Px(plan.DecorationBottom))));
         hits.Add(new("header","title",new SKRect(Px(plan.Title.X),Px(plan.Title.Y),Px(plan.Title.X+plan.Title.Width),Px(plan.Title.Y+plan.Title.Lines.Length*plan.Title.LineHeight))));
         if(plan.Group is { } group)
@@ -697,7 +697,7 @@ public static class CardSkiaRenderer
         if(plan.IconSize>0)
             hits.Add(new("header","entry-icon",new SKRect(Px(plan.IconX),Px(plan.IconY),Px(plan.IconX+plan.IconSize),Px(plan.IconY+plan.IconSize))));
     }
-    private static void AddFrameHits(List<PreviewHitRegion> hits,CardAppearance a,int w,int h)
+    internal static void AddFrameHits(List<PreviewHitRegion> hits,CardAppearance a,int w,int h)
     {
         float band=Math.Min(Math.Min(w,h)*.1f,Math.Max(4f,Pt(a.FrameWidthPt)*2));
         foreach(var rect in new[]{new SKRect(0,0,w,band),new SKRect(0,h-band,w,h),

@@ -687,6 +687,19 @@ public sealed partial class ShellViewModel
         Changed(nameof(MappingCanSave)); Changed(nameof(MappingHasPendingChanges));
         Changed(nameof(CanSaveTemplateChanges)); Changed(nameof(ActiveTemplateNotice));
     }
+    internal void RestoreMappingNumericDraft(string field)
+    {
+        if (!CanEditAppearance || _selectedMappingRow is null || !MappingEditor.Enabled) return;
+        var rule=GetRule(_selectedMappingRow.Field);
+        switch (field)
+        {
+            case nameof(MappingEditor.Order): MappingEditor.Order=rule.Order.ToString(CultureInfo.InvariantCulture); break;
+            case nameof(MappingEditor.SizePct): MappingEditor.SizePct=rule.ValueSizePct.ToString(CultureInfo.InvariantCulture); break;
+            case nameof(MappingEditor.TrackingPt): MappingEditor.TrackingPt=rule.ValueTrackingPt?.ToString("0.###",CultureInfo.InvariantCulture)??""; break;
+            case nameof(MappingEditor.GroupSize): MappingEditor.GroupSize=rule.GroupSize.ToString(CultureInfo.InvariantCulture); break;
+            case nameof(MappingEditor.GroupSpaces): MappingEditor.GroupSpaces=rule.GroupSpaces.ToString("0.###",CultureInfo.InvariantCulture); break;
+        }
+    }
     private void OnMappingEditorChanged(object? sender, PropertyChangedEventArgs e)
     {
         if(_mappingLoadingEditor || _selectedMappingRow is null || !CanEditAppearance) return;

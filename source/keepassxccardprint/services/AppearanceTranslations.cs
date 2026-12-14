@@ -10,10 +10,17 @@ internal static class AppearanceTranslations
         {
             ["width_mm"] = ("Ширина, мм", "Width, mm"),
             ["height_mm"] = ("Висота, мм", "Height, mm"),
-            ["archive_width_mm"] = ("Ширина архівної картки, мм", "Archive card width, mm"),
-            ["archive_height_mm"] = ("Висота архівної картки, мм", "Archive card height, mm"),
             ["archive_qr_size_mm"] = ("Розмір архівного QR, мм", "Archive QR size, mm"),
-            ["archive_title_size_pt"] = ("Розмір назви архіву, pt", "Archive title size, pt"),
+            ["archive_scope"] = ("Склад запису", "Record scope"),
+            ["archive_field_names"] = ("Імена полів", "Field names"),
+            ["archive_attachments"] = ("Вкладення", "Attachments"),
+            ["archive_history"] = ("Історія редакцій", "Entry history"),
+            ["archive_custom_icons"] = ("Власні іконки", "Custom icons"),
+            ["archive_one_record"] = ("Один запис", "One record"),
+            ["archive_show_username"] = ("Ім’я користувача", "User name"),
+            ["archive_show_url"] = ("Адреса URL", "Web address"),
+            ["archive_show_modified"] = ("Дата зміни", "Modified date"),
+            ["archive_show_qr_info"] = ("Параметри QR", "QR details"),
             ["density"] = ("Щільність", "Density"),
             ["style"] = ("Стиль", "Style"),
             ["secret_font"] = ("Моноширинний шрифт", "Monospaced font"),
@@ -458,6 +465,8 @@ internal static class AppearanceTranslations
         var lang = Localizer.ResolveLanguage(language);
         if (CardIconColoring.IsModeKey(key)) return CardIconColoring.Help(key,label,language);
         if (CardPalette.IsColorKey(key)) return CardPalette.Help(key, label, language);
+        if (ArchiveTemplateStyle.Help(key, language) is { } archiveHelp)
+            return label + "\n\n" + archiveHelp;
         if (key == "notes_mode")
             return label + "\n\n" + TemplateEditorLayout.L(language,
                 "Обычный размер: 93% основного размера значений. Отдельный размер шрифта: используется заданный размер заметок. Пропускать при нехватке места: используется заданный размер заметок, но заметки исключаются, если без них требуется меньше частей карточки. Данные базы не изменяются.",

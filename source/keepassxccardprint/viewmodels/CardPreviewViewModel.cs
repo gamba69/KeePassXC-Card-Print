@@ -68,7 +68,9 @@ public sealed partial class ShellViewModel
     private string? _activePersonalTemplatePath;
     private string _activeTemplateName = "";
     private bool _templateDirty;
-    public bool HasUnsavedTemplateChanges => _templateDirty || MappingHasPendingChanges;
+    private DispatcherTimer? _numericDraftTimer;
+    private bool AppearanceHasInvalidDrafts => AppearanceFields.Any(f=>f.NumericDraftInvalid);
+    public bool HasUnsavedTemplateChanges => _templateDirty || MappingHasPendingChanges || AppearanceFields.Any(f=>f.HasNumericDraft);
     public string? ActiveTemplateSelection => _activeTemplateOrigin switch
     {
         TemplateOrigin.BuiltIn => BuiltinLabel(_appearance.Style),
@@ -90,7 +92,7 @@ public sealed partial class ShellViewModel
     public string UiDeleteTemplateAction => Localizer.ResolveLanguage(_settings.Language) switch
     { "uk" => "Видалити", "en" => "Delete", _ => "Удалить" };
     public bool CanSaveTemplateChanges => _activeTemplateOrigin == TemplateOrigin.Personal &&
-        !MappingHasInvalidDrafts && HasUnsavedTemplateChanges;
+        !MappingHasInvalidDrafts && !AppearanceHasInvalidDrafts && HasUnsavedTemplateChanges;
     public string ActiveTemplateNotice => Localizer.ResolveLanguage(_settings.Language) switch
     {
         "en" => _activeTemplateOrigin switch
@@ -135,6 +137,7 @@ public sealed partial class ShellViewModel
         if (!CanEditAppearance) return;
         _templateDirty = true;
         DesignMessage = "";
+        foreach (var field in AppearanceFields) field.RefreshNumericDraftValidation();
         NotifyTemplateState();
         ScheduleCardPreview();
     }
@@ -216,6 +219,7 @@ public sealed partial class ShellViewModel
             // Do not resize the document or ask ScrollViewer to re-layout it.
         }
     }
+    public bool PreviewSheetToggleEnabled => ShowOrdinaryPrintPreview;
     public bool PreviewShowSheet
     {
         get=>_previewShowSheet;
@@ -401,7 +405,10 @@ public sealed partial class ShellViewModel
 
     internal void RefreshHyphenation()
     {
+        var drafts=AppearanceFields.Where(f=>f.HasNumericDraft).ToDictionary(f=>f.Key,f=>f.EditorText,StringComparer.Ordinal);
         RebuildAppearanceFields();
+        foreach(var f in AppearanceFields)
+            if (drafts.TryGetValue(f.Key,out var draft)) f.EditorText=draft;
         // Package refresh must not write to the mapping or disturb invalid numeric drafts.
         bool wasLoading = _mappingLoadingEditor;
         _mappingLoadingEditor = true;
@@ -412,16 +419,56 @@ public sealed partial class ShellViewModel
 
     private void RebuildAppearanceFields()
     {
+        // Invalidate the old editor before swapping templates; no delayed edit
+        // may write to a detached model or to a newly selected template.
+        _numericDraftTimer?.Stop();
+        foreach(var old in AppearanceFields)
+        {
+            old.NumericDraftChanged-=OnAppearanceNumericDraftChanged;
+            old.IsReadOnly=true;
+        }
         AppearanceFields.Clear();
         foreach(var f in AppearanceDescriptor.Create(_appearance,_settings.Language))
         {
             f.IsReadOnly = !CanEditAppearance;
             f.ValueChanged+=(_,_)=> { RefreshTemplateEditorVisibility(); AppearanceEdited(); };
+            f.NumericDraftChanged+=OnAppearanceNumericDraftChanged;
             AppearanceFields.Add(f);
         }
         TemplateEditorLayout.Validate(AppearanceFields.Select(f => f.Key));
         RelocalizeTemplateEditor();
     }
+    private void OnAppearanceNumericDraftChanged(object? sender,EventArgs e)
+    {
+        if (sender is not AppearanceField field || !AppearanceFields.Contains(field)) return;
+        Changed(nameof(HasUnsavedTemplateChanges)); Changed(nameof(CanSaveTemplateChanges)); Changed(nameof(ActiveTemplateNotice));
+        if (!field.HasNumericDraft) return;
+        if (_numericDraftTimer is null)
+        {
+            var timer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(500) };
+            _numericDraftTimer=timer;
+            timer.Tick+=(_,_)=>
+            {
+                timer.Stop();
+                foreach(var pending in AppearanceFields.Where(f=>f.HasNumericDraft).ToArray())
+                    pending.ApplyNumericDraft(finish:false);
+            };
+        }
+        _numericDraftTimer.Stop(); _numericDraftTimer.Start();
+    }
+
+    private bool CommitAppearanceDrafts()
+    {
+        _numericDraftTimer?.Stop();
+        if (!AppearanceHasInvalidDrafts && AppearanceFields.Where(f=>f.HasNumericDraft).ToArray().All(f=>f.ApplyNumericDraft(finish:true)))
+            return true;
+        DesignMessage=TemplateEditorLayout.L(_settings.Language,
+            "Исправьте числовые значения перед сохранением шаблона.",
+            "Виправте числові значення перед збереженням шаблону.",
+            "Correct numeric values before saving the template.");
+        return false;
+    }
+
     private void RestorePersonalTemplateSelection()
     {
         var filename = CardAppearanceStore.ReadActivePersonalTemplate();
@@ -496,9 +543,12 @@ public sealed partial class ShellViewModel
         if (HasUnsavedTemplateChanges) return;
         try
         {
-            CardAppearanceStore.Save(_appearance);
-            CardAppearanceStore.SaveActivePersonalTemplate(_activeTemplateOrigin == TemplateOrigin.Personal
-                ? Path.GetFileName(_activePersonalTemplatePath!) : null);
+            lock (ConfigurationFile.SyncRoot)
+            {
+                CardAppearanceStore.Save(_appearance);
+                CardAppearanceStore.SaveActivePersonalTemplate(_activeTemplateOrigin == TemplateOrigin.Personal
+                    ? Path.GetFileName(_activePersonalTemplatePath!) : null);
+            }
         }
         catch(Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -564,6 +614,7 @@ public sealed partial class ShellViewModel
             DesignMessage = "Исправьте ошибки маппинга перед созданием шаблона.";
             return;
         }
+        if (!CommitAppearanceDrafts()) return;
         try
         {
             var name = _templateName.Trim();
@@ -597,6 +648,7 @@ public sealed partial class ShellViewModel
             DesignMessage = "Исправьте ошибки маппинга перед сохранением шаблона.";
             return;
         }
+        if (!CommitAppearanceDrafts()) return;
         try
         {
             // One atomic write: both sides of the card and ALL mapping rules.

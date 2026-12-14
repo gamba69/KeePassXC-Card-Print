@@ -28,31 +28,40 @@ Extract the repository into a writable directory. After applying a patch, run:
 build.bat
 ```
 
-Every mode produces the same Native AOT EXE, native DLLs, portable ZIP and
-SHA-256 except the cleanup-only command. Choose the depth of validation:
+Choose the build mode. DEV is the default for iterative UI development.
 
-| Command | Native cache | Functional tests | Result |
+| Command | Compilation | Functional tests | Result |
 | --- | --- | --- | --- |
-| `build.bat` | Reuse | Run all | Fully tested Native AOT build + ZIP |
-| `build.bat fast` | Reuse | Skip | Fast local Native AOT build + ZIP |
-| `build.bat release` | Reuse | Run all | Fully tested Native AOT build + ZIP |
-| `build.bat clean` | Rebuild | Run all | Clean rebuild + tested ZIP |
-| `clean.bat` | Delete | None | Cleanup only; no compilation |
+| `build.bat` / `build.bat fast` | Native AOT | Skip | Local native application + verified ZIP |
+| `build.bat dev` | Incremental managed | Skip | Local UI development only, no ZIP |
+| `build.bat release` | Managed + Native AOT | Run all | Fully tested Native AOT build + ZIP |
+| `build.bat clean` | Rebuild release graphs | Run all | Clean rebuild + tested ZIP |
+| `clean.bat` | None | None | Cleanup only; no compilation |
 
 All commands pause at the end by default. Add `--no-pause` for automation
 (aliases `/no-pause` and `-nopause` also work). CI always runs
-`build.bat release --no-pause`. The fast path skips the source-contract regression
-suite, managed prebuild and runtime self-tests, but still checks privacy, SDK and
-NuGet safety, fonts, packaging, SHA-256 and the production updater's ZIP acceptance.
-Do not distribute a fast build as a tested release.
+`build.bat release --no-pause`; DEV and FAST are rejected in CI. All build modes
+perform source-contract checks, repository privacy checks, font verification,
+SDK and NuGet checks; Native AOT compiler verification applies to native modes.
+Only RELEASE and CLEAN run the complete functional suite. FAST, RELEASE and CLEAN
+produce ZIP/SHA-256 in `dist/` and validate the package with the production updater.
+FAST uses faster ZIP compression and is suitable for local updates, not a tested release.
+DEV does not package; FAST leaves `publish/` unchanged.
+All checkout modes keep local application state in the same repository `data/`.
 
 The fixed delivery and cache directories are ignored by Git:
 
 ```text
-publish/                    # Complete runnable Windows application
-dist/                       # Versioned ZIP and its .zip.sha256
+publish/                    # Tested release application
+dist/                       # Latest verified native ZIP and its .zip.sha256
+source/keepassxccardprint/bin/local-dev/  # Local managed application
+source/keepassxccardprint/bin/local-fast/ # Local Native AOT application
+.build-cache/managed-dev/   # Independent incremental managed build graph
 .build-cache/native/        # SHA-256-verified Windows video and XPS bridges
 .build-cache/hyphenation/   # Verified bundled language files
+.build-cache/compat-cli/    # Pinned, verified compatibility CLI extraction
+.build-cache/launch/        # Completion markers (never executable paths)
+.build-cache/timings/       # Previous successful phase durations by mode
 .build-cache/w/             # Disposable build work (locked trees retained)
 source/keepassxccardprint/bin/ and obj/  # Incremental .NET intermediates
 ```
@@ -64,9 +73,12 @@ entries are promoted atomically; a failed build cannot commit a partial entry.
 Only two small Windows SDK bridges are built. FFmpeg is installed separately;
 there is no SRT/OpenSSL, CMake or vcpkg source build.
 All caches stay inside this checkout and are removed by the existing clean
-commands. Normal NuGet restore still runs once for the product (including its
-security checks); publish continues to use --no-restore. Independent regression
-projects retain their own restore. Native AOT relinks when application inputs
+commands. The selected product graph is restored once with its safety checks;
+DEV builds and Native AOT publish use --no-restore against their own graph.
+Release managed smoke and regression projects retain their separate restores.
+The pinned CLI ZIP is hash-verified and its extraction and host copies are
+reused only when the complete file manifest derived from that ZIP matches. Unchanged fonts and bridges
+are not rewritten into incremental outputs. Native AOT relinks when application inputs
 change; cached libraries do not remove that cost.
 
 After managed application smoke tests, local release/clean builds can overlap
@@ -80,18 +92,25 @@ Compiler-internal parallelism remains at SDK defaults. The two build graphs
 have separate intermediate and output directories. The application compiler's
 output is buffered while regression progress stays in the foreground; both exit
 codes must succeed before final tests and packaging. All validation is retained.
-The local fast mode uses faster ZIP compression, with the same payload and
-updater validation; release/clean retain optimal compression.
+Each successful build records its phase timings and compares them with the
+previous successful build in the same mode, when available. CLEAN clears the
+local timing history. Overlapping timings are not additive.
 
-Each build clears only `publish/` and `dist/` before producing new delivery files.
-`clean.bat` also removes the project's bin, obj and `.build-cache` trees; it never
-runs compilation, `git clean`, clears the global NuGet cache, deletes tracked
-files or removes repository `data/` or root patch files. Cleanup refuses reparse
-points and personal data found in portable outputs. Close running executables
-and resolve locked files if cleanup reports an error. The freed-size summary is
-logical file size, not a measurement of physical disk allocation.
+DEV reuses its isolated output; FAST replaces its local native output.
+RELEASE and CLEAN replace `publish/`. All native modes stage and verify the
+new ZIP/checksum before replacing `dist/`; CLEAN first clears generated files.
+`clean.bat` also removes the project's bin, obj, `.build-cache` and regression
+build intermediates (not regression reports); it never runs compilation,
+`git clean`, clears the global NuGet cache, deletes tracked files or removes
+repository `data/` or root patch files. Cleanup refuses reparse points and
+personal data found in portable outputs. Close running executables and resolve
+locked files if cleanup reports an error. The freed-size summary is logical
+file size, not a measurement of physical disk allocation.
 
-`run.bat` starts `publish/KeePassXCCardPrint.exe` directly.
+`run.bat` launches the newest successfully completed fixed output. A build
+invalidates its own marker before modifying the output; a failed build cannot
+be selected as ready. After upgrading from the old build scripts, run a build
+once to create the first completion marker.
 
 ## Font resources
 

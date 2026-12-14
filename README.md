@@ -118,12 +118,14 @@ or newer Build Tools with MSVC x64 and the Windows SDK; PowerShell 5.1; and
 internet access for NuGet and pinned native dependencies on cache misses. All eight specialist variable TTF fonts
 and their OFL licenses are included in this repository; no font downloads occur. Refer to [Building](docs/building.md) for precise steps.
 
-A local `build.bat` publishes the runnable application to `publish/` and the
-verified portable ZIP plus SHA-256 to `dist/` (both excluded from Git).
-It uses Native AOT, runs all tests by default, and streams the ordinary compiler
-and test logs to the console. Use `build.bat fast` to skip functional tests,
-`build.bat release` for the full default build, `build.bat clean` to rebuild
-from scratch, and `clean.bat` to delete generated files without building.
+A local `build.bat` (or `build.bat fast`) builds Native AOT and produces a
+verified ZIP and SHA-256 in `dist/` for local updates, without the full functional
+suite. Use explicit `build.bat dev` for managed UI development without packaging.
+Local executables use isolated outputs; `run.bat` starts the newest completed one.
+Use `build.bat release` for the complete tested Native AOT application in
+`publish/` and verified ZIP plus SHA-256 in `dist/`, or `build.bat clean`
+to rebuild that release from scratch. `clean.bat` deletes generated files
+without compiling. All modes retain source, privacy and applicable security checks.
 GitHub Actions automatically builds and tests pushes and pull requests on
 Windows; releases are created and published only through the separate manual
 [release procedure](docs/releasing.md).

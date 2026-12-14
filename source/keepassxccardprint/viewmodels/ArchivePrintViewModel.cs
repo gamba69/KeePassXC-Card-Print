@@ -30,7 +30,7 @@ public sealed partial class ShellViewModel
     public bool CommonPreviewWaiting => PreviewPrerequisite != PrintPreviewPrerequisite.None;
     public bool CommonPreviewOpenVisible => PreviewPrerequisite == PrintPreviewPrerequisite.NoVault;
     public bool ShowPrintPreviewViewport => ShowOrdinaryPrintPreview && !CommonPreviewWaiting;
-    public bool ArchivePreviewWaiting => PrintRepresentation.ShowsArchivePreparation(
+    public bool ArchivePreviewWaiting => !TemplatePreviewForced && PrintRepresentation.ShowsArchivePreparation(
         _settings.PrintRepresentationMode, PreviewPrerequisite, HasCurrentArchiveJob);
     public string CommonPreviewTitle => PreviewPrerequisite == PrintPreviewPrerequisite.NoSelection
         ? LArchive("Карточки","Картки","Cards")
@@ -70,7 +70,7 @@ public sealed partial class ShellViewModel
     {
         foreach(var name in new[]{nameof(CommonPreviewWaiting),nameof(CommonPreviewOpenVisible),nameof(CommonPreviewOpenLabel),
             nameof(CommonPreviewTitle),nameof(CommonPreviewGlyph),nameof(CommonPreviewMessage),nameof(ShowPrintPreviewViewport),
-            nameof(ArchivePreviewWaiting)})Changed(name);
+            nameof(ArchivePreviewWaiting),nameof(PreviewSheetToggleEnabled)})Changed(name);
     }
     private void NotifyArchivePrint()
     {
@@ -127,7 +127,6 @@ public sealed partial class ShellViewModel
         var mapping=CloneMap(_map);
         int density=_settings.ArchiveQrDensity;
         var knownIds=VaultRecords.Select(r=>new VaultRecord{Uuid=r.Uuid}).ToArray();
-        if(mode==PrintRepresentation.Archive){appearance.WidthMm=appearance.ArchiveWidthMm;appearance.HeightMm=appearance.ArchiveHeightMm;}
         appearance.DuplexEnabled=options.Duplex;
         if(mode==PrintRepresentation.All)ordinaryAppearance=appearance;
         // New crypto context and revision IDs are created only by this explicit
@@ -144,7 +143,6 @@ public sealed partial class ShellViewModel
             var built=await Task.Run(()=>
             {
                 using var identity=KpcSourceIdentity.BindConfirmed(source,dbId,source.RootUuid,recordIds);
-                var profile=KpcQrProfile.Resolve(appearance.WidthMm,appearance.HeightMm,options.QrSizeMm,density);
                 IReadOnlyList<PhysicalCard> ordinary=mode==PrintRepresentation.All||options.Mode==KpcSelectionMode.PrintedFields
                     ?CardLayoutEngine.Build(selected,ordinaryAppearance,mapping,knownIds,token):[];
                 var byEntry=ordinary.SelectMany(c=>c.Continuation is { } b?new[]{c.Front,b}:new[]{c.Front}).ToLookup(p=>p.Record.Uuid);
@@ -162,8 +160,14 @@ public sealed partial class ShellViewModel
                     KpcLimits.Require(names is null||names.Length>0,KpcError.Selection);
                     requests.Add(new(item.Uuid,new KpcSelection(options.Mode,options.Flags,names)));
                 }
+                var headings=requests.Select(request=>
+                {
+                    var (entry,path)=identity.Find(source,request.EntryId,token);
+                    return ArchiveTemplateStyle.HeaderRecord(source,entry,path,request.Selection,options.Anonymize,identity.RecordId(source,request.EntryId));
+                }).ToArray();
+                var profile=ArchiveTemplateStyle.Profile(appearance,options.QrSizeMm,density,headings,options.Anonymize);
                 using var encryption=options.Encrypted?KpcEncryptionContext.New(credential??"",token):null;
-                var plan=KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token);
+                var plan=KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token,appearance);
                 try
                 {
                     token.ThrowIfCancellationRequested();
@@ -191,8 +195,9 @@ public sealed partial class ShellViewModel
         }
     }
 
-    public string ArchiveTemplateHint=>LArchive("Для смешанной печати используются размеры обычного шаблона. QR и обязательные подписи защищены от изменения контраста. Новый шаблон применяется при формировании нового архива.","Для змішаного друку використовуються розміри звичайного шаблону. QR і обов’язкові підписи захищені від зміни контрасту. Новий шаблон застосовується при формуванні нового архіву.","Mixed printing uses standard template dimensions. QR and mandatory captions keep their contrast. Template changes apply to newly prepared archives.");
+    public string ArchiveTemplateHint=>LArchive("Размер, шапка, подвал и фон общие для обоих видов карточек. QR рассчитывается по свободной области. Для применения изменений сформируйте новый архив.","Розмір, шапка, колонтитул і тло спільні для обох видів карток. QR розраховується за вільною областю. Для застосування змін сформуйте новий архів.","Both card types share size, header, footer and background. QR size uses the available area. Prepare a new archive to apply template changes.");
     private void NotifyArchiveTemplate() => Changed(nameof(ArchiveTemplateHint));
+    internal CardAppearance ArchiveTemplateDefaults=>SnapshotAppearance(_appearance);
     internal double ArchiveQrSize=>_appearance.ArchiveQrSizeMm;
     internal void SetQrDensityProfiles(int application,int archive)
     {

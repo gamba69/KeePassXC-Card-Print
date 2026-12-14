@@ -146,7 +146,15 @@ internal sealed class CloudExitDialog : Window
             _description.Text = L("Облачное сохранение не подтверждено. При выходе изменения останутся в локальном кэше; при следующем запуске программа повторит попытку. Если возник конфликт, необходимо выбрать версию в настройках.",
                 "Хмарне збереження не підтверджено. Після виходу зміни залишаться у локальному кеші; під час наступного запуску програма повторить спробу. Якщо виник конфлікт, оберіть версію у налаштуваннях.",
                 "The cloud save is not confirmed. On exit, changes remain in the local cache; the next launch retries synchronization. If there is a conflict, choose a version in Settings.");
-            _stage.Text = CloudExitText.Reason(ex is OperationCanceledException ? "timed out" : ex.Message, _language);
+            _stage.Text = ex is System.Text.Json.JsonException or InvalidDataException
+                ? L("Не удалось проверить конфигурацию для синхронизации. Подробности в cloud-sync-errors.log.",
+                    "Не вдалося перевірити конфігурацію для синхронізації. Подробиці у cloud-sync-errors.log.",
+                    "Configuration validation for synchronization failed. See cloud-sync-errors.log.")
+                : ex is UnauthorizedAccessException
+                    ? L("Отказано в доступе при синхронизации. Локальное сохранение уже выполнено.",
+                        "Відмовлено в доступі під час синхронізації. Локальне збереження вже виконано.",
+                        "Access denied during synchronization. Local settings have already been saved.")
+                    : CloudExitText.Reason(ex is OperationCanceledException ? "timed out" : ex.Message, _language);
             _progress.IsVisible = false;
             _retry.IsVisible = _exit.IsVisible = true;
         }

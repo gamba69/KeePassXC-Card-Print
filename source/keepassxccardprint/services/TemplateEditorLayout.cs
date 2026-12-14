@@ -36,7 +36,9 @@ public sealed class TemplateEditorGroup(string id, string label, IReadOnlyList<A
     public FluentIcons.Common.Icon Glyph => Id switch
     {
         "geometry" or "archive-geometry" => FluentIcons.Common.Icon.Resize,
-        "archive-title" => FluentIcons.Common.Icon.TextHeader1,
+        "archive-captions" => FluentIcons.Common.Icon.TextBulletList,
+        "archive-open-labels" => FluentIcons.Common.Icon.Info,
+        "archive-pairing" => FluentIcons.Common.Icon.Print,
         "archive-info" => FluentIcons.Common.Icon.Info,
         "archive-content" => FluentIcons.Common.Icon.Table,
         "archive-parity" => FluentIcons.Common.Icon.DocumentCopy,
@@ -122,8 +124,11 @@ internal static class TemplateEditorLayout
     internal static readonly Section[] ArchiveSections =
     [
         new("archive-general", "Общие параметры", "Загальні параметри", "General"),
+        new("header", "Шапка", "Шапка", "Header"),
         new("archive-content", "Состав данных", "Склад даних", "Data contents"),
         new("archive-data", "Основные карточки", "Основні картки", "Data cards"),
+        new("footer", "Подвал", "Колонтитул", "Footer"),
+        new("background", "Фон и цвета", "Фон і кольори", "Background and colors"),
         new("archive-parity", "Резервные карточки", "Резервні картки", "Parity cards"),
         new("archive-descriptor", "Описатели групп", "Дескриптори груп", "Group descriptors"),
         new("archive-manifest", "Опись архива", "Опис архіву", "Archive manifest"),
@@ -131,8 +136,11 @@ internal static class TemplateEditorLayout
     ];
     internal static readonly Group[] Groups =
     [
-        G("archive-general", "archive-geometry", "Размер и геометрия", "Розмір і геометрія", "Size and geometry", "archive_width_mm archive_height_mm archive_qr_size_mm"),
-        G("archive-general", "archive-title", "Оформление текста", "Оформлення тексту", "Text styling", "archive_title_size_pt"),
+        G("archive-data", "archive-geometry", "Архивный QR", "Архівний QR", "Archive QR", "archive_qr_size_mm"),
+        G("archive-content", "archive-content", "Состав QR", "Склад QR", "QR contents", "archive_scope archive_field_names archive_attachments archive_history archive_custom_icons"),
+        G("archive-data", "archive-captions", "Обязательные подписи", "Обов’язкові підписи", "Mandatory captions", "archive_show_qr_info"),
+        G("archive-data", "archive-open-labels", "Открытые данные", "Відкриті дані", "Visible data", "archive_show_username archive_show_url archive_show_modified"),
+        G("archive-printing", "archive-pairing", "Использование сторон", "Використання боків", "Side pairing", "archive_one_record"),
         G("general", "geometry", "Размер и геометрия", "Розмір і геометрія", "Size and geometry", "width_mm height_mm padding_mm density style"),
         G("general", "frame", "Рамка", "Рамка", "Frame", "frame frame_width_pt corner_radius_mm frame_color"),
         G("header", "title", "Заголовок записи", "Заголовок запису", "Entry title", "title_font title_size_pt title_weight title_align title_color"),
@@ -171,11 +179,19 @@ internal static class TemplateEditorLayout
         G("printing", "alignment", "Переворот и совмещение сторон", "Переворот і суміщення сторін", "Duplex alignment", "duplex_flip duplex_back_offset_x_mm duplex_back_offset_y_mm")
     ];
 
-    // These archive pages already expose the same four settings. Project the
-    // canonical groups instead of registering duplicate appearance keys.
-    internal static IEnumerable<Group> GroupsForSection(string? sectionId) =>
-        Groups.Where(g => g.SectionId == (sectionId is "archive-data" or "archive-printing"
-            ? "archive-general" : sectionId));
+    // A common section owns each setting once; the archive editor projects it.
+    // No second geometry, palette, typography or duplex state is persisted.
+    internal static IEnumerable<Group> GroupsForSection(string? sectionId, bool archive = false)
+    {
+        if (sectionId == "archive-general") return Groups.Where(g => g.SectionId == "general");
+        if (sectionId == "archive-printing") return Groups.Where(g => g.SectionId == "archive-printing")
+            .Concat(Groups.Where(g => g.Id == "reverse-use").Select(g => g with { Keys = ["duplex_enabled"] }))
+            .Concat(Groups.Where(g => g.SectionId == "printing"));
+        if (sectionId == "archive-data") return Groups.Where(g => g.SectionId == "archive-data")
+            .Concat(Groups.Where(g => g.Id == "labels").Select(g => g with { Keys = ["label_font", "label_size_pt", "label_weight"] }));
+        if (archive && sectionId == "background") return Groups.Where(g => g.SectionId == "background" && g.Id != "empty-background");
+        return Groups.Where(g => g.SectionId == sectionId);
+    }
 
     internal static string L(string language, string ru, string uk, string en) =>
         Localizer.ResolveLanguage(language) switch { "uk" => uk, "en" => en, _ => ru };
@@ -200,6 +216,8 @@ internal static class TemplateEditorLayout
     // Never change stored settings when toggling a parent.
     internal static bool Visible(string key, CardAppearance a)
     {
+        if (key == "archive_field_names") return a.ArchiveScope == "selected";
+        if (key == "archive_one_record") return a.DuplexEnabled;
         bool decorated = a.DuplexEnabled && a.DuplexBackFill != "blank";
         bool caption = decorated && a.EmptyBackShowArt;
         bool icon = decorated && a.EmptyBackShowIcon;

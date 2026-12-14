@@ -32,6 +32,12 @@ internal static class KpcPrintTests
             {throw new InvalidDataException("KPC print/"+name+": "+(ex is KpcException e?e.Code.ToString():ex is InvalidDataException?ex.Message:ex.GetType().Name));}
             report.Add("[PASS] kpc-print/"+name);
         }
+        Case("portable font resources",()=>
+        {
+            foreach(var name in PortableFonts.ReleaseFiles)
+                Check(File.Exists(Path.Combine(AppContext.BaseDirectory,"fonts",name)),
+                    "missing test host portable font: "+name);
+        });
         Case("five profiles and physical bounds",Profiles);
         Case("all 25 Q byte capacity boundaries",CapacityBoundaries);
         Case("10000 balanced fragment plans",()=>Fragments(token));
@@ -187,7 +193,11 @@ internal static class KpcPrintTests
         using var source=KdbxArchiveCapture.Capture(db);using var identity=KpcSourceIdentity.New(source);
         using var context=KpcEncryptionContext.New(FixtureCredential,token);
         var options=new KpcPrintOptions(true,true,true,true,50,KpcSelectionMode.Full,KpcSelectionFlags.Attachments,[]);
-        using var plan=KpcPrintPlan.Build(source,identity,[new(entry.Uuid,new(KpcSelectionMode.Full,KpcSelectionFlags.Attachments))],options,KpcQrProfile.Resolve(54,85.6,50,4),context,token);
+        var request=new KpcPrintRequest(entry.Uuid,new(KpcSelectionMode.Full,KpcSelectionFlags.Attachments));
+        var (original,path)=identity.Find(source,entry.Uuid,token);
+        var heading=ArchiveTemplateStyle.HeaderRecord(source,original,path,request.Selection,true,identity.RecordId(source,entry.Uuid));
+        var profile=ArchiveTemplateStyle.Profile(Appearance(true),50,4,[heading],true);
+        using var plan=KpcPrintPlan.Build(source,identity,[request],options,profile,context,token,Appearance(true));
         var fragments=new List<(KpcDataHeader Header,byte[] Bytes)>();
         foreach(var card in plan.Cards)foreach(bool back in new[]{false,true})
         {

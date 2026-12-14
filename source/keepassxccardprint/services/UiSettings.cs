@@ -94,21 +94,25 @@ public sealed class UiSettingsStore
         _directory = directory ?? SettingsLocation.DirectoryPath;
     }
 
-    public UiSettings Load()
+    public UiSettings Load() => LoadCore(strict: false);
+    internal UiSettings LoadForCloud() => LoadCore(strict: true);
+
+    private UiSettings LoadCore(bool strict)
     {
-        if (File.Exists(SettingsPath))
+        try
         {
-            try
-            {
-                var data = ReadBounded(SettingsPath);
-                var value = JsonSerializer.Deserialize(data, UiSettingsJsonContext.Default.UiSettings);
-                if (value is not null && value.SchemaVersion == 1)
-                    return Validate(value);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-            {
-                // Invalid UI settings must not affect the KDBX database.
-            }
+            var data = ReadBounded(SettingsPath);
+            var value = JsonSerializer.Deserialize(data, UiSettingsJsonContext.Default.UiSettings);
+            if (value is not null && value.SchemaVersion == 1)
+                return Validate(value);
+            if (strict) throw new InvalidDataException("Invalid UI configuration schema.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception e) when (!strict && (e is IOException or UnauthorizedAccessException or JsonException))
+        {
+            // Invalid UI settings must not affect the KDBX database, but a cloud
+            // snapshot must never silently substitute defaults for unreadable data.
         }
         return new UiSettings();
     }
@@ -116,26 +120,12 @@ public sealed class UiSettingsStore
     public void Save(UiSettings settings)
     {
         var validated = Validate(settings);
-        Directory.CreateDirectory(_directory);
-        var tmp = Path.Combine(_directory, ".ui-shell." + Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            var json = JsonSerializer.SerializeToUtf8Bytes(validated, UiSettingsJsonContext.Default.UiSettings);
-            File.WriteAllBytes(tmp, json);
-            File.Move(tmp, SettingsPath, true);
-        }
-        finally
-        {
-            if (File.Exists(tmp)) File.Delete(tmp);
-        }
+        var json = JsonSerializer.SerializeToUtf8Bytes(validated, UiSettingsJsonContext.Default.UiSettings);
+        ConfigurationFile.Write(SettingsPath, json);
     }
 
-    private static byte[] ReadBounded(string path, int limit = MaxJsonBytes)
-    {
-        var length = new FileInfo(path).Length;
-        if (length > limit) throw new IOException("UI configuration is too large.");
-        return File.ReadAllBytes(path);
-    }
+    private static byte[] ReadBounded(string path, int limit = MaxJsonBytes) =>
+        ConfigurationFile.ReadAllBytes(path, limit);
 
     private static UiSettings Validate(UiSettings data)
     {

@@ -2,11 +2,12 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "PAUSE_AT_END=1"
 set "RESULT=0"
-set "BUILD_MODE=release"
+set "BUILD_MODE=fast"
 set "MODE_SET=0"
 
 :arguments
 if "%~1"=="" goto :start
+if /I "%~1"=="dev" goto :dev
 if /I "%~1"=="fast" goto :fast
 if /I "%~1"=="release" goto :release
 if /I "%~1"=="clean" goto :clean
@@ -14,6 +15,13 @@ if /I "%~1"=="--no-pause" goto :no_pause
 if /I "%~1"=="/no-pause" goto :no_pause
 if /I "%~1"=="-nopause" goto :no_pause
 goto :unknown
+
+:dev
+if "%MODE_SET%"=="1" goto :unknown
+set "MODE_SET=1"
+set "BUILD_MODE=dev"
+shift
+goto :arguments
 
 :fast
 if "%MODE_SET%"=="1" goto :unknown
@@ -43,7 +51,7 @@ goto :arguments
 
 :unknown
 echo [FAIL] BUILD. Unknown argument: %~1
-echo Usage: build.bat [fast ^| release ^| clean] [--no-pause]
+echo Usage: build.bat [dev ^| fast ^| release ^| clean] [--no-pause]
 set "RESULT=2"
 goto :finish
 

@@ -1,5 +1,67 @@
 # Changelog
 
+## [12.6.21] - 2026-12-14
+
+- Provision verified bundled fonts and licenses beside isolated managed and Native AOT test executables. Reuse unchanged resources and check destination hashes. Report missing font resources before archive rendering tests; preserve all existing round-trip checks.
+
+## [12.6.20] - 2026-12-14
+
+- Mark the archive template regression credential as a synthetic fixture using the existing repository privacy convention. Preserve all privacy checks and archive regression assertions.
+
+## [12.6.19] - 2026-12-14
+
+- Unify ordinary and archival card dimensions, header/footer, palette, frame and duplex defaults. Preserve archive scope and mandatory physical identifiers. Measure shared header and footer before fragmentation.
+- Replace the artificial archival sample with the existing demo corpus backed by a real synthetic archive source. Existing archive jobs remain immutable until explicitly prepared again.
+- Ignore retired archive-only appearance keys in existing templates; keep common values authoritative and retain strict editor/JSON/test contracts.
+
+## [12.6.18] - 2026-12-14
+
+- Include the archive template help provider in appearance tooltip coverage and Russian descriptions. Preserve strict coverage and detailed-tooltip checks; report offending keys and verify archive help in all three languages.
+
+## [12.6.17] - 2026-12-14
+
+- Correct archive title ownership in layout self-tests and assert exact field membership and order for every archive editor section, including shared print layout settings. No production layout or validation changes.
+
+## [12.6.16] - 2026-12-14
+
+- Synchronize the appearance descriptor capacity and runtime registry guard with the 220 persisted and editable properties. Preserve all preflight and Native AOT checks.
+
+## [12.6.15] - 2026-12-14
+
+- Complete DATA archive template controls for archive contents defaults, visible captions, typography, colors, margins and side pairing. Keep shared sheet geometry and mandatory identifiers.
+- Use template defaults in archive preparation; keep passwords and job-specific overrides transient. Anonymization suppresses optional visible data, and protected or excluded fields are not added as optional captions.
+- Add a synthetic archive template preview and reserve caption space before selecting a safe QR profile. Calibration rendering and KPC-1 wire format are unchanged.
+
+## [12.6.14] - 2026-12-14
+
+- Serialize configuration snapshots and atomic local writes; skip unchanged files, use delete-sharing reads and retry transient Windows access and sharing failures.
+- Pause cloud file notifications while exiting and distinguish local save failures from cloud validation and synchronization failures. Preserve strict local save failure handling, retry and cancel actions, and confirmed cloud exit semantics.
+- Add configuration file regression coverage for unchanged writes, create-only behavior, retries, size limits, concurrent readers, blocked replacement, cleanup and strict cloud UI validation.
+
+## [12.6.13] - 2026-12-14
+
+- Fix Windows PowerShell 5.1 build timing history array enumeration and recover from invalid history without losing the current summary.
+- Add a timing history regression contract for empty, single-row, multi-row and invalid JSON records.
+
+## [12.6.12] - 2026-12-14
+
+- Default to Native AOT FAST builds with the standard ZIP and SHA-256 for local updates; keep managed DEV explicitly selectable for UI-only work.
+- Retain source, SDK, dependency, privacy, archive and production updater acceptance checks while skipping the full functional suite in FAST.
+- Stage and verify the complete package before replacing dist/, retaining the prior distribution on build or validation failure.
+
+## [12.6.11] - 2026-12-14
+
+- Make incremental managed DEV the default local build; retain an isolated Native AOT FAST mode and keep release/clean fully tested and packaged.
+- Preserve source/privacy/security checks, verify and reuse compatibility CLI extraction and unchanged resources, and report per-mode build timings.
+- Launch only a completed fixed output, without overwriting the release distribution during local development.
+
+## [12.6.10] - 2026-12-14
+
+- Separate editable numeric drafts from applied template values in the shared ordinary/archive appearance editor; preserve empty, partial, signed and decimal input without caret-disrupting normalization.
+- Apply valid drafts to the live preview after a 500 ms pause; commit on Enter or focus loss, discard unapplied input on Esc, and keep compact mouse and keyboard steppers responsive.
+- Highlight invalid drafts, preserve read-only presets and automatic modes, flush valid drafts before saving or creating a template, and reject invalid saves.
+- Add offline numeric draft regression cases; add Enter/Esc handling to the existing mapping steppers; retain print layout contracts.
+
 ## [12.6.9] - 2026-12-14
 
 - Show a single mode-independent database and selection placeholder before the ordinary, archive or mixed print preview; retain the saved representation and explicit template sample preview.

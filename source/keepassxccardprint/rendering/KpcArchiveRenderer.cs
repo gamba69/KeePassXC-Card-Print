@@ -7,13 +7,18 @@ namespace KeePassXCCardPrint.Rendering;
 internal static class KpcArchiveRenderer
 {
     private const float Scale=CardSkiaRenderer.PixelsPerMillimetre;
-    internal static void Draw(ICardCanvas canvas,PhysicalCard card,CardAppearance appearance,bool reverse)
+    internal static void Draw(ICardCanvas canvas,PhysicalCard card,CardAppearance appearance,bool reverse,List<PreviewHitRegion>? hits=null)
     {
         float width=(float)appearance.WidthMm*Scale,height=(float)appearance.HeightMm*Scale;
         using var paper=new SKPaint{Color=SKColors.White,Style=SKPaintStyle.Fill,IsAntialias=false};
         canvas.DrawRect(0,0,width,height,paper);
         var side=reverse?card.ArchiveBack:card.ArchiveFront;
         if(side is null)return; // a deliberately blank archival reverse, never ordinary back art
+        if(side.Calibration is null)
+        {
+            KpcArchiveDataRenderer.Draw(canvas,side,appearance,reverse,hits);
+            return;
+        }
         double mm=side.QrSideMm;
         KpcLimits.Require(mm<=appearance.WidthMm-4 && mm<=appearance.HeightMm-28 && mm/side.ModuleCount+1e-10>=side.MinModuleMm,KpcError.Limit);
         float qr=(float)mm*Scale,x=(width-qr)/2,y=(height-qr)/2;
@@ -32,7 +37,7 @@ internal static class KpcArchiveRenderer
         // Header/footer are physically separated from the QR quiet zone.
         string font=appearance.LabelFont;
         Center(side.Calibration is not null?"QR TEST":"KPC-1  DATA",(y/Scale-8)*Scale,7.5f,font,"600");
-        Center(side.Label,(y/Scale-3)*Scale,Math.Clamp((float)appearance.ArchiveTitleSizePt,6,12),appearance.TitleFont,appearance.TitleWeight,true);
+        Center(side.Label,(y/Scale-3)*Scale,9.5f,appearance.TitleFont,appearance.TitleWeight,true);
         Center(side.Calibration is { } test?$"{(test.Binary?"Binary":"Text")} · V{test.Version}-{test.Ecc}":$"{side.Header.Index+1}/{side.Header.Count}   ·   {side.VisualId}   {side.Side}",y+qr+5*Scale,8,font,"600");
         Center(side.Calibration is { } spec?$"50 mm · {spec.Length} B":"QR / Q"+side.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),y+qr+10*Scale,7,font,"400");
         void Center(string value,float baseline,float pt,string family,string weight,bool shorten=false)

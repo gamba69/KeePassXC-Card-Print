@@ -11,10 +11,17 @@ public sealed class CardAppearance
     [JsonPropertyName("width_mm")] public double WidthMm { get; set; } = 62.0;
     [JsonPropertyName("height_mm")] public double HeightMm { get; set; } = 86.0;
     [JsonIgnore] internal int ApplicationQrDensity { get; set; }
-    [JsonPropertyName("archive_width_mm")] public double ArchiveWidthMm { get; set; } = 54;
-    [JsonPropertyName("archive_height_mm")] public double ArchiveHeightMm { get; set; } = 85.6;
     [JsonPropertyName("archive_qr_size_mm")] public double ArchiveQrSizeMm { get; set; } = 50;
-    [JsonPropertyName("archive_title_size_pt")] public double ArchiveTitleSizePt { get; set; } = 9.5;
+    [JsonPropertyName("archive_scope")] public string ArchiveScope { get; set; } = "full";
+    [JsonPropertyName("archive_field_names")] public string ArchiveFieldNames { get; set; } = "";
+    [JsonPropertyName("archive_attachments")] public bool ArchiveAttachments { get; set; } = false;
+    [JsonPropertyName("archive_history")] public bool ArchiveHistory { get; set; } = false;
+    [JsonPropertyName("archive_custom_icons")] public bool ArchiveCustomIcons { get; set; } = false;
+    [JsonPropertyName("archive_one_record")] public bool ArchiveOneRecord { get; set; } = false;
+    [JsonPropertyName("archive_show_username")] public bool ArchiveShowUserName { get; set; } = false;
+    [JsonPropertyName("archive_show_url")] public bool ArchiveShowUrl { get; set; } = false;
+    [JsonPropertyName("archive_show_modified")] public bool ArchiveShowModified { get; set; } = false;
+    [JsonPropertyName("archive_show_qr_info")] public bool ArchiveShowQrInfo { get; set; } = true;
     [JsonPropertyName("density")] public string Density { get; set; } = "normal";
     [JsonPropertyName("style")] public string Style { get; set; } = "archive";
     private string _secretFont = "Atkinson Hyperlegible Mono";
@@ -238,10 +245,9 @@ public sealed class CardAppearance
     {
         static double Safe(double value,double fallback,double min,double max) =>
             double.IsFinite(value) ? Math.Clamp(value,min,max) : fallback;
-        ArchiveWidthMm=Safe(ArchiveWidthMm,54,35,205);
-        ArchiveHeightMm=Safe(ArchiveHeightMm,85.6,45,292);
         ArchiveQrSizeMm=Safe(ArchiveQrSizeMm,50,30,50);
-        ArchiveTitleSizePt=Safe(ArchiveTitleSizePt,9.5,6,12);
+        ArchiveScope=ArchiveScope is "printed" or "selected" ? ArchiveScope : "full";
+        ArchiveFieldNames ??= "";
         HeaderHeightMm=Safe(HeaderHeightMm,0,0,50);
         HeaderTopMm=Safe(HeaderTopMm,2.5,.9,20);
         HeaderGapMm=Safe(HeaderGapMm,4.1,0,40);
@@ -300,7 +306,7 @@ public static class CardAppearanceStore
         try
         {
             if (File.Exists(FilePath) && new FileInfo(FilePath).Length < 256_000)
-                return Normalized(JsonSerializer.Deserialize(File.ReadAllBytes(FilePath),
+                return Normalized(JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(FilePath, 255_999),
                     CardAppearanceJsonContext.Default.CardAppearance));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
@@ -320,11 +326,8 @@ public static class CardAppearanceStore
     {
         model.NormalizeHeaderFooter();
         var path = FilePath;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(model, CardAppearanceJsonContext.Default.CardAppearance);
-        var tmp = path + ".tmp";
-        try { File.WriteAllBytes(tmp, bytes); File.Move(tmp, path, true); }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        ConfigurationFile.Write(path, bytes);
     }
     public static IReadOnlyList<string> Templates()
     {
@@ -340,7 +343,7 @@ public static class CardAppearanceStore
         if (!Path.GetFullPath(path).StartsWith(folder, PlatformServices.Current.FileNameComparison))
             throw new IOException("Template is outside the personal template directory.");
         if (new FileInfo(path).Length > 2_000_000) throw new InvalidDataException("Template too large.");
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+        using var doc = JsonDocument.Parse(ConfigurationFile.ReadAllBytes(path, 2_000_000));
         return ParseMapping(doc.RootElement);
     }
 
@@ -386,7 +389,7 @@ public static class CardAppearanceStore
     public static string ReadTemplateName(string path)
     {
         if (new FileInfo(path).Length > 2_000_000) throw new InvalidDataException("Template too large.");
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+        using var doc = JsonDocument.Parse(ConfigurationFile.ReadAllBytes(path, 2_000_000));
         var root = doc.RootElement;
         if (!root.TryGetProperty("format", out var format) ||
             format.GetString() != "KeePassCardPrint-template-v1" ||
@@ -403,7 +406,7 @@ public static class CardAppearanceStore
         if (!Path.GetFullPath(path).StartsWith(Path.GetFullPath(Path.Combine(SettingsLocation.DirectoryPath, "templates")) + Path.DirectorySeparatorChar, PlatformServices.Current.FileNameComparison))
             throw new IOException("Шаблон должен находиться в каталоге templates.");
         if (new FileInfo(path).Length > 2_000_000) throw new IOException("Файл шаблона слишком велик.");
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+        using var doc = JsonDocument.Parse(ConfigurationFile.ReadAllBytes(path, 2_000_000));
         if (doc.RootElement.TryGetProperty("format", out var format) &&
             format.GetString() == "KeePassCardPrint-template-v1" &&
             doc.RootElement.TryGetProperty("settings", out var settings))
@@ -418,7 +421,7 @@ public static class CardAppearanceStore
         try
         {
             if (!File.Exists(SelectionPath) || new FileInfo(SelectionPath).Length > 512) return null;
-            var file = JsonSerializer.Deserialize(File.ReadAllBytes(SelectionPath), CardAppearanceJsonContext.Default.String);
+            var file = JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(SelectionPath, 512), CardAppearanceJsonContext.Default.String);
             if (file is null || file != Path.GetFileName(file) || !file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return null;
             return Templates().Select(p => Path.GetFileName(p)).FirstOrDefault(x => string.Equals(x, file, PlatformServices.Current.FileNameComparison));
         }
@@ -430,15 +433,8 @@ public static class CardAppearanceStore
              !filename.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Invalid personal template filename.");
         var path = SelectionPath;
-        if (filename is null) { if (File.Exists(path)) File.Delete(path); return; }
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        try
-        {
-            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(filename, CardAppearanceJsonContext.Default.String));
-            File.Move(tmp, path, true);
-        }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        if (filename is null) { ConfigurationFile.Delete(path); return; }
+        ConfigurationFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(filename, CardAppearanceJsonContext.Default.String));
     }
 
     private static string TemplatesDirectory => Path.Combine(SettingsLocation.DirectoryPath, "templates");
@@ -481,13 +477,7 @@ public static class CardAppearanceStore
             string.Equals(Path.GetFileNameWithoutExtension(file), name, PlatformServices.Current.FileNameComparison)))
             throw new IOException("Шаблон с таким именем уже существует. Укажите другое имя.");
         var path = Path.Combine(dir, name + ".json");
-        var tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(tmp, MakeEnvelope(name, model, mapping));
-            File.Move(tmp, path, false);
-        }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        ConfigurationFile.WriteText(path, MakeEnvelope(name, model, mapping), overwrite: false);
         return path;
     }
 
@@ -498,13 +488,7 @@ public static class CardAppearanceStore
         path = EnsurePersonalPath(path);
         if (!File.Exists(path)) throw new FileNotFoundException("Пользовательский шаблон не найден.", path);
         var name = ReadTemplateName(path);
-        var tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(tmp, MakeEnvelope(name, model, mapping));
-            File.Move(tmp, path, true);
-        }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        ConfigurationFile.WriteText(path, MakeEnvelope(name, model, mapping), overwrite: true);
     }
 
     // A rename keeps the complete saved template (front, reverse and mapping).
@@ -532,38 +516,38 @@ public static class CardAppearanceStore
         var mapping = ReadTemplateMapping(path);
         var active = string.Equals(ReadActivePersonalTemplate(), Path.GetFileName(path),
             PlatformServices.Current.FileNameComparison);
-        var tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
-        try
+        lock (ConfigurationFile.SyncRoot)
         {
-            File.WriteAllText(tmp, MakeEnvelope(newName, model, mapping));
             if (samePath)
             {
-                File.Move(tmp, path, true);
+                ConfigurationFile.WriteText(path, MakeEnvelope(newName, model, mapping));
                 return path;
             }
-            File.Move(tmp, target, false);
+            ConfigurationFile.WriteText(target, MakeEnvelope(newName, model, mapping), overwrite: false);
             try
             {
                 if (active) SaveActivePersonalTemplate(Path.GetFileName(target));
             }
             catch
             {
-                File.Delete(target); // Original file is still intact.
+                ConfigurationFile.Delete(target); // Original file is still intact.
                 throw;
             }
-            File.Delete(path);
+            ConfigurationFile.Delete(path);
             return target;
         }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 
     public static void DeletePersonalTemplate(string path)
     {
-        path = EnsurePersonalPath(path);
-        if (!File.Exists(path)) throw new FileNotFoundException("Пользовательский шаблон не найден.", path);
-        var active = string.Equals(ReadActivePersonalTemplate(), Path.GetFileName(path),
-            PlatformServices.Current.FileNameComparison);
-        File.Delete(path);
-        if (active) SaveActivePersonalTemplate(null);
+        lock (ConfigurationFile.SyncRoot)
+        {
+            path = EnsurePersonalPath(path);
+            if (!File.Exists(path)) throw new FileNotFoundException("Пользовательский шаблон не найден.", path);
+            var active = string.Equals(ReadActivePersonalTemplate(), Path.GetFileName(path),
+                PlatformServices.Current.FileNameComparison);
+            ConfigurationFile.Delete(path);
+            if (active) SaveActivePersonalTemplate(null);
+        }
     }
 }

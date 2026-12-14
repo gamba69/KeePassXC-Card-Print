@@ -10,8 +10,9 @@ namespace KeePassXCCardPrint;
 internal sealed record KpcPrintSetupResult(KpcPrintOptions Options,string? Credential);
 internal sealed class KpcPrintSetupWindow : Window
 {
-    internal KpcPrintSetupWindow(string language,bool mixed,string[] names,double qrSize)
+    internal KpcPrintSetupWindow(string language,bool mixed,string[] names,double qrSize,CardAppearance? defaults=null)
     {
+        defaults ??= new CardAppearance();
         string L(string ru,string uk,string en)=>TemplateEditorLayout.L(language,ru,uk,en);
         Title=L("Формирование архива","Формування архіву","Prepare archive");
         Width=540;Height=620;MinWidth=360;MinHeight=300;ShowInTaskbar=false;WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -24,16 +25,20 @@ internal sealed class KpcPrintSetupWindow : Window
         root.Children.Add(new ScrollViewer{Content=body});Content=root;
         TextBlock Text(string value)=>new(){Text=value,TextWrapping=TextWrapping.Wrap};
         CheckBox Check(string value,bool yes=false)=>new(){Content=value,IsChecked=yes};
-        var scope=new ComboBox{ItemsSource=new[]{L("Полная запись","Повний запис","Full record"),L("Печатаемые поля","Друковані поля","Printed fields"),L("Выбранные поля","Вибрані поля","Selected fields")},SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch};
-        var fields=new ListBox{ItemsSource=names,SelectionMode=SelectionMode.Multiple,MaxHeight=150,IsVisible=false};
+        var scope=new ComboBox{ItemsSource=new[]{L("Полная запись","Повний запис","Full record"),L("Печатаемые поля","Друковані поля","Printed fields"),L("Выбранные поля","Вибрані поля","Selected fields")},SelectedIndex=ArchiveTemplateStyle.ScopeIndex(defaults),HorizontalAlignment=HorizontalAlignment.Stretch};
+        var fields=new ListBox{ItemsSource=names,SelectionMode=SelectionMode.Multiple,MaxHeight=150,IsVisible=scope.SelectedIndex==2};
         body.Children.Add(Text(L("Состав архивируемых данных","Склад архівованих даних","Archive contents")));body.Children.Add(scope);body.Children.Add(fields);
-        var fieldHint=Text(L("Выберите точные имена полей. Для каждой записи берутся только существующие поля; пустой выбор записи запрещён.","Виберіть точні імена полів. Для кожного запису беруться лише наявні поля; порожній вибір запису заборонено.","Choose exact field names. Each entry uses its existing selected fields; empty entry selections are refused."));fieldHint.IsVisible=false;body.Children.Add(fieldHint);
+        var fieldHint=Text(L("Выберите точные имена полей. Для каждой записи берутся только существующие поля; пустой выбор записи запрещён.","Виберіть точні імена полів. Для кожного запису беруться лише наявні поля; порожній вибір запису заборонено.","Choose exact field names. Each entry uses its existing selected fields; empty entry selections are refused."));fieldHint.IsVisible=scope.SelectedIndex==2;body.Children.Add(fieldHint);
         scope.SelectionChanged+=(_,_)=>fields.IsVisible=fieldHint.IsVisible=scope.SelectedIndex==2;
-        var attachment=Check(L("Вложения","Вкладення","Attachments"));var history=Check(L("История редакций","Історія редакцій","Entry history"));var icons=Check(L("Пользовательские иконки","Користувацькі іконки","Custom icons"));
+        var defaultNames=ArchiveTemplateStyle.FieldNames(defaults);
+        foreach(var name in names.Where(n=>defaultNames.Contains(n,StringComparer.Ordinal)))fields.SelectedItems?.Add(name);
+        if(defaultNames.Any(n=>!names.Contains(n,StringComparer.Ordinal)))
+            fieldHint.Text += " " + L("Часть имён из шаблона отсутствует в выбранных записях.","Частина імен із шаблону відсутня у вибраних записах.","Some template names are absent from the selected entries.");
+        var attachment=Check(L("Вложения","Вкладення","Attachments"),defaults.ArchiveAttachments);var history=Check(L("История редакций","Історія редакцій","Entry history"),defaults.ArchiveHistory);var icons=Check(L("Пользовательские иконки","Користувацькі іконки","Custom icons"),defaults.ArchiveCustomIcons);
         body.Children.Add(attachment);body.Children.Add(history);body.Children.Add(icons);
-        var duplex=Check(L("Двусторонняя печать","Двосторонній друк","Duplex printing"),true);
-        var one=Check(L("Одна запись на физической карточке","Один запис на фізичній картці","One record per physical card"));
-        body.Children.Add(duplex);body.Children.Add(one);duplex.IsCheckedChanged+=(_,_)=>one.IsEnabled=duplex.IsChecked==true;
+        var duplex=Check(L("Двусторонняя печать","Двосторонній друк","Duplex printing"),defaults.DuplexEnabled);
+        var one=Check(L("Одна запись на физической карточке","Один запис на фізичній картці","One record per physical card"),defaults.ArchiveOneRecord);
+        one.IsEnabled=duplex.IsChecked==true;body.Children.Add(duplex);body.Children.Add(one);duplex.IsCheckedChanged+=(_,_)=>one.IsEnabled=duplex.IsChecked==true;
         var encrypted=Check(L("Шифрование архивных QR","Шифрування архівних QR","Encrypt archive QR codes"));
         var anon=Check(L("Обезличивание архивных подписей","Знеособлення архівних підписів","Anonymize archive captions"));anon.IsEnabled=false;
         var pw=new TextBox{PasswordChar='●',PlaceholderText=L("Пароль восстановления","Пароль відновлення","Recovery password"),IsEnabled=false};
@@ -42,7 +47,9 @@ internal sealed class KpcPrintSetupWindow : Window
         body.Children.Add(encrypted);body.Children.Add(pw);body.Children.Add(confirm);body.Children.Add(anon);
         var warning=Text(mixed?L("Внимание: обычные карточки остаются открытыми даже при шифровании и обезличивании архивных QR.","Увага: звичайні картки залишаються відкритими навіть при шифруванні й знеособленні архівних QR.","Warning: ordinary cards remain readable even with encrypted and anonymized archive QR codes."):
             L("Без шифрования QR содержит открытые секреты. QR-профиль предварительный; сначала проверьте печать и сканирование.","Без шифрування QR містить відкриті секрети. QR-профіль попередній; спочатку перевірте друк і сканування.","Unencrypted QR codes contain readable secrets. QR profile is provisional; test printing and scanning first."));warning.Classes.Add("hint");body.Children.Add(warning);
-        var storageHint=Text(L("Выбранный состав, пароль восстановления и идентификаторы архива не сохраняются в настройках.","Вибраний склад, пароль відновлення та ідентифікатори архіву не зберігаються в налаштуваннях.","Selected contents, recovery password and archive identifiers are not stored in settings."));
+        var captionWarning=Text(L("Шифрование QR не скрывает открытые подписи. Обезличивание скрывает название и дополнительные данные на архивных карточках.","Шифрування QR не приховує відкриті підписи. Знеособлення приховує назву й додаткові дані на архівних картках.","QR encryption does not hide visible captions. Anonymization hides entry titles and additional data on archive cards."));
+        captionWarning.Classes.Add("hint");body.Children.Add(captionWarning);
+        var storageHint=Text(L("Изменения состава в этом задании, пароль восстановления и идентификаторы не сохраняются в настройках.","Зміни складу в цьому завданні, пароль відновлення та ідентифікатори не зберігаються в налаштуваннях.","Job-specific changes to contents, recovery password and identifiers are not stored in settings."));
         storageHint.Classes.Add("hint");body.Children.Add(storageHint);
         var notice=Text("");notice.Classes.Add("hint");body.Children.Add(notice);
         start.Click+=(_,_)=>

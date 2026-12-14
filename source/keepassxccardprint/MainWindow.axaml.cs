@@ -456,9 +456,35 @@ public partial class MainWindow : Window
 
     private void OnMappingNumericKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key is not (Key.Up or Key.Down) ||
-            sender is not TextBox { DataContext: MappingEditor { Enabled: true } editor, Tag: string field }) return;
-        StepMappingNumber(editor, field, e.Key==Key.Up ? 1 : -1);
+        if (sender is not TextBox { DataContext: MappingEditor { Enabled: true } editor, Tag: string field }) return;
+        switch (e.Key)
+        {
+            case Key.Escape: _vm.RestoreMappingNumericDraft(field); break;
+            case Key.Enter: break; // Valid mapping edits are already applied live.
+            case Key.Up: StepMappingNumber(editor,field,+1); break;
+            case Key.Down: StepMappingNumber(editor,field,-1); break;
+            default: return;
+        }
+        e.Handled=true;
+    }
+
+    private void OnAppearanceNumericLostFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (sender is TextBox { DataContext: AppearanceField { IsNumeric: true, IsEditable: true } field })
+            field.ApplyNumericDraft(finish:true);
+    }
+
+    private void OnAppearanceNumericKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox { DataContext: AppearanceField { IsNumeric: true, IsEditable: true } field }) return;
+        switch (e.Key)
+        {
+            case Key.Enter: field.ApplyNumericDraft(finish:true); break;
+            case Key.Escape: field.DiscardNumericDraft(); break;
+            case Key.Up: field.Nudge(+1); break;
+            case Key.Down: field.Nudge(-1); break;
+            default: return; // Tab, selection, clipboard, and caret keys remain native.
+        }
         e.Handled=true;
     }
 
@@ -1669,7 +1695,7 @@ public partial class MainWindow : Window
         if(!_vm.CanPrepareArchive)return;
         try
         {
-            var dialog=new KpcPrintSetupWindow(_settings.Language,_vm.IsAllPrintMode,_vm.ArchiveFieldNames(),_vm.ArchiveQrSize);
+            var dialog=new KpcPrintSetupWindow(_settings.Language,_vm.IsAllPrintMode,_vm.ArchiveFieldNames(),_vm.ArchiveQrSize,_vm.ArchiveTemplateDefaults);
             var result=await dialog.ShowDialog<KpcPrintSetupResult?>(this);
             if(result is not null)await _vm.PrepareArchiveAsync(result.Options,result.Credential);
         }

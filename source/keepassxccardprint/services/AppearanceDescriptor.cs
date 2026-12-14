@@ -36,6 +36,9 @@ public sealed class DesignChoice(string code, string language, string? fieldKey 
         : fieldKey is not null && fieldKey.EndsWith("_font", StringComparison.Ordinal) && Code != "inherit"
         ? Code : (fieldKey, Code) switch
     {
+        ("archive_scope", "full") => L("Полная запись", "Повний запис", "Full record"),
+        ("archive_scope", "printed") => L("Печатаемые поля", "Друковані поля", "Printed fields"),
+        ("archive_scope", "selected") => L("Выбранные поля", "Вибрані поля", "Selected fields"),
         ("notes_alignment", "justify") => L("По ширине", "За шириною", "Justify"),
         ("notes_hyphen_language", "auto") => L("Автоматически", "Автоматично", "Automatic"),
         ("notes_hyphen_language", _) => HyphenationPackages.Find(Code)?.Name ?? Code,
@@ -141,10 +144,7 @@ public sealed class AppearanceField : INotifyPropertyChanged
                 "title_font" or "label_font" or "secret_font" or "header_group_font" or
                 "page_badge_font" or "auth_badge_font" or
                 "back_caption_title_font" or "back_caption_subtitle_font" => TemplateEditorLayout.L(_language,"Шрифт","Шрифт","Font"),
-                "archive_width_mm" => TemplateEditorLayout.L(_language,"Ширина","Ширина","Width"),
-                "archive_height_mm" => TemplateEditorLayout.L(_language,"Высота","Висота","Height"),
                 "archive_qr_size_mm" => TemplateEditorLayout.L(_language,"Размер QR","Розмір QR","QR size"),
-                "archive_title_size_pt" => TemplateEditorLayout.L(_language,"Размер названия","Розмір назви","Title size"),
                 "title_size_pt" or "label_size_pt" or "value_size_pt" or "header_group_size_pt" or
                 "footer_size_pt" or "auth_badge_size_pt" or
                 "footer_uuid_size_pt" or "footer_date_size_pt" or "back_caption_title_size_pt" or
@@ -204,6 +204,7 @@ public sealed class AppearanceField : INotifyPropertyChanged
     private readonly Action<CardAppearance,string> _write;
     private readonly string _type;
     private string _text = "";
+    private string? _numericDraft;
     // A built-in preset is read-only even if a control sends a stale binding update.
     private bool _isReadOnly;
     public bool IsReadOnly
@@ -213,6 +214,7 @@ public sealed class AppearanceField : INotifyPropertyChanged
         {
             if (_isReadOnly == value) return;
             _isReadOnly = value;
+            if (value) DiscardNumericDraft();
             Raise();
             Raise(nameof(IsEditable));
         }
@@ -231,9 +233,114 @@ public sealed class AppearanceField : INotifyPropertyChanged
     public string TextValue
     {
         get => _text;
-        set { if (IsReadOnly || _text == value) return; _text = value ?? ""; Raise();
-              if (IsText) Commit(_text); }
+        set
+        {
+            if (IsReadOnly) return;
+            // Programmatic changes (including automatic mode and steppers) are
+            // explicit commits; they must not leave a stale manual draft behind.
+            DiscardNumericDraft();
+            if (_text == value) return;
+            _text = value ?? ""; Raise();
+            if (IsText) Commit(_text);
+        }
     }
+    // Only the editor binding uses this property. TextValue remains the applied,
+    // canonical value for other callers and the existing descriptor contract.
+    public string EditorText
+    {
+        get => _numericDraft ?? _text;
+        set
+        {
+            if (IsReadOnly) return;
+            if (!IsNumeric) { TextValue = value; return; }
+            value ??= "";
+            if (EditorText == value) return;
+            _numericDraft = value;
+            // Never notify EditorText here: a source-to-target echo would move
+            // the caret, destroy selection or strip a trailing decimal separator.
+            NotifyNumericDraft();
+        }
+    }
+    public bool HasNumericDraft => _numericDraft is not null;
+    public bool NumericDraftInvalid => _numericDraft is not null && !TryReadNumericDraft(out _);
+    public event EventHandler? NumericDraftChanged;
+    public string NumericEditorHint
+    {
+        get
+        {
+            if (!NumericDraftInvalid) return Description;
+            var (min,max) = NudgeBounds();
+            string hint = TemplateEditorLayout.L(_language,
+                "Введите допустимое число (Enter — применить, Esc — отменить).",
+                "Введіть допустиме число (Enter — застосувати, Esc — скасувати).",
+                "Enter a valid number (Enter to apply, Esc to cancel).");
+            if (double.IsFinite(min) && double.IsFinite(max))
+                hint += " " + min.ToString("0.###",CultureInfo.InvariantCulture) + " – " + max.ToString("0.###",CultureInfo.InvariantCulture) + ".";
+            if (Key is "back_caption_title_size_pt" or "back_caption_subtitle_size_pt")
+                hint += " " + TemplateEditorLayout.L(_language,"0 — автоматически, иначе 2–18.","0 — автоматично, інакше 2–18.","0 = automatic, otherwise 2–18.");
+            return hint + Environment.NewLine + Description;
+        }
+    }
+    private bool TryReadNumericDraft(out double number)
+    {
+        number = 0;
+        if (_numericDraft is null) return false;
+        var text = _numericDraft.Trim().Replace(',', '.');
+        // Empty text, sign only, or an unfinished fraction is not a number yet.
+        if (text.Length == 0 || text.EndsWith('.')) return false;
+        if (IsInteger)
+        {
+            if (!int.TryParse(text,NumberStyles.Integer,CultureInfo.InvariantCulture,out var integer)) return false;
+            number = integer;
+        }
+        else if (!double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out number) || !double.IsFinite(number)) return false;
+        var (min,max) = NudgeBounds();
+        if (number < min || number > max) return false;
+        if ((Key is "back_caption_title_size_pt" or "back_caption_subtitle_size_pt") && number > 0 && number < 2) return false;
+        return true;
+    }
+    internal void RefreshNumericDraftValidation()
+    {
+        if (!HasNumericDraft) return;
+        Raise(nameof(NumericDraftInvalid)); Raise(nameof(NumericEditorHint));
+    }
+    private void NotifyNumericDraft()
+    {
+        Raise(nameof(HasNumericDraft)); Raise(nameof(NumericDraftInvalid)); Raise(nameof(NumericEditorHint));
+        NumericDraftChanged?.Invoke(this,EventArgs.Empty);
+    }
+    // Live preview applies only a complete valid number and never rewrites the
+    // draft. Automatic mode (zero) is deferred to explicit commit so it cannot
+    // hide the focused text box while a user is typing a decimal value.
+    internal bool ApplyNumericDraft(bool finish)
+    {
+        if (_numericDraft is null) return true;
+        if (IsReadOnly || !TryReadNumericDraft(out double number)) return false;
+        if (!finish && IsAutomaticSupported && number == 0) return true;
+        string before = _read(_appearance);
+        string canonical = IsInteger ? ((int)number).ToString(CultureInfo.InvariantCulture)
+            : number.ToString("R",CultureInfo.InvariantCulture);
+        _write(_appearance,canonical);
+        _text = _read(_appearance);
+        if (finish)
+        {
+            _numericDraft = null;
+            Raise(nameof(EditorText)); NotifyNumericDraft();
+        }
+        if (!string.Equals(before,_text,StringComparison.Ordinal))
+        {
+            Raise(nameof(TextValue)); Raise(nameof(AutomaticValue)); Raise(nameof(ManualTextVisible));
+            ValueChanged?.Invoke(this,EventArgs.Empty);
+        }
+        return true;
+    }
+    internal void DiscardNumericDraft()
+    {
+        if (_numericDraft is null) return;
+        _numericDraft = null;
+        Raise(nameof(EditorText)); NotifyNumericDraft();
+    }
+
     public bool Checked
     {
         get => _checked;
@@ -282,10 +389,12 @@ public sealed class AppearanceField : INotifyPropertyChanged
         "header_height_mm" => (0, 50),
         "header_top_mm" => (.9, 20),
         "header_gap_mm" => (0, 40),
-        "archive_width_mm" => (35, 205),
-        "archive_height_mm" => (45, 292),
+        "width_mm" => (35, 205),
+        "height_mm" => (45, 292),
+        "padding_mm" => (0, 15),
+        "recovery_columns" => (1, 3),
+        "label_column_pct" => (15, 55),
         "archive_qr_size_mm" => (30, 50),
-        "archive_title_size_pt" => (6, 12),
         "footer_height_mm" => (2, 20),
         "footer_bottom_shift_mm" => (0, _appearance.FooterMaximumBottomShiftMm),
         "header_group_size_pt" => (2, 24),
@@ -305,14 +414,17 @@ public sealed class AppearanceField : INotifyPropertyChanged
     public void Nudge(int direction)
     {
         if (IsReadOnly || !IsNumeric || direction == 0) return;
-        var normalized = (_text ?? string.Empty).Replace(',', '.');
         double current;
-        if (!double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out current)
-            || !double.IsFinite(current))
-            return; // A partially typed value must not be reset to zero.
+        if (HasNumericDraft)
+        {
+            if (!TryReadNumericDraft(out current)) return; // Keep invalid input for correction or Esc.
+        }
+        else if (!double.TryParse(_text.Replace(',', '.'),NumberStyles.Float,CultureInfo.InvariantCulture,out current)
+                 || !double.IsFinite(current)) return;
         var (min,max) = NudgeBounds();
         double next = Math.Clamp(Math.Round(current + Math.Sign(direction)*NudgeStep(),
             3, MidpointRounding.AwayFromZero),min,max);
+        if (IsInteger) next = Math.Clamp(next,int.MinValue,int.MaxValue);
         string newText = IsInteger ? ((int)Math.Round(next)).ToString(CultureInfo.InvariantCulture)
                                    : next.ToString("0.###", CultureInfo.InvariantCulture);
         TextValue = newText;
@@ -339,6 +451,7 @@ public sealed class AppearanceField : INotifyPropertyChanged
         Raise(nameof(AutomaticLabel));
         RefreshColorPresentation();
         Raise(nameof(Description));
+        Raise(nameof(NumericEditorHint));
         foreach (var choice in Choices) choice.Relocalize(language);
     }
 
@@ -352,7 +465,9 @@ public sealed class AppearanceField : INotifyPropertyChanged
             _text=FontWeights.Normalize(_text);
             _write(_appearance,_text); // Keep the displayed weight in canonical numeric form
         }
-        Raise(nameof(TextValue));RefreshColorPresentation();
+        Raise(nameof(TextValue));
+        if (!HasNumericDraft) Raise(nameof(EditorText));
+        RefreshColorPresentation();
         Raise(nameof(AutomaticValue));Raise(nameof(ManualTextVisible));
         _checked=string.Equals(_text,"true",StringComparison.OrdinalIgnoreCase);Raise(nameof(Checked));
         _selected=Choices.FirstOrDefault(x=>x.Code==_text) ?? Choices.FirstOrDefault();Raise(nameof(SelectedChoice));
@@ -369,7 +484,7 @@ public static class AppearanceDescriptor
         => Create(model, "ru");
     public static IReadOnlyList<AppearanceField> Create(CardAppearance model, string language)
     {
-        var result = new List<AppearanceField>(197);
+        var result = new List<AppearanceField>(204);
         void Add(string group,string label,string key,string type,Func<CardAppearance,string> reader,Action<CardAppearance,string> writer,string? choices)
             => result.Add(new AppearanceField(group,label,key,type,model,reader,writer,choices,language));
         // Both proportional system faces and bundled monospaced faces work for
@@ -380,10 +495,17 @@ public static class AppearanceDescriptor
             .Distinct(StringComparer.OrdinalIgnoreCase));
             Add("Геометрия", "Ширина, мм", "width_mm", "double", a => a.WidthMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.WidthMm = ParseDouble(v,a.WidthMm), null);
             Add("Геометрия", "Высота, мм", "height_mm", "double", a => a.HeightMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.HeightMm = ParseDouble(v,a.HeightMm), null);
-            Add("Архив", "Ширина архивной карточки, мм", "archive_width_mm", "double", a => a.ArchiveWidthMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveWidthMm = Math.Clamp(ParseDouble(v,a.ArchiveWidthMm),35,205), null);
-            Add("Архив", "Высота архивной карточки, мм", "archive_height_mm", "double", a => a.ArchiveHeightMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveHeightMm = Math.Clamp(ParseDouble(v,a.ArchiveHeightMm),45,292), null);
             Add("Архив", "Размер архивного QR, мм", "archive_qr_size_mm", "double", a => a.ArchiveQrSizeMm.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveQrSizeMm = Math.Clamp(ParseDouble(v,a.ArchiveQrSizeMm),30,50), null);
-            Add("Архив", "Размер названия архива, pt", "archive_title_size_pt", "double", a => a.ArchiveTitleSizePt.ToString(CultureInfo.InvariantCulture), (a,v) => a.ArchiveTitleSizePt = Math.Clamp(ParseDouble(v,a.ArchiveTitleSizePt),6,12), null);
+            Add("Архив", "Состав записи", "archive_scope", "string", a => a.ArchiveScope, (a,v) => a.ArchiveScope = v, "full,printed,selected");
+            Add("Архив", "Имена полей", "archive_field_names", "string", a => a.ArchiveFieldNames, (a,v) => a.ArchiveFieldNames = v, null);
+            Add("Архив", "Вложения", "archive_attachments", "bool", a => a.ArchiveAttachments.ToString(), (a,v) => a.ArchiveAttachments = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "История редакций", "archive_history", "bool", a => a.ArchiveHistory.ToString(), (a,v) => a.ArchiveHistory = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "Свои иконки", "archive_custom_icons", "bool", a => a.ArchiveCustomIcons.ToString(), (a,v) => a.ArchiveCustomIcons = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "Одна запись", "archive_one_record", "bool", a => a.ArchiveOneRecord.ToString(), (a,v) => a.ArchiveOneRecord = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "Имя пользователя", "archive_show_username", "bool", a => a.ArchiveShowUserName.ToString(), (a,v) => a.ArchiveShowUserName = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "URL", "archive_show_url", "bool", a => a.ArchiveShowUrl.ToString(), (a,v) => a.ArchiveShowUrl = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "Дата изменения", "archive_show_modified", "bool", a => a.ArchiveShowModified.ToString(), (a,v) => a.ArchiveShowModified = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
+            Add("Архив", "Параметры QR", "archive_show_qr_info", "bool", a => a.ArchiveShowQrInfo.ToString(), (a,v) => a.ArchiveShowQrInfo = string.Equals(v, "true", StringComparison.OrdinalIgnoreCase), null);
             Add("Геометрия", "Плотность", "density", "string", a => a.Density.ToString(), (a,v) => a.Density = v, "compact,normal,large");
             Add("Геометрия", "Стиль", "style", "string", a => a.Style.ToString(), (a,v) => a.Style = v, "archive,technical,classic,minimal,table");
             Add("Шрифты", "Моноширинный шрифт", "secret_font", "string", a => a.SecretFont.ToString(), (a,v) => a.SecretFont = v, "Atkinson Hyperlegible Mono,JetBrains Mono NL,Recursive Mono,IBM Plex Mono,Source Code Pro,Geist Mono,Cascadia Mono");
@@ -577,7 +699,7 @@ public static class AppearanceDescriptor
             Add("Иконки и цвета", "Цвет фона пустого оборота", "empty_back_background_color", "string", a=>a.EmptyBackBackgroundColor, (a,v)=>a.EmptyBackBackgroundColor=v, null);
             Add("Иконки и цвета", "Окраска иконок", "palette_icon_color_mode", "string", a=>CardIconColoring.NormalizeShared(a.PaletteIconColorMode), (a,v)=>a.PaletteIconColorMode=CardIconColoring.NormalizeShared(v), CardIconColoring.SharedOptions);
             Add("Иконки и цвета", "Окраска", "entry_icon_color_mode", "string", a=>CardIconColoring.NormalizeEntry(a.EntryIconColorMode), (a,v)=>CardIconColoring.SetEntryMode(a,v), CardIconColoring.EntryOptions);
-        if (result.Count != 197) throw new InvalidOperationException($"Appearance property registry out of sync: {result.Count} found, 197 expected.");
+        if (result.Count != 204) throw new InvalidOperationException($"Appearance property registry out of sync: {result.Count} found, 204 expected.");
         return result;
     }
 }

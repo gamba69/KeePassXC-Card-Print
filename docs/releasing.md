@@ -97,16 +97,19 @@ two spaces before the ZIP basename.
 
 ## Building locally
 
-`build.bat` creates the Native AOT ZIP and checksum without functional tests.
-Use `build.bat release` for the full release test suite; `build.bat clean`
-forces a complete rebuild. `clean.bat` only removes generated output and caches.
-Double-clicking `build.bat` pauses after success **or failure**, leaving its
-results visible. Automation can invoke `build.bat release --no-pause` (also accepts
-`/no-pause` and `-nopause`), which exits immediately and preserves the exit
-code. The runnable application is written to `publish/`, and the ZIP plus
-`.sha256` are written to `dist/`. Both directories are overwritten by the
-next build and excluded by `.gitignore`. Build intermediates use the usual
-ignored `bin/`, `obj/` and `.build-cache/` paths; there is no latest-build index.
+`build.bat` defaults to FAST: Native AOT with a verified ZIP/checksum in `dist/`
+for local updates, without the full functional tests. Explicit `build.bat dev`
+builds the managed application for UI work without packaging.
+Use `build.bat release` for the full release test suite and verified ZIP/checksum;
+`build.bat clean` forces a clean release rebuild. `clean.bat` only removes generated
+output and caches. Double-clicking `build.bat` pauses after success **or failure**.
+Automation can invoke `build.bat release --no-pause` (also accepts `/no-pause`
+and `-nopause`), which exits immediately and preserves the exit code.
+Only RELEASE/CLEAN write the tested application to `publish/`. FAST and
+RELEASE/CLEAN replace `dist/` with the verified ZIP plus `.sha256` after
+package acceptance. Do not distribute FAST as a tested release; explicitly
+run RELEASE/CLEAN before distribution. DEV leaves both directories unchanged.
+Local build outputs and completion markers stay in ignored `bin/` and `.build-cache/`.
 
 Running `build.bat` locally never uploads files or creates a GitHub release.
 

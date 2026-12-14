@@ -4,19 +4,21 @@
 
 See [`tests/`](../tests/README.md). Full release and clean builds run the
 headless [`Regression`](../tests/regression/README.md) in managed and Native AOT
-modes; the fast build skips functional tests. The standalone interactive
+modes; DEV and FAST skip functional tests. The standalone interactive
 [`Workbench`](../tests/workbench/README.md) is built and launched only on
 request. It retains all 12 probes and physical camera/printer trials. Neither
 host is part of the product project or release package. Existing self-tests of
 the actual packaged executable continue unchanged.
 
-## Mandatory tests in a normal build
+## Mandatory tests in a release build
 
-Running `build.bat` performs source-level checks, a managed pre-AOT layout
-self-test, and tests in the published Native AOT executable. The tests are not
-disabled by default. The build exits non-zero on a failure. The release ZIP and its SHA-256
-checksum are created only after the self-tests pass; the package is checked
-for expected files, exclusions, and decompression integrity.
+All modes perform source-level and applicable security checks. `build.bat release`
+and `build.bat clean` also run managed pre-AOT smoke, independent regression hosts,
+and the actual published Native AOT executable tests. CI requires these checks.
+The build exits non-zero on a failure. RELEASE/CLEAN package only after the
+self-tests pass. FAST also packages for local updates, without functional tests.
+Every native package is checked for expected files, exclusions, decompression
+integrity, SHA-256 and production updater acceptance before replacing dist/.
 The tested executable and its runtime files live in `publish/`; successful
 release archives and checksums are emitted to `dist/`. The build script also
 checks the runner and GitHub Actions output paths to prevent layout regressions.

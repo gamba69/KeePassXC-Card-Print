@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using Avalonia.Threading;
+using KeePassXCCardPrint.Archive;
 using KeePassXCCardPrint.Models;
 using KeePassXCCardPrint.Rendering;
 using KeePassXCCardPrint.Services;
@@ -16,7 +17,8 @@ public sealed partial class ShellViewModel
     private string _templatePreviewError = "";
     private string _templateHighlightGroup = "";
     private PreviewHitRegion? _templateHoverRegion, _templateSelectedRegion;
-    public bool TemplatePreviewForced => _templatePreviewMode is { Id: not "actual" } && TemplateEditorActive && IsOrdinaryPrintMode;
+    public bool TemplatePreviewOptionsVisible => TemplateEditorActive && TemplateStandardMode;
+    public bool TemplatePreviewForced => _templatePreviewMode is { Id: not "actual" } && TemplateEditorActive && TemplateStandardMode && IsOrdinaryPrintMode;
     public TemplateEditorSection? TemplatePreviewMode
     {
         get => _templatePreviewMode;
@@ -100,7 +102,7 @@ public sealed partial class ShellViewModel
         _templateHoverRegion=null;
         NotifyTemplateHighlight();
         NotifyPreviewPrerequisites();
-        foreach(var property in new[]{nameof(TemplatePreviewForced),nameof(PreviewScene),nameof(PreviewPreviousScene),
+        foreach(var property in new[]{nameof(TemplatePreviewOptionsVisible),nameof(PreviewSheetToggleEnabled),nameof(ShowOrdinaryPrintPreview),nameof(PreviewHasCard),nameof(PreviewCanGoBack),nameof(PreviewCanGoNext),nameof(PreviewDuplexAvailable),nameof(TemplatePreviewForced),nameof(PreviewScene),nameof(PreviewPreviousScene),
             nameof(PreviewDisplayWidth),nameof(PreviewDisplayHeight),nameof(PreviewUpdating),nameof(PreviewEmpty),
             nameof(PreviewError),nameof(PreviewFaceLabel),nameof(PreviewCardCount),nameof(TemplateHighlightSection),nameof(TemplateHighlightGroup),nameof(PrintReady)})
             Changed(property);
@@ -134,7 +136,7 @@ public sealed partial class ShellViewModel
         NotifyTemplatePreview();
         var cancellation = new CancellationTokenSource();
         _templatePreviewCancellation = cancellation;
-        var mode = _templatePreviewMode!.Id;
+        var mode = _templatePreviewMode?.Id ?? "actual";
         var appearance = SnapshotAppearance(_appearance);
         var mapping = CloneMap(_map);
         var anchor = _cardParts.Count > _cardIndex ? _cardParts[_cardIndex].Front : null;

@@ -20,6 +20,7 @@ public sealed partial class ShellViewModel
         ClearTemplatePreviewSelection();
         Changed(nameof(TemplateArchiveMode)); Changed(nameof(TemplateStandardMode));
         RebuildTemplateSections();
+        ScheduleTemplatePreview();
         PreferencesChanged?.Invoke(this, EventArgs.Empty);
     }
     public TemplateEditorSection? SelectedTemplateEditorSection
@@ -104,7 +105,7 @@ public sealed partial class ShellViewModel
     {
         TemplateEditorGroups.Clear();
         var fields = AppearanceFields.ToDictionary(f => f.Key, StringComparer.Ordinal);
-        foreach (var group in TemplateEditorLayout.GroupsForSection(_selectedTemplateEditorSection?.Id))
+        foreach (var group in TemplateEditorLayout.GroupsForSection(_selectedTemplateEditorSection?.Id, TemplateArchiveMode))
         {
             var members = group.Keys.Select(key => fields[key]).ToArray();
             TemplateEditorGroups.Add(new(group.Id, TemplateEditorLayout.L(_settings.Language, group.Ru, group.Uk, group.En), members)
@@ -125,7 +126,7 @@ public sealed partial class ShellViewModel
                 available ? TemplateEditorLayout.L(_settings.Language, "Информация", "Інформація", "Information") : section.Label,
                 Array.Empty<AppearanceField>())
             {
-                Help = available ? ArchiveTemplateHint : ArchivePrintUnavailableLabel + "\n\n" + ArchiveTemplateHint
+                Help = available ? ArchiveTemplateSectionHelp(section.Id) : ArchivePrintUnavailableLabel + "\n\n" + ArchiveTemplateHint
             });
         }
         RefreshTemplateEditorVisibility();
@@ -146,9 +147,10 @@ public sealed partial class ShellViewModel
 
     public void NavigateTemplateEditor(string sectionId)
     {
-        // A deliberate Ctrl-click on an ordinary preview navigates to its real editor.
-        if (TemplateArchiveMode && TemplateEditorLayout.Sections.Any(s => s.Id == sectionId))
-            SetTemplateRepresentationMode("standard");
+        if (TemplateArchiveMode && sectionId == "general") sectionId = "archive-general";
+        if (TemplateArchiveMode && !TemplateEditorLayout.ArchiveSections.Any(s => s.Id == sectionId) &&
+            TemplateEditorLayout.Sections.Any(s => s.Id == sectionId)) SetTemplateRepresentationMode("standard");
+        else if (TemplateStandardMode && sectionId.StartsWith("archive-",StringComparison.Ordinal)) SetTemplateRepresentationMode("archive");
         var section = TemplateEditorSections.FirstOrDefault(s => s.Id == sectionId);
         if (section is null) return;
         ActiveTab = 1;
@@ -162,5 +164,6 @@ public sealed partial class ShellViewModel
         ClearTemplatePreviewSelection();
         NotifyTemplateHighlight();
         if (!TemplateEditorActive) ResetTemplatePreview();
+        else ScheduleTemplatePreview();
     }
 }

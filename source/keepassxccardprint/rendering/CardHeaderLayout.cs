@@ -46,7 +46,7 @@ internal static class CardHeaderLayout
     private static float Safe(double value,double fallback,double min,double max) =>
         (float)(double.IsFinite(value)?Math.Clamp(value,min,max):fallback);
 
-    internal static Plan Measure(CardAppearance a, VaultRecord record)
+    internal static Plan Measure(CardAppearance a, VaultRecord record, string? authOverride=null, bool suppressIcon=false)
     {
         // The text row is inset from the card's top border. Its bottom margin must
         // mirror the top margin, otherwise title/icon/badge appear too high.
@@ -55,7 +55,7 @@ internal static class CardHeaderLayout
         float pad = (float)Math.Clamp(a.PaddingMm, 0, 15);
         float width = (float)a.WidthMm - pad * 2;
         float density = CardLayoutEngine.DensityScale(a);
-        bool iconVisible = a.EntryIconMode != "none" && a.EntryIconPrintMode != "none" &&
+        bool iconVisible = !suppressIcon && a.EntryIconMode != "none" && a.EntryIconPrintMode != "none" &&
                            !(a.EntryIconMode == "custom" && record.CustomIconPng is null);
         float icon = iconVisible ? (float)Math.Clamp(a.EntryIconSizeMm, 0, 13) : 0;
         float iconReserve = icon > 0 ? icon + 1.2f : 0;
@@ -63,7 +63,7 @@ internal static class CardHeaderLayout
         float titleStep = Math.Max(1.2f, titleSize * PtToMm * 1.45f);
         float groupSize = (float)Math.Clamp(a.HeaderGroupSizePt * density, 2, 24);
         float groupStep = Math.Max(.9f, groupSize * PtToMm * 1.35f);
-        string authText = a.AuthBadgeShow ? AuthenticationText(record) : "";
+        string authText = a.AuthBadgeShow ? (authOverride ?? AuthenticationText(record)) : "";
         float chipSize = Safe(a.FooterSizePt,5.6,2,15);
         float authSize = Safe(a.AuthBadgeSizePt,5.5,2,15);
         string pageFont=Inherit(a.PageBadgeFont,a.LabelFont), pageWeight=Inherit(a.PageBadgeWeight,a.LabelWeight);

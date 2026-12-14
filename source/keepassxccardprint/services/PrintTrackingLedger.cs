@@ -54,7 +54,7 @@ public sealed class PrintTrackingLedger
         if(!inMemory && File.Exists(_path))
         {
             if(new FileInfo(_path).Length>2_000_000)throw new InvalidDataException("Слишком большой журнал печати.");
-            _data=JsonSerializer.Deserialize(File.ReadAllBytes(_path),PrintTrackingJsonContext.Default.PrintTrackingData)
+            _data=JsonSerializer.Deserialize(ConfigurationFile.ReadAllBytes(_path, 2_000_000),PrintTrackingJsonContext.Default.PrintTrackingData)
                 ?? throw new InvalidDataException("Не удалось прочесть журнал печати.");
             if(_data.Version!=1)throw new InvalidDataException("Неизвестная версия журнала печати.");
         }
@@ -159,10 +159,7 @@ public sealed class PrintTrackingLedger
     private void Save()
     {
         if (_inMemory) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         byte[] json=JsonSerializer.SerializeToUtf8Bytes(_data,PrintTrackingJsonContext.Default.PrintTrackingData);
-        string temp=_path+".tmp";
-        try {File.WriteAllBytes(temp,json);File.Move(temp,_path,true);}
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        ConfigurationFile.Write(_path, json);
     }
 }
