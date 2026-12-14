@@ -164,6 +164,9 @@ internal sealed class KpcPrintPlan : IDisposable
     internal int SideCount => _sides.Length;
     internal bool Duplex { get; }
     internal KpcQrProfile Profile { get; }
+    // Non-secret recipe only, captured before the envelope is disposed. No packet,
+    // plaintext, ciphertext, tag, hash or recovery key is retained here.
+    internal IReadOnlyList<(VaultMetaRevision Revision,VaultMetaPassport Passport)> Recipes { get; private set; }=[];
     internal KpcPrintPlan(List<PhysicalCard> cards, KpcPrintedSide[] sides, bool duplex, KpcQrProfile profile)
     { _cards = cards; _sides = sides; Duplex = duplex; Profile = profile; }
     internal IDisposable Borrow()
@@ -176,7 +179,7 @@ internal sealed class KpcPrintPlan : IDisposable
         public void Dispose() => Interlocked.Exchange(ref _owner,null)?.Release();
     }
     private void Release() { lock (_gate) { _leases--; if (_closing && _leases==0) Clear(); } }
-    private void Clear() { foreach(var side in _sides)side.Dispose(); _cards.Clear(); }
+    private void Clear() { foreach(var side in _sides)side.Dispose(); _cards.Clear(); Recipes=[]; }
     public void Dispose() { lock (_gate) { if(_closing)return;_closing=true;if(_leases==0)Clear(); } }
 
     internal static KpcPrintPlan Build(ArchiveDatabase source, KpcSourceIdentity identity,
@@ -186,6 +189,7 @@ internal sealed class KpcPrintPlan : IDisposable
         KpcLimits.Require(options.Encrypted == (encryption is not null) && (!options.Anonymize || options.Encrypted), KpcError.Selection);
         KpcLimits.Require(requests.Count is > 0 and <= MaxSides && requests.Select(r=>r.EntryId).Distinct().Count()==requests.Count,KpcError.Selection);
         using var builder = new Builder(options.Duplex,options.OneRecordPerCard,profile);
+        var recipes=new List<(VaultMetaRevision,VaultMetaPassport)>();
         foreach (var request in requests)
         {
             token.ThrowIfCancellationRequested();
@@ -198,8 +202,15 @@ internal sealed class KpcPrintPlan : IDisposable
             title = CleanLabel(title);
             if(string.IsNullOrWhiteSpace(title))title=KpcPrintedSide.ShortId(revision.RecordId);
             builder.Add(revision,title,token);
+            var envelope=KpcEnvelope.Inspect(revision.Bytes);
+            var metadata=new VaultMetaRevision(1,identity.DatabaseId,revision.RevisionId,request.EntryId,revision.RecordId,envelope.Encrypted,options.Anonymize);
+            var passport=new VaultMetaPassport(1,identity.DatabaseId,revision.RevisionId,(int)request.Selection.Mode,(int)request.Selection.Flags,
+                request.Selection.FieldNames?.OrderBy(n=>n,StringComparer.Ordinal).ToArray()??[],1,1,6,22,envelope.RawLength,envelope.CompressedLength,
+                envelope.Kdf.MemoryKib,envelope.Kdf.Iterations,envelope.Kdf.Parallelism,Convert.ToHexString(envelope.Salt.Span),
+                envelope.Encrypted?Convert.ToHexString(revision.Bytes.Span.Slice(58,12)):"",profile.Density,profile.FragmentCapacity,profile.SideMm);
+            recipes.Add((metadata,passport));
         }
-        return builder.Finish();
+        var plan=builder.Finish();plan.Recipes=recipes.AsReadOnly();return plan;
     }
     internal static string CleanLabel(string value)
     {

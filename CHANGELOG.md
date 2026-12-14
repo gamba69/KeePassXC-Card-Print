@@ -1,5 +1,17 @@
 # Changelog
 
+## [12.6.5] - 2026-12-13
+
+- Label the metadata regression fixture credential with the approved SYNTHETIC prefix; keep the round-trip and metadata leakage assertions intact.
+- Preserve repository privacy validation without exceptions or rule changes.
+
+## [12.6.4] - 2026-12-13
+
+- Upgrade KeePassXC.Kdbx to 0.5.0 and add the KPC-META/1 preparation layer for the upcoming 12.7 milestone.
+- Add strict append-only metadata parsing, stable identity, causal print status projection, legacy import planning and immutable archive card/recipe objects.
+- Prepare verified encrypted candidates on synthetic databases; never replace the source. Live print tracking remains on the existing 12.6 storage path until commit coordination is qualified.
+- Add regression scenarios including 10,000 deterministic merge/replay cases and an encrypted archive candidate round trip.
+
 ## [12.6.3] - 2026-12-12
 
 - Build archive QR vector contours with SKPathBuilder instead of obsolete SKPath.AddRect, preserving exact geometry and winding fill.

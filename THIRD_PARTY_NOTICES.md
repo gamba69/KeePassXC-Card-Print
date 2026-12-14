@@ -22,8 +22,8 @@ its existing cryptographic dependency and the explicitly pinned KPC Argon2id
 provider. Consult the [Bouncy Castle C# license](https://www.bouncycastle.org/licence.html)
 and the package's notices. System.Formats.Cbor implements the CBOR encoding;
 its existing dependency and upstream license are unchanged.
-See [KeePassXC-Kdbx 0.4.5](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.4.5)
-and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.4.5/LICENSE).
+See [KeePassXC-Kdbx 0.5.0](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.5.0)
+and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.5.0/LICENSE).
 
 <details>
 <summary>KeePassXC.Kdbx MIT license</summary>
