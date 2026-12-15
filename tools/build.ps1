@@ -147,7 +147,8 @@ if ($templatePreviewSource -notmatch $selectedRecord -or
     $templatePreviewSource -notmatch 'CardLayoutEngine\.Build\(partner is null\s*\?\s*\[record\]\s*:\s*\[record,\s*partner\],\s*appearance,\s*mapping,\s*cancellationToken:token\)' -or
     $previewSource -notmatch 'public bool PrintReady\s*=>[^;]*!TemplatePreviewForced\s*&&' -or
     $templatePreviewSource -notmatch 'var record\s*=\s*chosen is null\s*\?\s*null\s*:\s*SnapshotRecord\(chosen\)' -or
-    $templatePreviewSource -notmatch 'private void ScheduleTemplatePreview\(\)\s*\{\s*CancelTemplatePreview\(\);' -or
+    $templatePreviewSource -notmatch 'bool keepArchiveScene\s*=\s*ArchiveTemplateSampleActive\s*&&\s*_archiveSampleFrames\.Current is not null;\s*CancelTemplatePreview\(keepArchiveScene\);' -or
+    $templatePreviewSource -notmatch 'private void CancelTemplatePreview\(bool keepArchiveScene\s*=\s*false\)\s*\{\s*_templatePreviewCancellation\?\.Cancel\(\);\s*_templatePreviewCancellation\s*=\s*null;\s*_archiveSampleStaleTimer\?\.Stop\(\);\s*var old\s*=\s*_templatePreviewScene;\s*_templatePreviewScene\s*=\s*null;\s*if\s*\(!keepArchiveScene\)\s*\{' -or
     $templatePreviewSource -notmatch '_templatePreviewScene\s*=\s*null;' -or
     $templatePreviewSource -notmatch 'if\s*\(card is null\)\s*\{\s*var example=new VaultRecord' -or
     $templatePreviewSource -notmatch 'if\s*\(token\.IsCancellationRequested\s*\|\|\s*!ReferenceEquals\(_templatePreviewCancellation,cancellation\)\)' -or
@@ -155,6 +156,57 @@ if ($templatePreviewSource -notmatch $selectedRecord -or
     throw 'TEMPLATE PREVIEW REGRESSION: forced preview must use selected records or isolated synthetic samples.'
 }
 Write-Host '[PASS] empty selection clears actual preview; forced preview uses selected or isolated synthetic records.' -ForegroundColor Green
+
+# Retention is allowed only for the isolated archive sample, never for a real
+# entry. The synthetic worker branch must return before any vault lookup.
+$archiveTemplateSampleSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\services\ArchiveTemplateSample.cs') -Raw -Encoding UTF8
+$archiveSampleSessionSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\rendering\ArchiveTemplateSampleSession.cs') -Raw -Encoding UTF8
+$sharedNavigationSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\rendering\CardPreviewNavigation.cs') -Raw -Encoding UTF8
+$archiveSampleVmSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\viewmodels\ArchiveTemplatePreviewViewModel.cs') -Raw -Encoding UTF8
+$archiveSampleBranch = [regex]::Match($templatePreviewSource, '(?s)if\s*\(ArchiveTemplateSampleActive\)\s*\{(?<body>.*?)\breturn;\s*\}\s*var mapping\s*=\s*CloneMap\(_map\);\s*var anchor\s*=')
+$realSourcePattern = '\b(?:VaultRecords|VaultSnapshot|VaultCredentials|_snapshot|_preparedArchive|KdbxVaultReader|KdbxDatabase|SnapshotRecord|CurrentPrintLedger)\b'
+if ($templatePreviewSource -notmatch 'public bool ArchiveTemplateSampleActive\s*=>\s*TemplateEditorActive\s*&&\s*TemplateArchiveMode\s*&&\s*_templatePreviewMode\?\.Id!="actual";' -or
+    $templatePreviewSource -notmatch 'public bool TemplatePreviewForced\s*=>\s*ArchiveTemplateSampleActive\s*\|\|' -or
+    -not $archiveSampleBranch.Success -or
+    $archiveSampleBranch.Groups['body'].Value -match $realSourcePattern -or
+    $archiveSampleBranch.Groups['body'].Value -notmatch 'RenderArchiveSampleAsync\(cancellation,position,PreviewTransitionReason\.Rebuild,\s*token=>ArchiveTemplateSampleSession\.Build\(appearance,density,mappingSnapshot,paper,shortEdge,slot,token\)\)' -or
+    $templatePreviewSource -notmatch 'if\s*\(!keepArchiveScene\)\s*\{[^}]*_archiveSampleFrames\.Clear\(\);\s*_archiveSampleSession\?\.Dispose\(\);\s*_archiveSampleSession=null;' -or
+    $archiveTemplateSampleSource -notmatch 'var record\s*=\s*new VaultRecord\s*\{' -or
+    $archiveTemplateSampleSource -notmatch 'records\.ToDictionary\(r=>r\.Uuid,r=>DemoArchiveFactory\.Fields\(r,new Dictionary<string,string>\(\),\[ExtraUrl\]\)\)' -or
+    $archiveTemplateSampleSource -notmatch 'DemoArchiveFactory\.Create\(Guid\.NewGuid\(\),records,fields\)' -or
+    $archiveTemplateSampleSource -notmatch 'KpcSourceIdentity\.New\(source\)' -or
+    $archiveSampleSessionSource -notmatch 'ArchiveTemplateSample\.Build\(appearance,density,token,mapping\)' -or
+    $sharedNavigationSource -notmatch 'PrintDocumentPipeline\.RecordSheet\(sheets\[position\.Page\],appearance,token\)' -or
+    $sharedNavigationSource -notmatch 'CardSkiaRenderer\.Record\(cards\[position\.Card\],appearance,position\.Back\)' -or
+    $archiveSampleVmSource -notmatch 'if\(token\.IsCancellationRequested\s*\|\|\s*!ReferenceEquals\(_templatePreviewCancellation,cancellation\)\s*\|\|\s*!ArchiveTemplateSampleActive\)return;' -or
+    $archiveSampleVmSource -notmatch 'scene\?\.Dispose\(\);created\?\.Dispose\(\);lease\?\.Dispose\(\);' -or
+    ($archiveTemplateSampleSource + $archiveSampleSessionSource + $archiveSampleVmSource) -match $realSourcePattern) {
+    throw 'ARCHIVE TEMPLATE PREVIEW REGRESSION: retained frames must be isolated synthetic samples.'
+}
+Write-Host '[PASS] archive sample retention is isolated from real vault and print job.' -ForegroundColor Green
+
+$previewRepresentationSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\viewmodels\PrintRepresentationViewModel.cs') -Raw -Encoding UTF8
+if ($previewRepresentationSource -notmatch 'if\(!changed\)\s*\{\s*if\(wasForced\) ScheduleCardPreview\(\);\s*else NotifyTemplatePreview\(\);\s*return;\s*\}\s*InvalidateArchiveJob\(\)' -or
+    $previewSource -notmatch 'if\(ArchiveTemplateSampleActive\)\s*\{\s*if\(CanStepArchiveSample\(direction\)\)NavigateArchiveSample\(' -or
+    $archiveSampleVmSource -notmatch 'reusable:sample,lease:sample\.Borrow\(\)' -or
+    $archiveSampleSessionSource -notmatch 'CardPreviewNavigation\.CanStep\(' -or
+    $previewSource -notmatch 'CardPreviewNavigation\.CanStep\(' -or
+    $sharedNavigationSource -notmatch 'CardPreviewSequence\.CanStep\(') {
+    throw 'ARCHIVE PREVIEW NAVIGATION REGRESSION: sample controls must not discard or navigate the actual print job.'
+}
+Write-Host '[PASS] archive sample navigation and actual print representation remain independent.' -ForegroundColor Green
+
+$liveArchiveSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\viewmodels\ArchivePrintViewModel.cs') -Raw -Encoding UTF8
+if ([regex]::Matches($previewSource, 'if\(!EnsureAutomaticArchivePlan\(\)\)return;').Count -ne 2 -or
+    $liveArchiveSource -notmatch 'job\.InputKey==_archiveDesiredKey' -or
+    $liveArchiveSource -notmatch 'key!=_archiveDesiredKey' -or
+    $liveArchiveSource -notmatch 'ResetArchiveProtection\(\);_archiveOptions=new\(\);' -or
+    $previewSource -notmatch 'HasCurrentArchiveJob && !ArchiveBuildActive' -or
+    $previewSource -notmatch 'CapturePrintableJob\(' -or
+    $liveArchiveSource -match 'PrepareArchiveAsync\(') {
+    throw 'LIVE ARCHIVE REGRESSION: automatic preview and output must use only a current plan.'
+}
+Write-Host '[PASS] automatic archive plan, stale result rejection and output gating.' -ForegroundColor Green
 
 
 # Windows-only NuGet references are isolated in the host-specific imported file.

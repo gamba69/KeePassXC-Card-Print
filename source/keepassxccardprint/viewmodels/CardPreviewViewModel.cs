@@ -179,14 +179,14 @@ public sealed partial class ShellViewModel
         }
     }
     public bool HasDesignMessage => !string.IsNullOrWhiteSpace(_designMessage);
-    public SkiaPreviewScene? PreviewScene => !ShowOrdinaryPrintPreview ? null : TemplatePreviewForced ? _templatePreviewScene : _previewScene;
-    public SkiaPreviewScene? PreviewPreviousScene => !ShowOrdinaryPrintPreview || TemplatePreviewForced ? null : _previewPreviousScene;
-    public double PreviewOldOpacity { get=>_previewOldOpacity;private set { _previewOldOpacity=value;Changed();Changed(nameof(TemplateHighlightCaption));Changed(nameof(TemplateHighlightCaptionVisible)); } }
+    public SkiaPreviewScene? PreviewScene => !ShowOrdinaryPrintPreview ? null : TemplatePreviewForced ? TemplateDisplayScene : _previewScene;
+    public SkiaPreviewScene? PreviewPreviousScene => !ShowOrdinaryPrintPreview ? null : ArchiveTemplateSampleActive ? _archiveSampleFrames.Previous : TemplatePreviewForced ? null : _previewPreviousScene;
+    public double PreviewOldOpacity { get=>ArchiveTemplateSampleActive ? _archiveSampleFrames.PreviousOpacity : _previewOldOpacity;private set { _previewOldOpacity=value;Changed();Changed(nameof(TemplateHighlightCaption));Changed(nameof(TemplateHighlightCaptionVisible)); } }
     public bool PreviewUpdating { get=>TemplatePreviewForced ? _templatePreviewBusy : _previewUpdating;private set { if(_previewUpdating==value)return;_previewUpdating=value;Changed();Changed(nameof(PreviewEmpty));Changed(nameof(TemplateHighlightCaption));Changed(nameof(TemplateHighlightCaptionVisible)); } }
     public string PreviewUpdateLabel => Localizer.Text(_settings.Language,"PreviewRebuilding");
     public string PreviewNoCardsLabel => Localizer.Text(_settings.Language,"PreviewNoCards");
-    public double PreviewDisplayWidth { get=>TemplatePreviewForced ? (_templatePreviewScene?.Width/7.5 ?? Math.Clamp(_appearance.WidthMm,35,205))*5.8 : _previewDisplayWidth;private set { _previewDisplayWidth=value;Changed(); } }
-    public double PreviewDisplayHeight { get=>TemplatePreviewForced ? (_templatePreviewScene?.Height/7.5 ?? Math.Clamp(_appearance.HeightMm,45,292))*5.8 : _previewDisplayHeight;private set { _previewDisplayHeight=value;Changed(); } }
+    public double PreviewDisplayWidth { get=>TemplatePreviewForced ? (TemplateDisplayScene?.Width/7.5 ?? Math.Clamp(_appearance.WidthMm,35,205))*5.8 : _previewDisplayWidth;private set { _previewDisplayWidth=value;Changed(); } }
+    public double PreviewDisplayHeight { get=>TemplatePreviewForced ? (TemplateDisplayScene?.Height/7.5 ?? Math.Clamp(_appearance.HeightMm,45,292))*5.8 : _previewDisplayHeight;private set { _previewDisplayHeight=value;Changed(); } }
     public string PreviewZoomCaption => $"{_previewZoomPercent:0.#}%";
     // The preference is saved in ui-shell.json, never alongside KDBX secrets.
     public ObservableCollection<string> PreviewWheelStepOptions { get; } =
@@ -219,12 +219,20 @@ public sealed partial class ShellViewModel
             // Do not resize the document or ask ScrollViewer to re-layout it.
         }
     }
-    public bool PreviewSheetToggleEnabled => ShowOrdinaryPrintPreview;
+    public bool PreviewSheetToggleEnabled => ShowOrdinaryPrintPreview && (!ArchiveTemplateSampleActive ||
+        (_archiveSampleSession?.CanShowSheet==true && ArchiveSampleNavigationReady)) && (ArchiveTemplateSampleActive || CanNavigateActualPreview);
     public bool PreviewShowSheet
     {
-        get=>_previewShowSheet;
+        get=>ArchiveTemplateSampleActive?_archiveSamplePosition.Sheet:_previewShowSheet;
         set
         {
+            if(ArchiveTemplateSampleActive)
+            {
+                if(value!=_archiveSamplePosition.Sheet && PreviewSheetToggleEnabled)
+                    NavigateArchiveSample(_archiveSamplePosition with { Sheet=value },PreviewTransitionReason.Navigation);
+                else Changed(nameof(PreviewShowSheet));
+                return;
+            }
             if(TemplatePreviewForced) ResetTemplatePreview();
             if(_previewShowSheet==value)return;
             _previewShowSheet=value;
@@ -241,7 +249,7 @@ public sealed partial class ShellViewModel
         {
             if(_settings.PreviewAnimation==value)return;
             _settings.PreviewAnimation=value;
-            if(!value)ResetTransition();
+            if(!value) { ResetTransition(); StopArchiveSampleFade(); }
             Changed();
             PreferencesChanged?.Invoke(this,EventArgs.Empty);
         }
@@ -338,7 +346,7 @@ public sealed partial class ShellViewModel
     // Export and printing are the same sensitive operation: neither may start
     // without an open KDBX, at least one selected record, and a current layout.
     // Do not rely solely on a stale preview scene when a vault is closing/loading.
-    public bool PrintReady => (IsOrdinaryPrintMode || HasCurrentArchiveJob) && _snapshot is not null && !Busy && _selectedCount>0 &&
+    public bool PrintReady => (IsOrdinaryPrintMode || (HasCurrentArchiveJob && !ArchiveBuildActive)) && _snapshot is not null && !Busy && _selectedCount>0 &&
         !TemplatePreviewForced && _hasPrintSelection && _previewSheets.Count>0 && !_previewExporting &&
         _previewCommittedRevision==_previewRevision && !_appearanceBuildQueued && !_previewTimer.IsEnabled;
     public bool PreviewEmpty => ShowOrdinaryPrintPreview && !TemplatePreviewForced && _previewScene is null && !_previewUpdating &&
@@ -347,14 +355,15 @@ public sealed partial class ShellViewModel
     public string PreviewFaceLabel => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? ForcedPreviewCaption : UiText.Tr(_previewShowSheet
         ? (_previewSheets.Count>0 && _previewSheets[_previewSheetIndex].Reverse?"Лист · оборот":"Лист · лицо")
         : (_backSide?"Оборотная сторона":"Лицевая сторона"),_settings.Language);
-    public bool PreviewHasCard => ShowOrdinaryPrintPreview && _cardParts.Count>0;
-    public bool PreviewDuplexAvailable => ShowOrdinaryPrintPreview && EffectivePrintAppearance.DuplexEnabled && _cardParts.Count>0;
-    public bool PreviewIsFront => !_backSide;
-    public bool PreviewIsBack => _backSide && EffectivePrintAppearance.DuplexEnabled;
-    public bool PreviewCanGoBack => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex>0 :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,EffectivePrintAppearance.DuplexEnabled,-1));
-    public bool PreviewCanGoNext => ShowOrdinaryPrintPreview && (_previewShowSheet ? _previewSheetIndex+1<_previewSheets.Count :
-        CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,EffectivePrintAppearance.DuplexEnabled,+1));
+    public bool PreviewHasCard => ShowOrdinaryPrintPreview && (TemplatePreviewForced ? TemplateDisplayScene is not null : _cardParts.Count>0);
+    public bool PreviewDuplexAvailable => ShowOrdinaryPrintPreview && (ArchiveTemplateSampleActive
+        ? ArchiveSampleNavigationReady && _archiveSampleSession?.Duplex==true
+        : CanNavigateActualPreview && EffectivePrintAppearance.DuplexEnabled && _cardParts.Count>0);
+    public bool PreviewDuplexControlsVisible => ArchiveTemplateSampleActive ? _appearance.DuplexEnabled : ShowArchivePrintSettings ? CurrentArchiveOptions.Duplex : PreviewDuplexAvailable;
+    public bool PreviewIsFront => ArchiveTemplateSampleActive ? !_archiveSamplePosition.Back : !_backSide;
+    public bool PreviewIsBack => ArchiveTemplateSampleActive ? _archiveSamplePosition.Back : _backSide && EffectivePrintAppearance.DuplexEnabled;
+    public bool PreviewCanGoBack => ShowOrdinaryPrintPreview && (ArchiveTemplateSampleActive ? CanStepArchiveSample(-1) : CanNavigateActualPreview && CanStepActualPreview(-1));
+    public bool PreviewCanGoNext => ShowOrdinaryPrintPreview && (ArchiveTemplateSampleActive ? CanStepArchiveSample(+1) : CanNavigateActualPreview && CanStepActualPreview(+1));
     public string PreviewError => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? _templatePreviewError : UiText.Tr(_previewError,_settings.Language);
 
     public void SetPreviewNotice(string message) { _previewError=message;Changed(nameof(PreviewError)); }
@@ -707,58 +716,41 @@ public sealed partial class ShellViewModel
         }
     }
 
+    private CardPreviewPosition ActualPreviewPosition=>new(_cardIndex,_backSide,_previewShowSheet,_previewSheetIndex);
+    private void ApplyActualPreviewPosition(CardPreviewPosition position)
+    {
+        _cardIndex=position.Card;_backSide=position.Back;_previewSheetIndex=position.Page;
+        if(_previewShowSheet!=position.Sheet){_previewShowSheet=position.Sheet;Changed(nameof(PreviewShowSheet));}
+    }
+    private bool CanStepActualPreview(int direction)=>CardPreviewNavigation.CanStep(ActualPreviewPosition,direction,
+        _cardParts.Count,EffectivePrintAppearance.DuplexEnabled,_previewSheets);
     private void PreviewStep(int direction)
     {
-        if(!ShowOrdinaryPrintPreview)return;
+        if(ArchiveTemplateSampleActive)
+        {
+            if(CanStepArchiveSample(direction))NavigateArchiveSample(_archiveSampleSession!.Step(_archiveSamplePosition,direction),PreviewTransitionReason.Navigation);
+            return;
+        }
+        if(!ShowOrdinaryPrintPreview || !CanNavigateActualPreview)return;
         if(TemplatePreviewForced) ResetTemplatePreview();
-        if(_previewShowSheet)
-        {
-            int next=_previewSheetIndex+direction;
-            if(next<0 || next>=_previewSheets.Count)return;
-            _previewSheetIndex=next;
-            if(_previewSheets[next].Slots.Count>0)
-                _cardIndex=_previewSheets[next].Slots[0].CardIndex;
-            _backSide=_previewSheets[next].Reverse;
-        }
-        else
-        {
-            bool duplex=EffectivePrintAppearance.DuplexEnabled;
-            if(!CardPreviewSequence.CanStep(_cardParts.Count,_cardIndex,_backSide,duplex,direction))return;
-            int position=CardPreviewSequence.Position(_cardIndex,_backSide,duplex)+direction;
-            (_cardIndex,_backSide)=CardPreviewSequence.At(position,duplex);
-        }
+        if(!CanStepActualPreview(direction))return;
+        ApplyActualPreviewPosition(CardPreviewNavigation.Step(ActualPreviewPosition,direction,_cardParts.Count,EffectivePrintAppearance.DuplexEnabled,_previewSheets));
         _ = RenderExistingCardAsync(PreviewTransitionReason.Navigation);
         NotifyCardPreview();
     }
     public void PreviewPrevious()=>PreviewStep(-1);
     public void PreviewNext()=>PreviewStep(+1);
-    public void PreviewFront()
+    public void PreviewFront()=>ShowActualPreviewFace(false);
+    public void PreviewBack()=>ShowActualPreviewFace(true);
+    private void ShowActualPreviewFace(bool back)
     {
-        if(!ShowOrdinaryPrintPreview)return;
+        if(ArchiveTemplateSampleActive){ShowArchiveSampleFace(back);return;}
+        if(!ShowOrdinaryPrintPreview || !CanNavigateActualPreview)return;
         if(TemplatePreviewForced) ResetTemplatePreview();
-        if(_previewShowSheet)
-        {
-            if(_previewSheets.Count==0 || !_previewSheets[_previewSheetIndex].Reverse)
-            { Changed(nameof(PreviewIsFront)); Changed(nameof(PreviewIsBack)); return; }
-            _previewSheetIndex--;
-            _backSide=false;
-        }
-        else {if(!_backSide){ Changed(nameof(PreviewIsFront)); Changed(nameof(PreviewIsBack));return; }_backSide=false;}
-        _ = RenderExistingCardAsync(PreviewTransitionReason.SideChange);NotifyCardPreview();
-    }
-    public void PreviewBack()
-    {
-        if(!ShowOrdinaryPrintPreview)return;
-        if(TemplatePreviewForced) ResetTemplatePreview();
-        if(_previewShowSheet)
-        {
-            if(_previewSheetIndex+1>=_previewSheets.Count || _previewSheets[_previewSheetIndex].Reverse ||
-                !_previewSheets[_previewSheetIndex+1].Reverse)
-            { Changed(nameof(PreviewIsFront)); Changed(nameof(PreviewIsBack)); return; }
-            _previewSheetIndex++;
-            _backSide=true;
-        }
-        else {if(_backSide){ Changed(nameof(PreviewIsFront)); Changed(nameof(PreviewIsBack));return; }_backSide=true;}
+        var current=ActualPreviewPosition;
+        var next=CardPreviewNavigation.Resolve(current with {Back=back},_cardParts.Count,EffectivePrintAppearance.DuplexEnabled,_previewSheets);
+        if(current==next){Changed(nameof(PreviewIsFront));Changed(nameof(PreviewIsBack));return;}
+        ApplyActualPreviewPosition(next);
         _ = RenderExistingCardAsync(PreviewTransitionReason.SideChange);NotifyCardPreview();
     }
 
@@ -779,10 +771,6 @@ public sealed partial class ShellViewModel
     {
         UpdateUrlPreviewStatus();
         ScheduleTemplatePreview();
-        if(ShowArchivePrintSettings && !HasCurrentArchiveJob)
-        {
-            CloseCardPreview(resetTemplatePreview:false);return;
-        }
         // A filter changes visibility, NOT print selection. Never preview an
         // arbitrary visible vault entry when no checkbox is selected.
         // Clear synchronously to avoid briefly exposing the previous card while
@@ -792,6 +780,7 @@ public sealed partial class ShellViewModel
             CloseCardPreview(resetTemplatePreview:false);
             return;
         }
+        if(!EnsureAutomaticArchivePlan())return;
         _prefetchCancellation?.Cancel();
         _previewCacheEpoch++;
         _previewCache.Clear();
@@ -892,9 +881,9 @@ public sealed partial class ShellViewModel
         _templateHoverRegion=null;
         NotifyTemplateHighlight();
         foreach(var name in new[]{nameof(PreviewCardCount),nameof(PreviewFaceLabel),nameof(PreviewEmpty),
-                          nameof(PreviewHasCard),nameof(PreviewDuplexAvailable),nameof(PreviewIsFront),nameof(PreviewIsBack),
+                          nameof(PreviewHasCard),nameof(PreviewDuplexAvailable),nameof(PreviewDuplexControlsVisible),nameof(PreviewIsFront),nameof(PreviewIsBack),
                           nameof(PreviewCanGoBack),nameof(PreviewCanGoNext),
-                          nameof(PreviewError),nameof(PrintReady)}) Changed(name);
+                          nameof(PreviewError),nameof(PreviewSheetToggleEnabled),nameof(PrintReady)}) Changed(name);
     }
 
     private CardAppearance SnapshotAppearance(CardAppearance appearance)
@@ -943,6 +932,7 @@ public sealed partial class ShellViewModel
         PreviewUpdating=false;
         _previewCommittedRevision=revision;
         Changed(nameof(PrintReady));
+        NotifyCardPreview();
         ResetTransition(keepDominant:animate && next is not null);
         if(next is null)
         {
@@ -988,9 +978,7 @@ public sealed partial class ShellViewModel
             return cached;
         }
         if(countCacheStats)PreviewTelemetry.CacheLookup(false);
-        SkiaPreviewScene scene=showSheet
-            ? PrintDocumentPipeline.RecordSheet(sheets[sheetIndex],appearance,token)
-            : CardSkiaRenderer.Record(cards[cardIndex],appearance,back);
+        SkiaPreviewScene scene=CardPreviewNavigation.Render(new(cardIndex,back,showSheet,sheetIndex),cards,sheets,appearance,token);
         if(token.IsCancellationRequested)
         {
             scene.Dispose();
@@ -1016,13 +1004,14 @@ public sealed partial class ShellViewModel
         // Defensive fast-path: even a delayed timer callback must not build
         // a fallback card from an unchecked entry.
         if (!VaultRecords.Any(r => r.Selected)) { CloseCardPreview(resetTemplatePreview:false); return; }
-        if(ShowArchivePrintSettings && !HasCurrentArchiveJob){CloseCardPreview(resetTemplatePreview:false);return;}
+        if(!EnsureAutomaticArchivePlan())return;
         if (_appearanceBuildRunning) { _appearanceBuildQueued=true; Changed(nameof(PrintReady)); return; }
         _appearanceBuildRunning=true;
         var source=StartPreviewTask(out long revision);
         var token=source.Token;
         try
         {
+            using var archiveLease=BorrowActualArchivePreview();
             var appearance=SnapshotAppearance(EffectivePrintAppearance);
             var prepared=ShowArchivePrintSettings?_preparedArchive?.Cards:null;
             var mapping=CloneMap(_map);
@@ -1142,12 +1131,13 @@ public sealed partial class ShellViewModel
     private async Task RenderExistingCardAsync(
         PreviewTransitionReason reason=PreviewTransitionReason.Rebuild,bool silentZoom=false)
     {
-        if(_cardParts.Count==0){NotifyCardPreview();return;}
+        if(_cardParts.Count==0 || !CanNavigateActualPreview){NotifyCardPreview();return;}
         long startTimestamp=Stopwatch.GetTimestamp();
         var source=StartPreviewTask(out long revision,announceStale:!silentZoom);
         var token=source.Token;
         try
         {
+            using var archiveLease=BorrowActualArchivePreview();
             var appearance=SnapshotAppearance(EffectivePrintAppearance);
             var cardParts=_cardParts.ToArray();
             var sheets=_previewSheets;
@@ -1203,6 +1193,7 @@ public sealed partial class ShellViewModel
         int index=showSheet?_previewSheetIndex:_cardIndex;
         bool back=_backSide;
         long epoch=_previewCacheEpoch;
+        var archiveLease=BorrowActualArchivePreview();
         _ = Task.Run(async () =>
         {
             try
@@ -1226,6 +1217,7 @@ public sealed partial class ShellViewModel
             catch(Exception) { /* Speculative work is best-effort and never logged. */ }
             finally
             {
+                archiveLease?.Dispose();
                 Dispatcher.UIThread.Post(() =>
                 {
                     if(ReferenceEquals(_prefetchCancellation,source))_prefetchCancellation=null;
@@ -1240,9 +1232,25 @@ public sealed partial class ShellViewModel
         if(!PrintReady)return null;
         return (SnapshotAppearance(EffectivePrintAppearance),_previewSheets);
     }
+    // Capture the immutable layout and its archive lease in a single UI-thread
+    // operation, before dialogs or async file selection can change inputs.
+    internal sealed class PrintableJobCapture((CardAppearance Appearance,IReadOnlyList<CardPrintSheet> Sheets) value,IDisposable? lease) : IDisposable
+    {
+        internal (CardAppearance Appearance,IReadOnlyList<CardPrintSheet> Sheets) Value {get;}=value;
+        public void Dispose()=>lease?.Dispose();
+    }
+    internal PrintableJobCapture? CapturePrintableJob()
+    {
+        var value=SnapshotPrintableJob();
+        if(value is null)return null;
+        var lease=BorrowArchivePrintJob();
+        try{return new(value.Value,lease);}
+        catch{lease?.Dispose();throw;}
+    }
     public void SetExporting(bool exporting)
     {
         _previewExporting=exporting;
         Changed(nameof(PrintReady));NotifyArchivePrint();
+        if(!exporting && ShowArchivePrintSettings)ScheduleCardPreview();
     }
 }

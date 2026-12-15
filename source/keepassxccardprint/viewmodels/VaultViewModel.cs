@@ -149,7 +149,7 @@ public sealed partial class ShellViewModel
         ScheduleCardPreview();
     }
     public string VaultStatus { get => _vaultStatus; set { _vaultStatus = value; Changed(); Changed(nameof(Status)); } }
-    public bool Busy { get => _busy; set { _busy = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(HasRecords)); Changed(nameof(CanRefreshRecords)); Changed(nameof(Status)); Changed(nameof(PrintReady)); NotifyArchivePrint(); } }
+    public bool Busy { get => _busy; set { _busy = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(HasRecords)); Changed(nameof(CanRefreshRecords)); Changed(nameof(Status)); Changed(nameof(PrintReady)); NotifyArchivePrint(); if(!value && ShowArchivePrintSettings)ScheduleCardPreview(); } }
     public bool CanOpen => !_busy;
     public string SelectedCountText => Localizer.ResolveLanguage(_settings.Language) switch
     {
@@ -370,11 +370,11 @@ public sealed partial class ShellViewModel
         if (!_isDemoMode) SaveVaultPreferences();
     }
 
-    public void ClearVault()
+    public void ClearVault(bool keepTemplateSample=false)
     {
         ReleaseArchiveForVaultClose();
         _selectionSaveTimer.Stop();
-        CloseCardPreview();
+        CloseCardPreview(resetTemplatePreview:!keepTemplateSample || !ArchiveTemplateSampleActive);
         foreach (var r in VaultRecords)
         {
             r.PropertyChanged -= RecordChanged;
@@ -403,6 +403,11 @@ public sealed partial class ShellViewModel
         RebuildMapping();
         VaultStatus = "База закрыта";
         PasswordInput = "";
+        if(keepTemplateSample && TemplateEditorActive && TemplateArchiveMode)
+        {
+            ShowLiveArchiveTemplate();
+            if(_archiveSampleFrames.Current is null)ScheduleTemplatePreview();
+        }
     }
 
     public void SaveVaultPreferences() => SaveVaultPreferences(throwOnFailure: false);

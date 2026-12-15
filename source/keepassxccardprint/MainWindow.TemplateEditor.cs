@@ -165,7 +165,7 @@ public partial class MainWindow
     }
     private void SelectPreviewElement(PreviewHitRegion hit)
     {
-        _vm.NavigateTemplateEditor(hit.Section);
+        _vm.NavigateTemplateEditor(hit.Section,hit.ArchiveCard);
         _vm.FixTemplatePreviewRegion(hit);
         Dispatcher.UIThread.Post(() =>
         {

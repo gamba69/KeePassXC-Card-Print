@@ -17,11 +17,13 @@ internal static class AdaptiveViewport
     internal static double RestrictionsHeight(double height) =>
         Math.Max(0, Math.Min(150, Math.Min(height*.3, height-190)));
 
-    // 29-DIP buttons, 2-DIP gaps within groups, 8-DIP gaps between groups.
-    // Include the help button (29 DIP + 8 DIP group spacing).
-    // Dock vertically before the last command can be clipped.
+    // 11/10 commands: 29-DIP tools, four 42-DIP flyout tools, 2-DIP
+    // intra-group gaps and five 8-DIP group divisions (including the rule).
+    // Reserve the 4-DIP host padding and a small layout-rounding allowance.
+    internal static double CompactToolbarWidth(bool duplex) =>
+        (duplex ? 7 : 6)*29 + 4*42 + (duplex ? 5 : 4)*2 + 5*8 + 4 + 3;
     internal static bool UseSideToolbar(string preference, double width, bool duplex) =>
-        preference == "side" || (width > 0 && width < (duplex ? 525 : 455));
+        preference == "side" || (width > 0 && width < CompactToolbarWidth(duplex));
 
     internal static double DialogHeight(double workingHeightPx, double scaling) =>
         Math.Max(120, workingHeightPx / Math.Max(.1, scaling) - 40);

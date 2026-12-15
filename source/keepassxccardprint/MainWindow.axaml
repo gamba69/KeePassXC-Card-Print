@@ -1032,7 +1032,7 @@
         <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="7" MinHeight="24">
           <TextBlock Classes="section-heading" Text="{Binding UiPreview}" VerticalAlignment="Center"/>
           <ComboBox Grid.Column="1" ItemsSource="{Binding TemplatePreviewModes}" SelectedItem="{Binding TemplatePreviewMode,Mode=TwoWay}"
-                    IsVisible="{Binding TemplatePreviewOptionsVisible}" IsEnabled="{Binding ShowOrdinaryPrintPreview}" MaxWidth="150" HorizontalAlignment="Stretch">
+                    IsVisible="{Binding TemplatePreviewOptionsVisible}" MaxWidth="150" HorizontalAlignment="Stretch">
             <ComboBox.ItemTemplate>
               <DataTemplate x:DataType="svc:TemplateEditorSection"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></DataTemplate>
             </ComboBox.ItemTemplate>
@@ -1047,7 +1047,7 @@
                      ToolTip.Tip="Текущий масштаб предпросмотра. Колесо мыши — масштабирование от курсора"/>
         </Grid>
         <Border x:Name="PreviewToolbarTopHost" Grid.Row="1" Padding="2" MinHeight="33">
-          <StackPanel x:Name="PreviewToolbar" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top" HorizontalAlignment="Left">
+          <StackPanel x:Name="PreviewToolbar" Orientation="Horizontal" Spacing="3.5" VerticalAlignment="Top" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Classes="preview-tool" Click="OnPreviewPrevious" IsEnabled="{Binding PreviewCanGoBack}"
                       ToolTip.Tip="Предыдущая карточка или лист">
@@ -1058,108 +1058,149 @@
                 <fi:FluentIcon Icon="ChevronRight" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
               </Button>
             </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="2">
-              <Button Classes="preview-tool" Classes.representation-selected="{Binding IsOrdinaryPrintMode}"
-                      CommandParameter="standard" Click="OnPrintRepresentationMode" ToolTip.Tip="{Binding PrintModeOrdinaryLabel}" AutomationProperties.Name="{Binding PrintModeOrdinaryLabel}">
-                <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </Button>
-              <Button Classes="preview-tool" Classes.representation-selected="{Binding IsArchivePrintMode}"
-                      CommandParameter="archive" Click="OnPrintRepresentationMode" ToolTip.Tip="{Binding PrintModeArchiveLabel}" AutomationProperties.Name="{Binding PrintModeArchiveLabel}">
-                <fi:FluentIcon Icon="Archive" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </Button>
-              <Button Classes="preview-tool" Classes.representation-selected="{Binding IsAllPrintMode}"
-                      CommandParameter="all" Click="OnPrintRepresentationMode" ToolTip.Tip="{Binding PrintModeAllLabel}" AutomationProperties.Name="{Binding PrintModeAllLabel}">
-                <fi:FluentIcon Icon="DocumentMultiple" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </Button>
-            </StackPanel>
-            <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding PreviewSheetToggleEnabled}"
-                          ToolTip.Tip="Переключить: карточка / полный лист">
-              <fi:FluentIcon Icon="Grid" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-            </ToggleButton>
-            <StackPanel Orientation="Horizontal" Spacing="2" IsVisible="{Binding PreviewDuplexAvailable}">
-              <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewIsFront,Mode=OneWay}"
-                            IsVisible="{Binding PreviewDuplexAvailable}" Click="OnPreviewFront"
-                            ToolTip.Tip="Лицевая сторона — выделена, когда активна">
-                <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </ToggleButton>
-              <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewIsBack,Mode=OneWay}"
-                            IsVisible="{Binding PreviewDuplexAvailable}" Click="OnPreviewBack"
-                            ToolTip.Tip="Оборотная сторона — выделена, когда активна">
-                <fi:FluentIcon Icon="DocumentCopy" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </ToggleButton>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="2">
-              <Button Classes="preview-tool" Click="OnPreviewZoomFit" IsEnabled="{Binding ShowOrdinaryPrintPreview}"
-                      ToolTip.Tip="Вписать лист или карточку в окно (Ctrl+0)">
-                <fi:FluentIcon Icon="FullScreenMaximize" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-              </Button>
-              <Button Classes="preview-tool" Content="1:1" FontSize="10" FontWeight="SemiBold" Click="OnPreviewZoom100" IsEnabled="{Binding ShowOrdinaryPrintPreview}"
-                      ToolTip.Tip="Вернуть масштаб 100%, сохранив точку просмотра (Ctrl+1)"/>
-            </StackPanel>
-            <Button Classes="preview-tool" ToolTip.Tip="Настройки листа, анимации, ч/б и масштаба">
+            <Border Classes="toolbar-divider"/>
+            <Button Classes="preview-tool" Width="42" ToolTip.Tip="{Binding UiPrintRepresentation}" AutomationProperties.Name="{Binding UiPrintRepresentation}">
               <Button.Flyout>
-                <Flyout Opened="OnPreviewSettingsFlyoutOpened">
-                  <Border Classes="preview-settings-flyout" Background="{DynamicResource KpSurfaceBrush}"
-                          BorderBrush="{DynamicResource KpBorderBrush}" BorderThickness="1"
-                          CornerRadius="5" Padding="11">
-                    <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Spacing="7" MinWidth="268">
-                      <TextBlock Text="{Binding UiPreviewAndSheet}" Classes="section-heading"/>
-                      <CheckBox Content="{Binding UiShowFullSheet}" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}"/>
-                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                        <TextBlock VerticalAlignment="Center" Text="{Binding Paper}"/>
-                        <ComboBox Grid.Column="1" ItemsSource="{Binding PaperFormats}" SelectedItem="{Binding SelectedPaperFormat,Mode=TwoWay}"/>
-                      </Grid>
-                      <CheckBox Content="{Binding UiLandscape}" IsChecked="{Binding PrintLandscape,Mode=TwoWay}"/>
-                      <CheckBox Content="{Binding UiShortEdgeFlip}" IsChecked="{Binding PrintShortEdgeFlip,Mode=TwoWay}"/>
-                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                        <TextBlock Text="{Binding UiFirstSlot}" VerticalAlignment="Center"/>
-                        <TextBox Grid.Column="1" Width="52" HorizontalAlignment="Left" Text="{Binding PrintStartSlotText,Mode=TwoWay}"
-                                 ToolTip.Tip="Номер первого занятого кармашка на первом листе"/>
-                      </Grid>
-                      <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
-                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                        <TextBlock Text="{Binding UiWheelStep}" VerticalAlignment="Center"/>
-                        <ComboBox Grid.Column="1" ItemsSource="{Binding PreviewWheelStepOptions}"
-                                  SelectedItem="{Binding SelectedPreviewWheelStep,Mode=TwoWay}" Width="76" HorizontalAlignment="Left"
-                                  ToolTip.Tip="Изменение масштаба за шаг колеса мыши"/>
-                      </Grid>
-                      <CheckBox Content="{Binding UiMonochromePreview}" IsChecked="{Binding PreviewMonochrome,Mode=TwoWay}"
-                                ToolTip.Tip="Чёрно-белое отображение без изменений PDF и печатной геометрии"/>
-                      <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
-                      <StackPanel IsVisible="{Binding ShowArchivePrintSettings}" Spacing="5">
-                        <TextBlock Text="{Binding ArchivePrintSettingsLabel}" Classes="section-heading"/>
-                        <Button IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive">
-                          <StackPanel Orientation="Horizontal" Spacing="5"><fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding ArchivePrepareLabel}"/></StackPanel>
-                        </Button>
-                        <Button IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
-                        <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextWrapping="Wrap"/>
-                        <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
-                      </StackPanel>
-                      <TextBlock Text="{Binding UiPreviewAnimation}" Classes="section-heading"/>
-                      <CheckBox Content="{Binding UiTransitions}" IsChecked="{Binding PreviewAnimationEnabled,Mode=TwoWay}"/>
-                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" IsEnabled="{Binding PreviewAnimationEnabled}">
-                        <TextBlock Text="{Binding UiDuration}" VerticalAlignment="Center"/>
-                        <Slider Grid.Column="1" Minimum="50" Maximum="500" SmallChange="10" LargeChange="50"
-                                Value="{Binding PreviewAnimationDurationMs,Mode=TwoWay}" Width="146"
-                                ToolTip.Tip="Плавная регулировка 50–500 мс (шаг 10 мс)"/>
-                        <TextBlock Grid.Column="2" Text="{Binding PreviewAnimationDurationCaption}" MinWidth="49"
-                                   TextAlignment="Right" VerticalAlignment="Center"/>
-                      </Grid>
-                      <StackPanel Spacing="3" IsEnabled="{Binding PreviewAnimationEnabled}">
-                        <CheckBox Content="{Binding UiAfterRebuild}" IsChecked="{Binding PreviewAnimateAfterDelay,Mode=TwoWay}"/>
-                        <CheckBox Content="{Binding UiNavigationAnimation}" IsChecked="{Binding PreviewAnimateNavigation,Mode=TwoWay}"/>
-                        <CheckBox Content="{Binding UiSideChangeAnimation}" IsChecked="{Binding PreviewAnimateSideChange,Mode=TwoWay}"/>
-                      </StackPanel>
-                    </StackPanel>
-                    </ScrollViewer>
-                  </Border>
-                </Flyout>
+                <MenuFlyout>
+                  <MenuItem Header="{Binding PrintModeOrdinaryLabel}" CommandParameter="standard" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewStandardRepresentationSelected,Mode=OneWay}"/>
+                  <MenuItem Header="{Binding PrintModeArchiveLabel}" CommandParameter="archive" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewArchiveRepresentationSelected,Mode=OneWay}"/>
+                  <MenuItem Header="{Binding PrintModeAllLabel}" CommandParameter="all" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewAllRepresentationSelected,Mode=OneWay}"/>
+                </MenuFlyout>
               </Button.Flyout>
-              <fi:FluentIcon Icon="Settings" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
+              <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <Grid Width="20" Height="20">
+                  <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewStandardRepresentationSelected}"/>
+                  <fi:FluentIcon Icon="Archive" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewArchiveRepresentationSelected}"/>
+                  <fi:FluentIcon Icon="DocumentMultiple" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewAllRepresentationSelected}"/>
+                </Grid>
+                <fi:FluentIcon Icon="ChevronDown" IconSize="Size20" IconVariant="Regular" Width="10" Height="10" FontSize="10"/>
+              </StackPanel>
             </Button>
+            <Border Classes="toolbar-divider"/>
             <StackPanel Orientation="Horizontal" Spacing="2">
-              <Button Classes="preview-tool" IsEnabled="{Binding PrintReady}" ToolTip.Tip="Экспорт выбранных карточек: векторный PDF или растр 600 DPI">
+              <ToggleButton Classes="preview-tool" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding PreviewSheetToggleEnabled}"
+                            ToolTip.Tip="Переключить: карточка / полный лист">
+                <Grid Width="20" Height="20">
+                  <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding !PreviewShowSheet}"/>
+                  <fi:FluentIcon Icon="Grid" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewShowSheet}"/>
+                </Grid>
+              </ToggleButton>
+              <Button Classes="preview-tool" Classes.representation-selected="{Binding PreviewIsBack}"
+                      IsVisible="{Binding PreviewDuplexControlsVisible}" IsEnabled="{Binding PreviewDuplexAvailable}"
+                      Click="OnPreviewToggleSide" ToolTip.Tip="{Binding UiPreviewToggleSide}" AutomationProperties.Name="{Binding UiPreviewToggleSide}">
+                <Grid Width="20" Height="20">
+                  <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewIsFront}"/>
+                  <fi:FluentIcon Icon="DocumentCopy" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewIsBack}"/>
+                </Grid>
+              </Button>
+            </StackPanel>
+            <Border Classes="toolbar-divider"/>
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button x:Name="PreviewZoomPresetButton" Classes="preview-tool" Click="OnPreviewToggleZoom" IsEnabled="{Binding ShowOrdinaryPrintPreview}"
+                      ToolTip.Tip="Вписать лист или карточку в окно (Ctrl+0)">
+                <Grid Width="20" Height="20">
+                  <fi:FluentIcon x:Name="PreviewZoomFitGlyph" Icon="FullScreenMaximize" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
+                  <TextBlock x:Name="PreviewZoomActualLabel" Text="1:1" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="False"/>
+                </Grid>
+              </Button>
+              <Button Classes="preview-tool" Width="42" ToolTip.Tip="{Binding UiPreviewSettings}" AutomationProperties.Name="{Binding UiPreviewSettings}">
+                <Button.Flyout>
+                  <Flyout Opened="OnPreviewSettingsFlyoutOpened">
+                    <Border Classes="preview-settings-flyout" Background="{DynamicResource KpSurfaceBrush}"
+                            BorderBrush="{DynamicResource KpBorderBrush}" BorderThickness="1"
+                            CornerRadius="5" Padding="11">
+                      <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      <StackPanel Spacing="7" MinWidth="268">
+                        <TextBlock Text="{Binding UiPreviewSettings}" Classes="section-heading"/>
+                        <CheckBox Content="{Binding UiPreviewToolbarSide}" IsChecked="{Binding PreviewToolbarSidePreferred,Mode=TwoWay}"/>
+                        <CheckBox Content="{Binding UiShowFullSheet}" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding PreviewSheetToggleEnabled}"/>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <TextBlock Text="{Binding UiWheelStep}" VerticalAlignment="Center"/>
+                          <ComboBox Grid.Column="1" ItemsSource="{Binding PreviewWheelStepOptions}"
+                                    SelectedItem="{Binding SelectedPreviewWheelStep,Mode=TwoWay}" Width="76" HorizontalAlignment="Left"
+                                    ToolTip.Tip="Изменение масштаба за шаг колеса мыши"/>
+                        </Grid>
+                        <CheckBox Content="{Binding UiMonochromePreview}" IsChecked="{Binding PreviewMonochrome,Mode=TwoWay}"
+                                  ToolTip.Tip="Чёрно-белое отображение без изменений PDF и печатной геометрии"/>
+                        <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
+                        <TextBlock Text="{Binding UiPreviewAnimation}" Classes="section-heading"/>
+                        <CheckBox Content="{Binding UiTransitions}" IsChecked="{Binding PreviewAnimationEnabled,Mode=TwoWay}"/>
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" IsEnabled="{Binding PreviewAnimationEnabled}">
+                          <TextBlock Text="{Binding UiDuration}" VerticalAlignment="Center"/>
+                          <Slider Grid.Column="1" Minimum="50" Maximum="500" SmallChange="10" LargeChange="50"
+                                  Value="{Binding PreviewAnimationDurationMs,Mode=TwoWay}" Width="146"
+                                  ToolTip.Tip="Плавная регулировка 50–500 мс (шаг 10 мс)"/>
+                          <TextBlock Grid.Column="2" Text="{Binding PreviewAnimationDurationCaption}" MinWidth="49"
+                                     TextAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                        <StackPanel Spacing="3" IsEnabled="{Binding PreviewAnimationEnabled}">
+                          <CheckBox Content="{Binding UiAfterRebuild}" IsChecked="{Binding PreviewAnimateAfterDelay,Mode=TwoWay}"/>
+                          <CheckBox Content="{Binding UiNavigationAnimation}" IsChecked="{Binding PreviewAnimateNavigation,Mode=TwoWay}"/>
+                          <CheckBox Content="{Binding UiSideChangeAnimation}" IsChecked="{Binding PreviewAnimateSideChange,Mode=TwoWay}"/>
+                        </StackPanel>
+                      </StackPanel>
+                      </ScrollViewer>
+                    </Border>
+                  </Flyout>
+                </Button.Flyout>
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                  <fi:FluentIcon Icon="Settings" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
+                  <fi:FluentIcon Icon="ChevronDown" IconSize="Size20" IconVariant="Regular" Width="10" Height="10" FontSize="10"/>
+                </StackPanel>
+              </Button>
+            </StackPanel>
+            <Border Classes="toolbar-divider"/>
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="preview-tool" Width="42" ToolTip.Tip="{Binding UiPrintSettings}" AutomationProperties.Name="{Binding UiPrintSettings}">
+                <Button.Flyout>
+                  <Flyout Opened="OnPreviewSettingsFlyoutOpened">
+                    <Border Classes="preview-settings-flyout" Background="{DynamicResource KpSurfaceBrush}"
+                            BorderBrush="{DynamicResource KpBorderBrush}" BorderThickness="1"
+                            CornerRadius="5" Padding="11">
+                      <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      <StackPanel Spacing="7" MinWidth="268">
+                        <TextBlock Text="{Binding UiPrintSettings}" Classes="section-heading"/>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <TextBlock VerticalAlignment="Center" Text="{Binding Paper}"/>
+                          <ComboBox Grid.Column="1" ItemsSource="{Binding PaperFormats}" SelectedItem="{Binding SelectedPaperFormat,Mode=TwoWay}"/>
+                        </Grid>
+                        <CheckBox Content="{Binding UiLandscape}" IsChecked="{Binding PrintLandscape,Mode=TwoWay}"/>
+                        <CheckBox Content="{Binding UiShortEdgeFlip}" IsChecked="{Binding PrintShortEdgeFlip,Mode=TwoWay}"/>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <TextBlock Text="{Binding UiFirstSlot}" VerticalAlignment="Center"/>
+                          <TextBox Grid.Column="1" Width="52" HorizontalAlignment="Left" Text="{Binding PrintStartSlotText,Mode=TwoWay}"
+                                   ToolTip.Tip="Номер первого занятого кармашка на первом листе"/>
+                        </Grid>
+                        <StackPanel IsVisible="{Binding ShowArchivePrintControls}" Spacing="5">
+                          <Border Height="1" Background="{DynamicResource KpBorderBrush}"/>
+                          <TextBlock Text="{Binding ArchivePrintSettingsLabel}" Classes="section-heading"/>
+                          <Button IsEnabled="{Binding CanPrepareArchive}" Click="OnArchivePrintSettings">
+                            <StackPanel Orientation="Horizontal" Spacing="5"><fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding ArchivePrepareLabel}"/></StackPanel>
+                          </Button>
+                          <Button IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
+                          <Button IsVisible="{Binding ArchiveRetryVisible}" Click="OnRetryArchivePlan" Content="{Binding ArchiveRetryLabel}"/>
+                          <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextWrapping="Wrap"/>
+                        </StackPanel>
+                      </StackPanel>
+                      </ScrollViewer>
+                    </Border>
+                  </Flyout>
+                </Button.Flyout>
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                  <Grid Width="22" Height="22">
+                    <fi:FluentIcon Icon="Print" IconSize="Size20" IconVariant="Regular" Width="18" Height="18" FontSize="18"
+                                   HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                    <Border Background="{DynamicResource KpSurfaceBrush}" CornerRadius="2" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                      <fi:FluentIcon Icon="Settings" IconSize="Size20" IconVariant="Regular" Width="12" Height="12" FontSize="12"/>
+                    </Border>
+                  </Grid>
+                  <fi:FluentIcon Icon="ChevronDown" IconSize="Size20" IconVariant="Regular" Width="10" Height="10" FontSize="10"/>
+                </StackPanel>
+              </Button>
+              <Button Classes="preview-tool" IsEnabled="{Binding PrintReady}" ToolTip.Tip="Экспорт выбранных карточек: векторный PDF или растр 600 DPI" Width="42">
                 <Button.Flyout>
                   <MenuFlyout Opened="OnExportMenuOpened">
                     <MenuItem Header="Векторный PDF…" Click="OnExportPdf" IsEnabled="{Binding PrintReady}">
@@ -1170,25 +1211,25 @@
                     </MenuItem>
                   </MenuFlyout>
                 </Button.Flyout>
-                <fi:FluentIcon Icon="ArrowDownload" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                  <fi:FluentIcon Icon="ArrowDownload" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
+                  <fi:FluentIcon Icon="ChevronDown" IconSize="Size20" IconVariant="Regular" Width="10" Height="10" FontSize="10"/>
+                </StackPanel>
               </Button>
               <Button Classes="preview-tool" Click="OnOpenPrintDialog" IsEnabled="{Binding PrintReady}" ToolTip.Tip="Печать на принтере">
                 <fi:FluentIcon Icon="Print" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
               </Button>
             </StackPanel>
+            <Border Classes="toolbar-divider"/>
             <Button Classes="preview-tool" Click="OnOpenCardPreviewHelp" ToolTip.Tip="Справка по предпросмотру">
               <fi:FluentIcon Icon="QuestionCircle" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
-            </Button>
-            <Button x:Name="PreviewToolbarDockButton" Classes="preview-tool" Click="OnPreviewToggleToolbarDock"
-                    ToolTip.Tip="Разместить панель сверху / вертикально слева">
-              <fi:FluentIcon Icon="PanelLeft" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
             </Button>
           </StackPanel>
         </Border>
         <Grid Grid.Row="2" ColumnDefinitions="Auto,*" ColumnSpacing="3" MinHeight="0">
           <ScrollViewer x:Name="PreviewToolbarSideHost" Grid.Column="0" IsVisible="False"
                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                        Width="44" HorizontalAlignment="Left" VerticalAlignment="Stretch" VerticalContentAlignment="Top"/>
+                        Width="52" HorizontalAlignment="Left" VerticalAlignment="Stretch" VerticalContentAlignment="Top" HorizontalContentAlignment="Center"/>
           <Border Grid.Column="1" Background="{DynamicResource KpCanvasBrush}" BorderBrush="{DynamicResource KpBorderBrush}" BorderThickness="1" ClipToBounds="True" MinHeight="0">
           <Grid>
             <!-- Stable viewport: zoom alters only a Skia/Avalonia visual transform,
@@ -1248,13 +1289,14 @@
                              Foreground="{DynamicResource KpSubtleBrush}" HorizontalAlignment="Center"/>
               <TextBlock Text="{Binding ArchivePrintPreviewLabel}" Classes="section-heading" TextAlignment="Center"/>
               <TextBlock Text="{Binding ArchiveJobStatus}" Classes="hint" TextAlignment="Center" TextWrapping="Wrap"/>
-              <Button HorizontalAlignment="Center" IsVisible="{Binding CanPrepareArchive}" IsEnabled="{Binding CanPrepareArchive}" Click="OnPrepareArchive">
+              <Button HorizontalAlignment="Center" IsVisible="{Binding ArchivePasswordRequired}" IsEnabled="{Binding CanPrepareArchive}" Click="OnArchivePrintSettings">
                 <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                   <fi:FluentIcon Icon="Archive" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center"/>
                   <TextBlock Text="{Binding ArchivePrepareLabel}" VerticalAlignment="Center"/>
                 </StackPanel>
               </Button>
               <Button HorizontalAlignment="Center" IsVisible="{Binding ArchiveBuildActive}" Click="OnCancelArchivePreparation" Content="{Binding ArchiveCancelLabel}"/>
+              <Button HorizontalAlignment="Center" IsVisible="{Binding ArchiveRetryVisible}" Click="OnRetryArchivePlan" Content="{Binding ArchiveRetryLabel}"/>
             </StackPanel>
             <StackPanel IsVisible="{Binding CommonPreviewWaiting}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Margin="12" MaxWidth="440">
               <fi:FluentIcon Icon="{Binding CommonPreviewGlyph}" IconVariant="Regular" IconSize="Size20" Width="28" Height="28" FontSize="28"

@@ -28,6 +28,7 @@ internal static class VaultMetadataTests
         Case("10000 shuffled independent merges and idempotence",()=>Merges(token));
         Case("legacy import ownership, replay and conflict",Migration);
         Case("encrypted archive recipe, cards and candidate",()=>Candidate(folder,token));
+        lines.Add(KpcMetadataStateTests.Run(folder,token));
         return string.Join("\n",lines);
     }
     private static void Identity()

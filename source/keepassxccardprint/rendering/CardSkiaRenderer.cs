@@ -63,7 +63,14 @@ public static class CardSkiaRenderer
     {
         int w=(int)Math.Round(Px(a.WidthMm)),h=(int)Math.Round(Px(a.HeightMm));
         if (w < 100 || h < 100) throw new InvalidOperationException("Недопустимый размер карточки.");
-        if(card.IsArchive){KpcArchiveRenderer.Draw(c,card,a,back,hits);return;}
+        if(card.IsArchive)
+        {
+            int first=hits?.Count??0;
+            KpcArchiveRenderer.Draw(c,card,a,back,hits);
+            if(hits is not null)
+                for(int i=first;i<hits.Count;i++)hits[i]=hits[i] with { ArchiveCard=true };
+            return;
+        }
         PortableFonts.RequireSecretFont(a.SecretFont);
         var backgroundGroup=!back?(a.FrontBgOverride?"front-background":"common-background"):
             card.Continuation is not null?(a.BackBgOverride?"back-background":"common-background") : "empty-background";
@@ -275,7 +282,8 @@ public static class CardSkiaRenderer
             DrawInfo(auth,auth.Text,a.AuthBadgeTextColor,a.AuthBadgeBackgroundColor,a.AuthBadgeFill);
     }
 
-    internal static void DrawFooter(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,List<PreviewHitRegion>? hits=null)
+    internal static void DrawFooter(ICardCanvas c,int w,int h,CardAppearance a,CardPart part,List<PreviewHitRegion>? hits=null,
+        DateTime? archiveModificationDate=null)
     {
         float left=Px(a.PaddingMm),right=w-left;
         float footerTop=h-Px(a.FooterBottomInsetMm+a.FooterHeightMm);
@@ -291,11 +299,14 @@ public static class CardSkiaRenderer
         float centerY=(footerTop+footerBottom)*.5f;
         float maxFontPx=(footerBottom-footerTop)*.83f;
         float dateLeft=right;
-        if(a.ShowDate)
+        // An explicitly requested archive modification date uses the existing
+        // date cell and its typography, independently of the ordinary print date.
+        bool showDate=a.ShowDate || archiveModificationDate.HasValue;
+        if(showDate)
         {
             string format=a.FooterDateFormat switch
             {"dd.MM.yyyy"=>"dd.MM.yyyy","yyyy/MM/dd"=>"yyyy/MM/dd",_=>"yyyy-MM-dd"};
-            string date=DateTime.Now.ToString(format,CultureInfo.InvariantCulture);
+            string date=(archiveModificationDate??DateTime.Now).ToString(format,CultureInfo.InvariantCulture);
             float font=Math.Min(Pt(Math.Clamp(a.FooterDateSizePt,2,18)),maxFontPx);
             float dateWidth=Width(date,font,a.LabelFont,a.FooterDateWeight);
             if(dateWidth>right-left)
@@ -310,7 +321,7 @@ public static class CardSkiaRenderer
         {
             string uuid=CardUuidFormatter.Format(part.Record.Uuid,a,part.UuidLength);
             float font=Math.Min(Pt(Math.Clamp(a.FooterUuidSizePt,2,18)),maxFontPx);
-            float maxWidth=dateLeft-left-(a.ShowDate?Px(.7):0);
+            float maxWidth=dateLeft-left-(showDate?Px(.7):0);
             if(maxWidth<=0)
                 throw new InvalidOperationException("Нет места для UUID в подвале.");
             float needed=Width(uuid,font,a.SecretFont,a.FooterUuidWeight);

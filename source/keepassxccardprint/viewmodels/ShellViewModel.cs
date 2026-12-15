@@ -303,6 +303,11 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         nameof(UiShowFooter),
         nameof(UiPreview),
         nameof(UiPreviewAndSheet),
+        nameof(UiPreviewSettings),
+        nameof(UiPrintSettings),
+        nameof(UiPrintRepresentation),
+        nameof(UiPreviewToggleSide),
+        nameof(UiPreviewToolbarSide),
         nameof(UiShowFullSheet),
         nameof(UiLandscape),
         nameof(UiShortEdgeFlip),
@@ -329,6 +334,22 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     public string UiShowFooter => Localizer.Text(_settings.Language, "UiShowFooter");
     public string UiPreview => Localizer.Text(_settings.Language, "UiPreview");
     public string UiPreviewAndSheet => Localizer.Text(_settings.Language, "UiPreviewAndSheet");
+    public string UiPreviewSettings => Localizer.Text(_settings.Language, "UiPreviewSettings");
+    public string UiPrintSettings => Localizer.Text(_settings.Language, "UiPrintSettings");
+    public string UiPrintRepresentation => Localizer.Text(_settings.Language, "UiPrintRepresentation");
+    public string UiPreviewToggleSide => Localizer.Text(_settings.Language, "UiPreviewToggleSide");
+    public string UiPreviewToolbarSide => Localizer.Text(_settings.Language, "UiPreviewToolbarSide");
+    public bool PreviewToolbarSidePreferred
+    {
+        get => _settings.PreviewToolbarDock == "side";
+        set
+        {
+            if (PreviewToolbarSidePreferred == value) return;
+            _settings.PreviewToolbarDock = value ? "side" : "top";
+            Changed();
+            PreferencesChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
     public string UiShowFullSheet => Localizer.Text(_settings.Language, "UiShowFullSheet");
     public string UiLandscape => Localizer.Text(_settings.Language, "UiLandscape");
     public string UiShortEdgeFlip => Localizer.Text(_settings.Language, "UiShortEdgeFlip");

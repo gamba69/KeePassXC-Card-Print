@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using KeePassXCCardPrint.Archive;
 using KeePassXCCardPrint.Models;
 using KeePassXCCardPrint.Rendering;
@@ -8,8 +9,21 @@ namespace KeePassXCCardPrint.ViewModels;
 
 public sealed partial class ShellViewModel
 {
-    private sealed record PreparedArchive(KpcPrintPlan Plan,PhysicalCard[] Cards,CardAppearance Appearance,Guid[] Entries,VaultSnapshot Source,string Mode);
-    private PreparedArchive? _preparedArchive;
+    // A disposable rendering cache, not a user-created archive. Its source,
+    // selection and input key must match before output can be started.
+    private sealed record LiveArchivePlan(KpcPrintPlan Plan,PhysicalCard[] Cards,CardAppearance Appearance,
+        Guid[] Entries,VaultSnapshot Source,string Mode,string InputKey,string QrKey,string DisclosureKey);
+    private LiveArchivePlan? _preparedArchive;
+    private ArchivePrintOverrides _archiveOptions=new();
+    private ArchiveRevisionCache _archiveRevisions=new();
+    private KpcEncryptionContext? _archiveEncryption;
+    private CancellationTokenSource? _archiveKeyDerivation;
+    private string? _archiveDesiredKey,_archiveRunningKey,_archiveFailedKey;
+    private bool _archiveBuildQueued;
+    private long _archiveProtectionGeneration;
+    private bool _archiveKeyRequired=>_archiveOptions.Encrypted && _archiveEncryption is null;
+    private bool CanUseArchivePlan=>ShowArchivePrintSettings && !Busy && !_previewExporting &&
+        _snapshot?.Archive is not null && _selectedCount>0 && !_archiveKeyRequired && _archiveKeyDerivation is null;
     private CancellationTokenSource? _archiveBuild;
     private ArchiveDatabase? _archiveBorrowedSource;
     private bool _releaseBorrowedArchive;
@@ -21,16 +35,20 @@ public sealed partial class ShellViewModel
     private string LArchive(string ru,string uk,string en)=>TemplateEditorLayout.L(_settings.Language,ru,uk,en);
     private Guid[] SelectedArchiveEntries()=>VaultRecords.Where(r=>r.Selected).Select(r=>r.Uuid).ToArray();
     private bool HasCurrentArchiveJob => _preparedArchive is { } job && ReferenceEquals(job.Source,_snapshot) &&
-        job.Mode==_settings.PrintRepresentationMode && job.Entries.SequenceEqual(SelectedArchiveEntries());
+        job.Mode==_settings.PrintRepresentationMode && job.InputKey==_archiveDesiredKey &&
+        job.Entries.SequenceEqual(SelectedArchiveEntries());
+    private bool ArchivePlanPending=>ShowArchivePrintSettings && !HasCurrentArchiveJob;
+    private bool CanNavigateActualPreview=>!ArchivePlanPending && (!ShowArchivePrintSettings || _previewCommittedRevision==_previewRevision);
+    private bool RetainedArchiveFrame=>ShowArchivePrintSettings && _preparedArchive is not null && _previewScene is not null && !TemplatePreviewForced;
     private ArchivePreparationState ArchiveState => PrintRepresentation.ResolveArchivePreparationState(
-        _archiveBuild is not null, Busy, _snapshot is not null, _snapshot?.Archive is not null,
+        _archiveBuild is not null || _archiveKeyDerivation is not null, Busy, _snapshot is not null, _snapshot?.Archive is not null,
         _selectedCount, _previewExporting, HasCurrentArchiveJob, _archiveStatusCode);
     private PrintPreviewPrerequisite PreviewPrerequisite => PrintRepresentation.ResolvePreviewPrerequisite(
         _snapshot is not null, _selectedCount, Busy, TemplatePreviewForced);
     public bool CommonPreviewWaiting => PreviewPrerequisite != PrintPreviewPrerequisite.None;
     public bool CommonPreviewOpenVisible => PreviewPrerequisite == PrintPreviewPrerequisite.NoVault;
     public bool ShowPrintPreviewViewport => ShowOrdinaryPrintPreview && !CommonPreviewWaiting;
-    public bool ArchivePreviewWaiting => !TemplatePreviewForced && PrintRepresentation.ShowsArchivePreparation(
+    public bool ArchivePreviewWaiting => !TemplatePreviewForced && !RetainedArchiveFrame && PrintRepresentation.ShowsArchivePreparation(
         _settings.PrintRepresentationMode, PreviewPrerequisite, HasCurrentArchiveJob);
     public string CommonPreviewTitle => PreviewPrerequisite == PrintPreviewPrerequisite.NoSelection
         ? LArchive("Карточки","Картки","Cards")
@@ -45,13 +63,20 @@ public sealed partial class ShellViewModel
         PrintPreviewPrerequisite.VaultBusy => LArchive("Дождитесь завершения операции с базой.","Дочекайтеся завершення операції з базою.","Wait for the database operation to finish."),
         _ => ""
     };
-    public bool CanPrepareArchive => ShowArchivePrintSettings && !Busy && !_previewExporting && _archiveBuild is null &&
+    public bool CanPrepareArchive => ShowArchivePrintSettings && !Busy && !_previewExporting && _archiveKeyDerivation is null &&
         _snapshot?.Archive is not null && _selectedCount>0;
-    public bool ArchiveBuildActive=>_archiveBuild is not null;
+    public bool ArchiveBuildActive=>_archiveBuild is not null || _archiveKeyDerivation is not null;
+    public bool ArchiveRetryVisible=>_archiveFailedKey is not null && CanUseArchivePlan && !ArchiveBuildActive;
+    public string ArchiveRetryLabel=>LArchive("Повторить расчёт","Повторити розрахунок","Retry calculation");
+    public bool ArchivePasswordRequired=>_archiveKeyRequired && _archiveKeyDerivation is null;
+    internal KpcPrintOptions CurrentArchiveOptions=>_archiveOptions.Resolve(_appearance);
+    internal bool HasArchiveEncryptionKey=>_archiveEncryption is not null;
     public string CommonPreviewOpenLabel=>LArchive("Открыть базу…","Відкрити базу…","Open database…");
-    public string ArchivePrepareLabel=>LArchive("Сформировать архив…","Сформувати архів…","Prepare archive…");
+    public string ArchivePrepareLabel=>LArchive("Параметры архивной печати…","Параметри архівного друку…","Archive print settings…");
     public string ArchiveCancelLabel=>LArchive("Отмена","Скасувати","Cancel");
-    public string ArchiveJobStatus=>ArchiveState switch
+    public string ArchiveJobStatus=>ArchivePasswordRequired
+        ? LArchive("Для зашифрованных карточек задайте пароль восстановления в параметрах печати.","Для зашифрованих карток задайте пароль відновлення в параметрах друку.","Set a recovery password in print settings for encrypted cards.")
+        : ArchiveState switch
     {
         ArchivePreparationState.NoVault=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.NoVault),
         ArchivePreparationState.VaultBusy=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.VaultBusy),
@@ -59,12 +84,11 @@ public sealed partial class ShellViewModel
         ArchivePreparationState.NoSelection=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.NoSelection),
         ArchivePreparationState.Building=>LArchive("Формирование архивных карточек…","Формування архівних карток…","Preparing archive cards…"),
         ArchivePreparationState.Ready when _preparedArchive is { } j=>
-            LArchive("Архив зафиксирован: ","Архів зафіксовано: ","Archive fixed: ")+j.Plan.Cards.Count+" "+LArchive("карточек","карток","cards")+" / "+j.Plan.SideCount+" "+LArchive("сторон","сторін","faces")+" · QR Q · "+QrDensityProfiles.Get(j.Plan.Profile.Density).Label(_settings.Language)+" · "+j.Plan.Profile.SideMm.ToString("0.##",CultureInfo.InvariantCulture)+" mm. "+
-            LArchive("Для изменения состава или шаблона сформируйте новый архив.","Для зміни складу або шаблону сформуйте новий архів.","Prepare a new archive to change the selection or template."),
-        ArchivePreparationState.Failed=>LArchive("Архив не сформирован. Проверьте состав, геометрию и ограничения. ","Архів не сформовано. Перевірте склад, геометрію та обмеження. ","Archive not prepared. Check selection, geometry and limits. ")+_archiveFailure,
+            LArchive("Карточки: ","Картки: ","Cards: ")+j.Plan.Cards.Count+" "+LArchive("карточек","карток","cards")+" / "+j.Plan.SideCount+" "+LArchive("сторон","сторін","faces")+" · QR Q · "+QrDensityProfiles.Get(j.Plan.Profile.Density).Label(_settings.Language)+" · "+j.Plan.Profile.SideMm.ToString("0.##",CultureInfo.InvariantCulture)+" mm",
+        ArchivePreparationState.Failed=>LArchive("Не удалось рассчитать карточки. Проверьте состав, геометрию и ограничения. ","Не вдалося розрахувати картки. Перевірте склад, геометрію та обмеження. ","Unable to calculate cards. Check contents, geometry and limits. ")+_archiveFailure,
         ArchivePreparationState.Cancelled=>LArchive("Формирование отменено.","Формування скасовано.","Preparation cancelled."),
         ArchivePreparationState.Exporting=>LArchive("Дождитесь завершения экспорта.","Дочекайтеся завершення експорту.","Wait for the export to finish."),
-        _=>LArchive("Сформируйте архив для предпросмотра и печати карточек.","Сформуйте архів для попереднього перегляду та друку карток.","Prepare an archive to preview and print cards.")
+        _=>LArchive("Расчёт карточек…","Розрахунок карток…","Calculating cards…")
     };
     private void NotifyPreviewPrerequisites()
     {
@@ -76,24 +100,49 @@ public sealed partial class ShellViewModel
     {
         NotifyPreviewPrerequisites();
         foreach(var name in new[]{nameof(CanPrepareArchive),nameof(ArchiveBuildActive),nameof(ArchiveJobStatus),
-            nameof(ArchivePrepareLabel),nameof(ArchiveCancelLabel),
-            nameof(ShowOrdinaryPrintPreview),nameof(PreviewScene),nameof(PreviewPreviousScene),nameof(PrintReady),nameof(PreviewCardCount)})Changed(name);
+            nameof(ArchivePrepareLabel),nameof(ArchiveCancelLabel),nameof(ArchiveRetryVisible),nameof(ArchiveRetryLabel),nameof(ArchivePasswordRequired),
+            nameof(PreviewCanGoBack),nameof(PreviewCanGoNext),nameof(PreviewDuplexAvailable),nameof(PreviewDuplexControlsVisible),nameof(PreviewHasCard),nameof(PreviewError),
+            nameof(ShowOrdinaryPrintPreview),nameof(ShowArchivePrintControls),nameof(PreviewStandardRepresentationSelected),nameof(PreviewArchiveRepresentationSelected),nameof(PreviewAllRepresentationSelected),nameof(PreviewScene),nameof(PreviewPreviousScene),nameof(PrintReady),nameof(PreviewCardCount)})Changed(name);
     }
-    private CardAppearance EffectivePrintAppearance=>ShowArchivePrintSettings && HasCurrentArchiveJob?_preparedArchive!.Appearance:_appearance;
-    internal IDisposable? BorrowArchivePrintJob()=>ShowArchivePrintSettings && HasCurrentArchiveJob?_preparedArchive!.Plan.Borrow():null;
+    private CardAppearance EffectivePrintAppearance=>ShowArchivePrintSettings && _preparedArchive is not null?_preparedArchive!.Appearance:_appearance;
+    private IDisposable? BorrowActualArchivePreview()=>ShowArchivePrintSettings && HasCurrentArchiveJob?_preparedArchive!.Plan.Borrow():null;
+    internal IDisposable? BorrowArchivePrintJob()=>!TemplatePreviewForced?BorrowActualArchivePreview():null;
     internal bool IsCurrentPrintableJob(IReadOnlyList<CardPrintSheet> sheets)=>PrintReady && ReferenceEquals(sheets,_previewSheets);
-    public void CancelArchivePreparation()=>_archiveBuild?.Cancel();
+    public void CancelArchivePreparation()
+    {
+        _archiveFailedKey=_archiveDesiredKey;_archiveBuildQueued=false;
+        _archiveBuild?.Cancel();_archiveKeyDerivation?.Cancel();
+        _archiveStatusCode="cancelled";NotifyArchivePrint();
+    }
+    public void RetryAutomaticArchivePlan()
+    {
+        _archiveFailedKey=null;ScheduleCardPreview();
+    }
     private void InvalidateArchiveJob()
     {
-        _archiveBuild?.Cancel();
+        _archiveBuild?.Cancel();_archiveBuildQueued=false;
+        _archiveDesiredKey=null;_archiveFailedKey=null;
         var old=_preparedArchive;_preparedArchive=null;_archiveStatusCode="prepare";_archiveFailure=null;
-        if(old is not null){CloseCardPreview(resetTemplatePreview:false);old.Plan.Dispose();}
+        if(old is not null || _previewScene is not null)CloseCardPreview(resetTemplatePreview:false);
+        old?.Plan.Dispose();
         NotifyArchivePrint();
+    }
+    private void ResetArchiveProtection()
+    {
+        _archiveProtectionGeneration++;
+        _archiveKeyDerivation?.Cancel();_archiveKeyDerivation=null;
+        _archiveEncryption?.Dispose();_archiveEncryption=null;
+        _archiveRevisions.Dispose();_archiveRevisions=new();
     }
     private void CheckArchiveSelection()
     {
-        if(_archiveBuild is not null && !_archiveBuildEntries.SequenceEqual(SelectedArchiveEntries()))_archiveBuild.Cancel();
-        if(_preparedArchive is not null&&!HasCurrentArchiveJob)InvalidateArchiveJob();
+        var selected=SelectedArchiveEntries();
+        if((_archiveBuild is not null && !_archiveBuildEntries.SequenceEqual(selected)) ||
+            (_preparedArchive is { } job && !job.Entries.SequenceEqual(selected)))
+            InvalidateArchiveJob();
+        // No retained sealed payloads for an empty selection. Copies already
+        // borrowed by an in-flight worker are disposed by that worker.
+        _archiveRevisions.SetSelection(selected);
         NotifyArchivePrint();
     }
     // Called on the UI dispatcher before the ordinary source is released. The
@@ -102,6 +151,7 @@ public sealed partial class ShellViewModel
     private void ReleaseArchiveForVaultClose()
     {
         InvalidateArchiveJob();
+        ResetArchiveProtection();_archiveOptions=new();
         if(_snapshot?.Archive is { } source && ReferenceEquals(source,_archiveBorrowedSource))
         {
             _snapshot.Archive=null;_releaseBorrowedArchive=true;
@@ -116,30 +166,120 @@ public sealed partial class ShellViewModel
         return SelectedArchiveEntries().SelectMany(id=>identity.Find(source,id,CancellationToken.None).Entry.Fields.Select(f=>f.Name))
             .Distinct(StringComparer.Ordinal).OrderBy(n=>n,StringComparer.Ordinal).ToArray();
     }
-    internal async Task PrepareArchiveAsync(KpcPrintOptions options,string? credential)
+    // Applying a settings dialog changes the inputs, never starts a special
+    // manual archive workflow. A password is used only to derive a context.
+    internal async Task ApplyArchivePrintOptionsAsync(KpcPrintOptions options,string? credential)
     {
-        if(!CanPrepareArchive||_snapshot?.Archive is not { } source)return;
-        var snapshot=_snapshot;string mode=_settings.PrintRepresentationMode;
-        var selected=VaultRecords.Where(r=>r.Selected).Select(SnapshotRecord).ToArray();
-        var entries=selected.Select(r=>r.Uuid).ToArray();
-        var appearance=SnapshotAppearance(_appearance);var ordinaryAppearance=SnapshotAppearance(_appearance);
-        appearance.ApplicationQrDensity=ordinaryAppearance.ApplicationQrDensity=_settings.ApplicationQrDensity;
+        if(!CanPrepareArchive)return;
+        if(options.Encrypted && _archiveEncryption is null && string.IsNullOrEmpty(credential))return;
+        bool changeKey=options.Encrypted!=_archiveOptions.Encrypted || !string.IsNullOrEmpty(credential);
+        bool changeProtection=changeKey || options.Anonymize!=_archiveOptions.Anonymized;
+        // A no-op settings dialog does not discard the current print plan.
+        if(!changeProtection && ArchivePrintOverrides.Key(options)==ArchivePrintOverrides.Key(CurrentArchiveOptions))return;
+        InvalidateArchiveJob();
+        if(changeKey)ResetArchiveProtection();
+        else if(changeProtection){_archiveRevisions.Dispose();_archiveRevisions=new();}
+        _archiveOptions.Apply(_appearance,options);
+        if(changeKey && options.Encrypted)
+        {
+            var snapshot=_snapshot;
+            var generation=_archiveProtectionGeneration;
+            var cancellation=new CancellationTokenSource();_archiveKeyDerivation=cancellation;
+            KpcEncryptionContext? created=null;
+            NotifyArchivePrint();
+            try
+            {
+                created=await Task.Run(()=>KpcEncryptionContext.New(credential!,cancellation.Token),cancellation.Token);
+                if(!cancellation.IsCancellationRequested && generation==_archiveProtectionGeneration && ReferenceEquals(snapshot,_snapshot))
+                { _archiveEncryption=created;created=null; }
+            }
+            catch(OperationCanceledException) when(cancellation.IsCancellationRequested) { }
+            catch(Exception ex) when(ex is not OutOfMemoryException)
+            { if(generation==_archiveProtectionGeneration)_archiveFailure=ex.GetType().Name; }
+            finally
+            {
+                credential=null;created?.Dispose();
+                if(ReferenceEquals(_archiveKeyDerivation,cancellation))_archiveKeyDerivation=null;
+                cancellation.Dispose();NotifyArchivePrint();
+            }
+            if(generation!=_archiveProtectionGeneration || !ReferenceEquals(snapshot,_snapshot))return;
+        }
+        ScheduleCardPreview();
+    }
+
+    // Invoked by the shared preview scheduler. Sheet/zoom/navigation do not
+    // change this key; a paper-only edit therefore uses the existing QR plan.
+    private bool EnsureAutomaticArchivePlan()
+    {
+        if(!ShowArchivePrintSettings)return true;
+        if(!CanUseArchivePlan){NotifyArchivePrint();return false;}
+        var options=CurrentArchiveOptions;
+        var appearance=SnapshotAppearance(_appearance);appearance.DuplexEnabled=options.Duplex;
         var mapping=CloneMap(_map);
+        var entries=SelectedArchiveEntries();
+        string mode=_settings.PrintRepresentationMode;
         int density=_settings.ArchiveQrDensity;
+        string mappingKey=JsonSerializer.Serialize(mapping,VaultJsonContext.Default.DictionaryStringFieldRule);
+        string prefixKey;
+        try { prefixKey=string.Join(";",DomainPrefixStore.Load()); }
+        catch(InvalidDataException){prefixKey="invalid";}
+        string disclosure=ArchiveRevisionCache.Parts(string.Join(",",entries.Select(id=>id.ToString("N"))),ArchivePrintOverrides.Key(options),mappingKey,prefixKey,
+            $"{appearance.ArchiveShowUserName}/{appearance.ArchiveShowUrl}/{appearance.ArchiveShowModified}");
+        string appearanceKey=JsonSerializer.Serialize(appearance,CardAppearanceJsonContext.Default.CardAppearance);
+        string key=ArchiveRevisionCache.Parts(mode,density.ToString(CultureInfo.InvariantCulture),appearance.ApplicationQrDensity.ToString(CultureInfo.InvariantCulture),disclosure,appearanceKey);
+        if(_archiveDesiredKey!=key)
+        {
+            _archiveDesiredKey=key;_archiveFailedKey=null;_archiveFailure=null;_previewError="";Changed(nameof(PreviewError));
+            // A retained old frame is permissible only for a cosmetic edit of
+            // the same archive-only selection. Mixed output can expose fields
+            // hidden by a template edit, so it is always cleared first.
+            if(_preparedArchive is { } previous && (mode!=PrintRepresentation.Archive || previous.DisclosureKey!=disclosure))
+            {
+                CloseCardPreview(resetTemplatePreview:false); // retain the immutable plan as a possible QR cache only
+            }
+            else
+            {
+                _previewTimer.Stop();_previewCancellation?.Cancel();_prefetchCancellation?.Cancel();
+                _previewRevision++;_previewCommittedRevision=-1;_appearanceBuildQueued=false;
+                _previewCacheEpoch++;_previewCache.Clear();
+                if(_previewScene is not null)PreviewUpdating=true;
+            }
+        }
+        if(HasCurrentArchiveJob)return true;
+        if(_archiveFailedKey==key){NotifyArchivePrint();return false;}
+        if(_archiveBuild is not null)
+        {
+            if(_archiveRunningKey!=key || _archiveBuild.IsCancellationRequested){_archiveBuildQueued=true;_archiveBuild.Cancel();}
+            NotifyArchivePrint();return false;
+        }
+        _ = BuildAutomaticArchivePlanAsync(options,appearance,mapping,entries,mode,density,key,disclosure,mappingKey,prefixKey);
+        return false;
+    }
+
+    private async Task BuildAutomaticArchivePlanAsync(KpcPrintOptions options,CardAppearance appearance,
+        Dictionary<string,FieldRule> mapping,Guid[] entries,string mode,int density,string key,string disclosure,string mappingKey,string prefixKey)
+    {
+        if(!CanUseArchivePlan || _archiveBuild is not null || _snapshot?.Archive is not { } source)return;
+        var snapshot=_snapshot;
+        var selected=VaultRecords.Where(r=>r.Selected).Select(SnapshotRecord).ToArray();
+        var ordinaryAppearance=appearance;
         var knownIds=VaultRecords.Select(r=>new VaultRecord{Uuid=r.Uuid}).ToArray();
-        appearance.DuplexEnabled=options.Duplex;
-        if(mode==PrintRepresentation.All)ordinaryAppearance=appearance;
-        // New crypto context and revision IDs are created only by this explicit
-        // action. Zoom, navigation, paper settings and preview do not reseal.
-        InvalidateArchiveJob();CloseCardPreview(resetTemplatePreview:false);
-        var cancel=new CancellationTokenSource();_archiveBuild=cancel;_archiveBuildEntries=entries;
-        _archiveBorrowedSource=source;_releaseBorrowedArchive=false;_archiveStatusCode="building";
-        Guid dbId=_archiveDatabaseId==Guid.Empty?Guid.NewGuid():_archiveDatabaseId;
+        var encryption=_archiveEncryption;var revisions=_archiveRevisions;
+        revisions.SetSelection(entries);
+        var previous=_preparedArchive;
+        using var previousLease=previous?.Plan.Borrow();
+        if(_archiveDatabaseId==Guid.Empty)_archiveDatabaseId=Guid.NewGuid();
+        Guid dbId=_archiveDatabaseId;
         var recordIds=_archiveRecordIds;
+        var cancel=new CancellationTokenSource();_archiveBuild=cancel;_archiveBuildEntries=entries;
+        _archiveRunningKey=key;_archiveBuildQueued=false;
+        _archiveBorrowedSource=source;_releaseBorrowedArchive=false;_archiveStatusCode="building";
         var token=cancel.Token;NotifyArchivePrint();
         KpcPrintPlan? pending=null;
+        bool committed=false;
         try
         {
+            await Task.Delay(100,token); // same coalesced interaction as ordinary preview
             var built=await Task.Run(()=>
             {
                 using var identity=KpcSourceIdentity.BindConfirmed(source,dbId,source.RootUuid,recordIds);
@@ -166,44 +306,79 @@ public sealed partial class ShellViewModel
                     return ArchiveTemplateStyle.HeaderRecord(source,entry,path,request.Selection,options.Anonymize,identity.RecordId(source,request.EntryId));
                 }).ToArray();
                 var profile=ArchiveTemplateStyle.Profile(appearance,options.QrSizeMm,density,headings,options.Anonymize);
-                using var encryption=options.Encrypted?KpcEncryptionContext.New(credential??"",token):null;
-                var plan=KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token,appearance);
+                var revisionKeys=requests.Select(r=>ArchiveRevisionCache.Key(r,profile.FragmentCapacity,identity.RecordId(source,r.EntryId))).ToArray();
+                string qrKey=ArchiveRevisionCache.Parts($"{profile}/{options.Duplex}/{options.OneRecordPerCard}/{options.Anonymize}/{options.Encrypted}",
+                    $"{appearance.ArchiveShowUserName}/{appearance.ArchiveShowUrl}/{appearance.ArchiveShowModified}",mappingKey,prefixKey,ArchiveRevisionCache.Parts(revisionKeys));
+                // Reuse complete QR matrices for unchanged physical plans.
+                // Otherwise reuse sealed revisions at the same fragment capacity.
+                // A changed capacity gets new revision IDs: old fragments must
+                // not be mixed with a different range partition of one revision.
+                bool reuse=previous is not null && previous.QrKey==qrKey;
+                var plan=reuse?previous!.Plan:KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token,appearance,mapping,revisions);
                 try
                 {
                     token.ThrowIfCancellationRequested();
+                    revisions.RetainOnly(revisionKeys);
                     var cards=(mode==PrintRepresentation.All?ordinary.Concat(plan.Cards):plan.Cards).ToArray();
-                    return (Plan:plan,Cards:cards,Ids:identity.ExportConfirmedMapping());
+                    return (Plan:plan,Cards:cards,Ids:identity.ExportConfirmedMapping(),QrKey:qrKey,Reuse:reuse);
                 }
-                catch{plan.Dispose();throw;}
+                catch{if(!reuse)plan.Dispose();throw;}
             },token);
-            pending=built.Plan;
+            if(!built.Reuse)pending=built.Plan;
             token.ThrowIfCancellationRequested();
-            if(!ReferenceEquals(snapshot,_snapshot)||mode!=_settings.PrintRepresentationMode||!entries.SequenceEqual(SelectedArchiveEntries()))return;
-            _preparedArchive=new(built.Plan,built.Cards,appearance,entries,snapshot,mode);pending=null;
+            if(!ReferenceEquals(snapshot,_snapshot)||key!=_archiveDesiredKey||mode!=_settings.PrintRepresentationMode||!entries.SequenceEqual(SelectedArchiveEntries()))return;
+            // Publish only complete, current immutable plans. No stale sheets
+            // are printable while the common renderer consumes this result.
+            _previewCommittedRevision=-1;
+            var old=_preparedArchive;
+            _preparedArchive=new(built.Plan,built.Cards,appearance,entries,snapshot,mode,key,built.QrKey,disclosure);pending=null;
+            if(old is not null && !ReferenceEquals(old.Plan,built.Plan))old.Plan.Dispose();
             _archiveDatabaseId=dbId;_archiveRecordIds=built.Ids;_archiveStatusCode="ready";
-            UpdatePreviewDisplayWidth();ScheduleCardPreview();
+            committed=true;
         }
-        catch(OperationCanceledException) when(token.IsCancellationRequested){_archiveStatusCode="cancelled";}
-        catch(KpcException ex){_archiveStatusCode="failed";_archiveFailure=ex.Code.ToString();}
-        catch(Exception ex) when(ex is not OutOfMemoryException){_archiveStatusCode="failed";_archiveFailure=ex.GetType().Name;}
+        catch(OperationCanceledException) when(token.IsCancellationRequested)
+        { if(key==_archiveDesiredKey && !_archiveBuildQueued){_archiveStatusCode="cancelled";_archiveFailedKey=key;} }
+        catch(Exception ex) when(ex is not OutOfMemoryException)
+        {
+            if(key==_archiveDesiredKey && !token.IsCancellationRequested)
+            { _archiveStatusCode="failed";_archiveFailedKey=key;_archiveFailure=ex is KpcException k?k.Code.ToString():ex.GetType().Name; }
+        }
         finally
         {
-            credential=null;pending?.Dispose();
+            pending?.Dispose();
             if(_releaseBorrowedArchive)source.Dispose();
-            _archiveBorrowedSource=null;_releaseBorrowedArchive=false;_archiveBuild=null;_archiveBuildEntries=[];cancel.Dispose();
+            _archiveBorrowedSource=null;_releaseBorrowedArchive=false;_archiveBuild=null;_archiveBuildEntries=[];_archiveRunningKey=null;cancel.Dispose();
+            bool queued=_archiveBuildQueued || (_archiveDesiredKey is not null && _archiveDesiredKey!=key);
+            _archiveBuildQueued=false;
+            if(committed) { UpdatePreviewDisplayWidth();ScheduleCardPreview(); }
+            else if(queued && CanUseArchivePlan)ScheduleCardPreview();
+            else if(key==_archiveDesiredKey && !HasCurrentArchiveJob)
+            { PreviewUpdating=false;_previewError=ArchiveJobStatus;Changed(nameof(PreviewError)); }
             NotifyArchivePrint();
         }
     }
 
-    public string ArchiveTemplateHint=>LArchive("Размер, шапка, подвал и фон общие для обоих видов карточек. QR рассчитывается по свободной области. Для применения изменений сформируйте новый архив.","Розмір, шапка, колонтитул і тло спільні для обох видів карток. QR розраховується за вільною областю. Для застосування змін сформуйте новий архів.","Both card types share size, header, footer and background. QR size uses the available area. Prepare a new archive to apply template changes.");
+    public string ArchiveTemplateHint=>LArchive("Карточки автоматически обновляются по выбранным записям и шаблону. Образец не печатается.","Картки автоматично оновлюються за вибраними записами й шаблоном. Зразок не друкується.","Cards update automatically from the selected entries and template. Samples cannot be printed.");
     private void NotifyArchiveTemplate() => Changed(nameof(ArchiveTemplateHint));
-    internal CardAppearance ArchiveTemplateDefaults=>SnapshotAppearance(_appearance);
+    internal CardAppearance ArchiveTemplateDefaults
+    {
+        get
+        {
+            var a=SnapshotAppearance(_appearance);var options=CurrentArchiveOptions;
+            a.DuplexEnabled=options.Duplex;a.ArchiveOneRecord=options.OneRecordPerCard;
+            a.ArchiveScope=options.Mode switch{KpcSelectionMode.PrintedFields=>"printed",KpcSelectionMode.SelectedFields=>"selected",_=>"full"};
+            a.ArchiveAttachments=options.Flags.HasFlag(KpcSelectionFlags.Attachments);
+            a.ArchiveHistory=options.Flags.HasFlag(KpcSelectionFlags.History);
+            a.ArchiveCustomIcons=options.Flags.HasFlag(KpcSelectionFlags.CustomIcons);
+            return a;
+        }
+    }
     internal double ArchiveQrSize=>_appearance.ArchiveQrSizeMm;
     internal void SetQrDensityProfiles(int application,int archive)
     {
         _settings.ApplicationQrDensity=application==0?0:QrDensityProfiles.Normalize(application);
         _settings.ArchiveQrDensity=QrDensityProfiles.Normalize(archive);
-        InvalidateArchiveJob();ScheduleCardPreview();
+        ScheduleCardPreview();
         PreferencesChanged?.Invoke(this,EventArgs.Empty);
     }
 }

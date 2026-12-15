@@ -98,17 +98,21 @@ try {
             throw "Regression report missing ($label, exit code: $exitText). Expected: $report"
         }
         $lines = @(Get-Content -LiteralPath $report -Encoding UTF8)
-        $passed = @($lines | Where-Object { $_ -match '^\[PASS\] ' })
-        $failed = @($lines | Where-Object { $_ -match '^\[FAIL\] ' })
-        $skipped = @($lines | Where-Object { $_ -match '^\[SKIP\] ' })
+        # INFO rows carry measurements, not assertions. Accept only explicit,
+        # nonempty diagnostic rows; unknown or malformed rows still fail closed.
+        $info = @($lines | Where-Object { $_ -cmatch '^\[INFO\] .*\S' })
+        $resultLines = @($lines | Where-Object { $_ -cmatch '^\[(PASS|FAIL|SKIP)\] ' })
+        $passed = @($resultLines | Where-Object { $_ -cmatch '^\[PASS\] ' })
+        $failed = @($resultLines | Where-Object { $_ -cmatch '^\[FAIL\] ' })
+        $skipped = @($resultLines | Where-Object { $_ -cmatch '^\[SKIP\] ' })
         $testWatch.Stop()
         if ($failed.Count -gt 0 -or $null -eq $exitCode -or $exitCode -ne 0 -or
-            $passed.Count -eq 0 -or ($passed.Count + $skipped.Count) -ne $lines.Count) {
+            $passed.Count -eq 0 -or ($resultLines.Count + $info.Count) -ne $lines.Count) {
             # Fail fast as before. Print failed assertions once and retain the
             # complete report even if the process exit code or format is invalid.
             foreach ($failure in $failed) { Write-Host $failure -ForegroundColor Red }
             foreach ($line in $lines) {
-                if ($line -notmatch '^\[(PASS|FAIL|SKIP)\] ') { Write-Host $line -ForegroundColor Yellow }
+                if ($line -cnotmatch '^\[(PASS|FAIL|SKIP)\] ') { Write-Host $line -ForegroundColor Yellow }
             }
             Write-Host ("{0}: {1} passed, {2} failed, {3} skipped; exit code: {4}" -f $label, $passed.Count, $failed.Count, $skipped.Count, $exitText)
             Write-Host "Full report: $report"
@@ -119,7 +123,7 @@ try {
         }
         $rows = @{}
         $names = New-Object 'System.Collections.Generic.List[string]'
-        foreach ($line in $lines) {
+        foreach ($line in $resultLines) {
             $state = $line.Substring(1,4)
             $name = $line.Substring(7)
             if ([string]::IsNullOrWhiteSpace($name) -or $rows.ContainsKey($name)) {
@@ -129,6 +133,7 @@ try {
             $names.Add($name)
         }
         $reports[$kind] = @{ Rows = $rows; Names = $names }
+        foreach ($detail in $info) { Write-Host $detail -ForegroundColor DarkGray }
         Write-Host ("[PASS] {0} tests: {1} passed, {2} skipped ({3:F1} s)" -f $label, $passed.Count, $skipped.Count, $testWatch.Elapsed.TotalSeconds) -ForegroundColor Green
         Write-Host "Full report: $report"
     }

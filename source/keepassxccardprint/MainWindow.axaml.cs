@@ -98,6 +98,16 @@ public partial class MainWindow : Window
     private Point _previewZoomAnchor;
     private long _previewLastZoomTick;
     private bool _previewFitActive;
+    private bool PreviewFitActive
+    {
+        get => _previewFitActive;
+        set
+        {
+            if (_previewFitActive == value) return;
+            _previewFitActive = value;
+            RefreshPreviewZoomPreset();
+        }
+    }
     private bool _previewAnimatingFit;
     private Point _previewFitTargetOrigin;
 
@@ -379,8 +389,10 @@ public partial class MainWindow : Window
             if (loaded != _sourceWasLoaded) SetSourceConnectionExpanded(!loaded);
             _sourceWasLoaded = loaded;
         }
-        if (ReferenceEquals(sender, _vm) && e.PropertyName == nameof(ShellViewModel.PreviewDuplexAvailable))
+        if (ReferenceEquals(sender, _vm) && e.PropertyName is nameof(ShellViewModel.PreviewDuplexControlsVisible) or nameof(ShellViewModel.PreviewToolbarSidePreferred))
             Dispatcher.UIThread.Post(ApplyPreviewToolbarDock, DispatcherPriority.Loaded);
+        if (ReferenceEquals(sender,_vm) && e.PropertyName == nameof(ShellViewModel.UiPreviewSettings))
+            RefreshPreviewZoomPreset();
         if (e.PropertyName == nameof(ShellViewModel.ActiveTab))
         {
             UpdateAboutRefresh();
@@ -624,7 +636,7 @@ public partial class MainWindow : Window
             _vm = new ShellViewModel(_settings);
             RefreshStorageAvailability();
             _previewZoomTimer.Stop();
-            _previewFitActive=false;
+            PreviewFitActive=false;
             _previewAnimatingFit=false;
             _previewRenderedZoom=_vm.PreviewZoomPercent/100d;
             _previewTargetZoom=_previewRenderedZoom;
@@ -1163,7 +1175,7 @@ public partial class MainWindow : Window
         _printExportCancellation?.Cancel();
         _vm.SaveVaultPreferences();
         _vm.SaveCardAppearance();
-        _vm.ClearVault();
+        _vm.ClearVault(keepTemplateSample:true);
     }
     private void OnFilterSelected(object? sender, RoutedEventArgs e)
         => _vm.ToggleRecordQuickFilter(RecordQuickFilter.Selected);
@@ -1230,7 +1242,7 @@ public partial class MainWindow : Window
         if(delta==0)return;
         e.Handled=true;
         EnsurePreviewOrigin(viewport);
-        _previewFitActive=false;
+        PreviewFitActive=false;
         _previewAnimatingFit=false;
         _previewZoomAnchor=e.GetPosition(viewport);
         _vm.ZoomPreview(delta); // fractional trackpad deltas are not quantised
@@ -1312,8 +1324,26 @@ public partial class MainWindow : Window
         AdvancePreviewZoom(fraction);
     }
 
-    private void OnPreviewZoom100(object? sender,RoutedEventArgs e) => StartPreviewPresetZoom(false);
-    private void OnPreviewZoomFit(object? sender,RoutedEventArgs e) => StartPreviewPresetZoom(true);
+    private void OnPreviewToggleZoom(object? sender,RoutedEventArgs e) => StartPreviewPresetZoom(!PreviewFitActive);
+
+    private void RefreshPreviewZoomPreset()
+    {
+        var button=this.FindControl<Button>("PreviewZoomPresetButton");
+        if(button is null)return;
+        if(this.FindControl<Control>("PreviewZoomFitGlyph") is { } fit)fit.IsVisible=!PreviewFitActive;
+        if(this.FindControl<Control>("PreviewZoomActualLabel") is { } actual)actual.IsVisible=PreviewFitActive;
+        string title=UiText.Tr(PreviewFitActive
+            ? "Вернуть масштаб 100%, сохранив точку просмотра (Ctrl+1)"
+            : "Вписать лист или карточку в окно (Ctrl+0)",_settings.Language);
+        ToolTip.SetTip(button,title);
+        Avalonia.Automation.AutomationProperties.SetName(button,title);
+    }
+
+    private void OnPreviewToggleSide(object? sender,RoutedEventArgs e)
+    {
+        if(!_vm.PreviewDuplexAvailable)return;
+        if(_vm.PreviewIsBack)_vm.PreviewFront();else _vm.PreviewBack();
+    }
 
     private async void OnPreviewShortcutKeyDown(object? sender,KeyEventArgs e)
     {
@@ -1342,7 +1372,7 @@ public partial class MainWindow : Window
         var viewport=this.FindControl<Canvas>("PreviewViewport");
         if(viewport is null || viewport.Bounds.Width<=0 || viewport.Bounds.Height<=0)return;
         EnsurePreviewOrigin(viewport);
-        _previewFitActive=fit;
+        PreviewFitActive=fit;
         _previewAnimatingFit=fit;
         _previewZoomAnchor=new Point(viewport.Bounds.Width/2d,viewport.Bounds.Height/2d);
         double scale=fit?PreviewViewportGeometry.FitScale(
@@ -1398,7 +1428,7 @@ public partial class MainWindow : Window
             EnsurePreviewOrigin(viewport);
             return;
         }
-        if(_previewFitActive)
+        if(PreviewFitActive)
         {
             StartPreviewPresetZoom(true);
             return;
@@ -1419,7 +1449,7 @@ public partial class MainWindow : Window
             e.PreviousSize.Height<=0 || e.NewSize.Width<=0 || e.NewSize.Height<=0)return;
         var viewport=this.FindControl<Canvas>("PreviewViewport");
         if(viewport is null)return;
-        if(_previewFitActive)
+        if(PreviewFitActive)
         {
             StartPreviewPresetZoom(true);
             return;
@@ -1478,7 +1508,7 @@ public partial class MainWindow : Window
     private void OnPreviewHorizontalScroll(object? sender,RangeBaseValueChangedEventArgs e)
     {
         if(_updatingPreviewScrollbars || !_previewOriginInitialized)return;
-        _previewFitActive=false;
+        PreviewFitActive=false;
         StopPreviewZoomAtCurrentFrame();
         _previewOrigin=new Point(12-e.NewValue,_previewOrigin.Y);
         ApplyPreviewOrigin();
@@ -1487,7 +1517,7 @@ public partial class MainWindow : Window
     private void OnPreviewVerticalScroll(object? sender,RangeBaseValueChangedEventArgs e)
     {
         if(_updatingPreviewScrollbars || !_previewOriginInitialized)return;
-        _previewFitActive=false;
+        PreviewFitActive=false;
         StopPreviewZoomAtCurrentFrame();
         _previewOrigin=new Point(_previewOrigin.X,12-e.NewValue);
         ApplyPreviewOrigin();
@@ -1499,7 +1529,7 @@ public partial class MainWindow : Window
         var viewport=this.FindControl<Canvas>("PreviewViewport");
         if(viewport is null)return;
         EnsurePreviewOrigin(viewport);
-        _previewFitActive=false;
+        PreviewFitActive=false;
         // Dragging starts exactly where the animated zoom is now; never snap
         // to a still-pending target while the user grabs the page.
         StopPreviewZoomAtCurrentFrame();
@@ -1541,9 +1571,8 @@ public partial class MainWindow : Window
 
     private async Task ExportPrintDocumentAsync(bool raster)
     {
-        var snapshot=_vm.SnapshotPrintableJob();
+        using var snapshot=_vm.CapturePrintableJob();
         if(snapshot is null)return;
-        using var archiveLease=_vm.BorrowArchivePrintJob();
         long vaultGeneration=_vaultGeneration;
         string extension=raster?"zip":"pdf";
         var picker=new FilePickerSaveOptions
@@ -1618,9 +1647,8 @@ public partial class MainWindow : Window
     }
     private async void OnOpenPrintDialog(object? sender,RoutedEventArgs e)
     {
-        var job=_vm.SnapshotPrintableJob();
+        using var job=_vm.CapturePrintableJob();
         if(job is null)return;
-        using var archiveLease=_vm.BorrowArchivePrintJob();
         await new PrintDialog(_vm,_settings,job.Value,Persist).ShowDialog(this);
     }
     private void OnTemplateRepresentationMode(object? sender, RoutedEventArgs e)
@@ -1641,13 +1669,6 @@ public partial class MainWindow : Window
         };
     }
 
-    private void OnPreviewToggleToolbarDock(object? sender, RoutedEventArgs e)
-    {
-        _settings.PreviewToolbarDock = _settings.PreviewToolbarDock == "side" ? "top" : "side";
-        ApplyPreviewToolbarDock();
-        Persist();
-    }
-
     // Move the ONE toolbar rather than maintaining two copies of interactive
     // controls. Dock changes do not reset the card selection or viewport zoom.
     private void ApplyPreviewToolbarDock()
@@ -1657,7 +1678,7 @@ public partial class MainWindow : Window
         var toolbar = this.FindControl<StackPanel>("PreviewToolbar");
         if (top is null || side is null || toolbar is null) return;
         double width = this.FindControl<Grid>("PreviewPane")?.Bounds.Width ?? 0;
-        bool dockedSide = AdaptiveViewport.UseSideToolbar(_settings.PreviewToolbarDock, width, _vm.PreviewDuplexAvailable);
+        bool dockedSide = AdaptiveViewport.UseSideToolbar(_settings.PreviewToolbarDock, width, _vm.PreviewDuplexControlsVisible);
         if (dockedSide && !ReferenceEquals(side.Content, toolbar))
         {
             top.Child = null;
@@ -1671,40 +1692,52 @@ public partial class MainWindow : Window
         toolbar.Orientation = dockedSide ? Avalonia.Layout.Orientation.Vertical : Avalonia.Layout.Orientation.Horizontal;
         // The same command groups follow the toolbar in either docking position.
         foreach (var child in toolbar.Children)
-            if (child is StackPanel group) group.Orientation = toolbar.Orientation;
+        {
+            if (child is StackPanel group)
+            {
+                group.Orientation = toolbar.Orientation;
+                group.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
+                // The mixed 29/42-DIP buttons remain centred in the side dock.
+                foreach(var tool in group.Children.OfType<Control>())
+                    tool.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
+            }
+            else if (child is Border divider && divider.Classes.Contains("toolbar-divider"))
+            {
+                divider.Width = dockedSide ? 18 : 1;
+                divider.Height = dockedSide ? 1 : 18;
+            }
+        }
         toolbar.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
-        toolbar.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
+        toolbar.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
         side.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
         top.IsVisible = !dockedSide;
         side.IsVisible = dockedSide;
-        var dockButton = this.FindControl<Button>("PreviewToolbarDockButton");
-        if (dockButton is not null)
-            ToolTip.SetTip(dockButton, UiText.Tr(_settings.PreviewToolbarDock == "side"
-                ? "Размещать панель сверху при достаточной ширине"
-                : "Закрепить панель вертикально слева"));
+        RefreshPreviewZoomPreset();
     }
 
     private void OnPrintRepresentationMode(object? sender, RoutedEventArgs e)
     {
-        if(sender is Button { CommandParameter: string mode })
+        if(sender is MenuItem { CommandParameter: string mode })
             _vm.SetPrintRepresentationMode(mode);
     }
 
-    private async void OnPrepareArchive(object? sender,RoutedEventArgs e)
+    private async void OnArchivePrintSettings(object? sender,RoutedEventArgs e)
     {
         if(!_vm.CanPrepareArchive)return;
         try
         {
-            var dialog=new KpcPrintSetupWindow(_settings.Language,_vm.IsAllPrintMode,_vm.ArchiveFieldNames(),_vm.ArchiveQrSize,_vm.ArchiveTemplateDefaults);
+            long vaultGeneration=_vaultGeneration;
+            var dialog=new KpcPrintSetupWindow(_settings.Language,_vm.IsAllPrintMode,_vm.ArchiveFieldNames(),_vm.ArchiveQrSize,_vm.ArchiveTemplateDefaults,_vm.CurrentArchiveOptions,_vm.HasArchiveEncryptionKey);
             var result=await dialog.ShowDialog<KpcPrintSetupResult?>(this);
-            if(result is not null)await _vm.PrepareArchiveAsync(result.Options,result.Credential);
+            if(result is not null && vaultGeneration==_vaultGeneration)await _vm.ApplyArchivePrintOptionsAsync(result.Options,result.Credential);
         }
         catch(Exception ex) when(ex is not OutOfMemoryException)
         {
-            _vm.SetPreviewNotice(TemplateEditorLayout.L(_settings.Language,"Не удалось подготовить архив.","Не вдалося підготувати архів.","Could not prepare the archive."));
+            _vm.SetPreviewNotice(TemplateEditorLayout.L(_settings.Language,"Не удалось применить параметры печати.","Не вдалося застосувати параметри друку.","Could not apply print settings."));
         }
     }
     private void OnCancelArchivePreparation(object? sender,RoutedEventArgs e)=>_vm.CancelArchivePreparation();
+    private void OnRetryArchivePlan(object? sender,RoutedEventArgs e)=>_vm.RetryAutomaticArchivePlan();
 
     private void OnPreviewPrevious(object? sender, RoutedEventArgs e) => _vm.PreviewPrevious();
     private void OnPreviewNext(object? sender, RoutedEventArgs e) => _vm.PreviewNext();

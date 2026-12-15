@@ -8,7 +8,7 @@ public sealed partial class ShellViewModel
     public bool IsArchivePrintMode => _settings.PrintRepresentationMode==PrintRepresentation.Archive;
     public bool IsAllPrintMode => _settings.PrintRepresentationMode==PrintRepresentation.All;
     // Legacy binding name: the shared viewport now also draws archive cards.
-    public bool ShowOrdinaryPrintPreview => IsOrdinaryPrintMode || HasCurrentArchiveJob;
+    public bool ShowOrdinaryPrintPreview => TemplatePreviewForced || IsOrdinaryPrintMode || HasCurrentArchiveJob || RetainedArchiveFrame;
     public bool ShowArchivePrintSettings => PrintRepresentation.IncludesArchive(_settings.PrintRepresentationMode);
 
     public string PrintModeOrdinaryLabel => PrintModeText("PrintModeOrdinary");
@@ -29,7 +29,22 @@ public sealed partial class ShellViewModel
     public void SetPrintRepresentationMode(string mode)
     {
         mode=PrintRepresentation.Normalize(mode);
-        if(_settings.PrintRepresentationMode==mode)return;
+        bool changed=_settings.PrintRepresentationMode!=mode;
+        // Toolbar commands always select real output. Clicking the current
+        // mode is a way out of a sample, not a request for a new archive.
+        bool wasForced=TemplatePreviewForced;
+        if(TemplateEditorActive)
+        {
+            if(mode==PrintRepresentation.Standard) SetTemplateRepresentationModeCore("standard",true);
+            else if(mode==PrintRepresentation.Archive) SetTemplateRepresentationModeCore("archive",true);
+            _autoTemplateSample=false;SelectTemplatePreviewMode("actual");
+        }
+        if(!changed)
+        {
+            if(wasForced) ScheduleCardPreview();
+            else NotifyTemplatePreview();
+            return;
+        }
         InvalidateArchiveJob();CloseCardPreview(resetTemplatePreview:false);
         _settings.PrintRepresentationMode=mode;
         foreach(var name in new[]{nameof(IsOrdinaryPrintMode),nameof(IsArchivePrintMode),
@@ -51,10 +66,11 @@ public sealed partial class ShellViewModel
 
     private string FormatPrintRepresentationCount()
     {
+        if(ArchiveTemplateSampleActive)return ArchiveSampleCount();
+        if(TemplatePreviewForced)return "";
         const string unknown="—";
         string cards=PrintModeText("PrintCountCards"), sheets=PrintModeText("PrintCountSheets");
         if(ShowArchivePrintSettings && !HasCurrentArchiveJob)return $"{cards}: {unknown} · {sheets}: {unknown}";
-        if(TemplatePreviewForced && IsOrdinaryPrintMode)return "";
         // A physical duplex sheet has exactly one front and one reverse page.
         // Keep navigation position, but count the physical sheets only once.
         int sheetCount=_previewSheets.Count(s=>!s.Reverse);

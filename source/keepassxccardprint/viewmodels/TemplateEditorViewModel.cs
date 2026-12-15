@@ -12,7 +12,9 @@ public sealed partial class ShellViewModel
     public bool TemplateArchiveMode => _settings.TemplateRepresentationMode == "archive";
     public bool TemplateStandardMode => !TemplateArchiveMode;
     public string ArchiveTemplateSectionLabel => _selectedTemplateEditorSection?.Label ?? "";
-    public void SetTemplateRepresentationMode(string mode)
+    public void SetTemplateRepresentationMode(string mode) => SetTemplateRepresentationModeCore(mode,false);
+
+    private void SetTemplateRepresentationModeCore(string mode,bool preferActual)
     {
         mode = WorkspaceNavigation.TemplateMode(mode);
         if (_settings.TemplateRepresentationMode == mode) return;
@@ -20,6 +22,8 @@ public sealed partial class ShellViewModel
         ClearTemplatePreviewSelection();
         Changed(nameof(TemplateArchiveMode)); Changed(nameof(TemplateStandardMode));
         RebuildTemplateSections();
+        _autoTemplateSample=!preferActual && !HasTemplateActualData;
+        RelocalizeTemplatePreview(preferActual ? "actual" : DefaultTemplatePreviewMode());
         ScheduleTemplatePreview();
         PreferencesChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -145,15 +149,24 @@ public sealed partial class ShellViewModel
         foreach (var group in TemplateEditorGroups) group.RefreshVisibility();
     }
 
-    public void NavigateTemplateEditor(string sectionId)
+    public void NavigateTemplateEditor(string sectionId,bool? archiveCard=null)
     {
+        // A shared header/footer/background section alone cannot identify the
+        // card type, especially when both types share a physical sheet.
+        bool actual=!TemplatePreviewForced;
+        if(archiveCard.HasValue)
+            SetTemplateRepresentationModeCore(archiveCard.Value?"archive":"standard",actual);
+        else if (TemplateArchiveMode && sectionId!="general" && !TemplateEditorLayout.ArchiveSections.Any(s => s.Id == sectionId) &&
+            TemplateEditorLayout.Sections.Any(s => s.Id == sectionId)) SetTemplateRepresentationModeCore("standard",actual);
+        else if (TemplateStandardMode && sectionId.StartsWith("archive-",StringComparison.Ordinal)) SetTemplateRepresentationModeCore("archive",actual);
         if (TemplateArchiveMode && sectionId == "general") sectionId = "archive-general";
-        if (TemplateArchiveMode && !TemplateEditorLayout.ArchiveSections.Any(s => s.Id == sectionId) &&
-            TemplateEditorLayout.Sections.Any(s => s.Id == sectionId)) SetTemplateRepresentationMode("standard");
-        else if (TemplateStandardMode && sectionId.StartsWith("archive-",StringComparison.Ordinal)) SetTemplateRepresentationMode("archive");
         var section = TemplateEditorSections.FirstOrDefault(s => s.Id == sectionId);
         if (section is null) return;
+        // Ctrl on actual output is navigation, not an instruction to replace
+        // it with a sample. It must also preserve the current job and mode.
+        if(actual) SelectTemplatePreviewMode("actual");
         ActiveTab = 1;
+        if(actual) ScheduleTemplatePreview();
         SelectedTemplateEditorSection = section;
     }
 
@@ -164,6 +177,13 @@ public sealed partial class ShellViewModel
         ClearTemplatePreviewSelection();
         NotifyTemplateHighlight();
         if (!TemplateEditorActive) ResetTemplatePreview();
-        else ScheduleTemplatePreview();
+        else
+        {
+            // Opening the ordinary editor must not show an archive job or
+            // discard it merely to obtain a conventional card example.
+            if(TemplateStandardMode && IsArchivePrintMode && _templatePreviewMode?.Id=="actual")
+                SelectTemplatePreviewMode("front");
+            ScheduleTemplatePreview();
+        }
     }
 }

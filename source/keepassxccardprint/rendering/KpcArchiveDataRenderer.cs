@@ -31,7 +31,21 @@ internal static class KpcArchiveDataRenderer
             CardPalette.FrontAccent(a),CardPalette.FrontRule(a),"DATA",side.Anonymized);
         if(hits is not null)CardSkiaRenderer.AddHeaderHits(hits,a,part,w,"DATA",side.Anonymized);
         float qr=(float)qrMm*Scale,x=(width-qr)/2;
-        double top=header+(a.HeightMm-header-footer-captionBlock-qrMm)/2;
+        // Open data is a separate block below the shared header, never part
+        // of the header fill or the technical strip. Reserve it before QR sizing.
+        double openBlock=ArchiveTemplateStyle.OpenDataBlockMm(a);
+        if(side.Captions.Length>0)
+        {
+            double openBaseline=header+(row+ArchiveTemplateStyle.OpenCaptionSize(a)*CardLayoutEngine.MmPerPoint*.65)/2;
+            foreach(var caption in side.Captions)
+            {
+                Text(caption,openBaseline,true,true);
+                openBaseline+=row;
+            }
+            hits?.Add(new("archive-data","archive-open-labels",new SKRect((float)padding*Scale,(float)header*Scale,
+                width-(float)padding*Scale,(float)(header+row*side.Captions.Length)*Scale)));
+        }
+        double top=header+openBlock+(a.HeightMm-header-footer-captionBlock-qrMm)/2;
         float y=(float)top*Scale,unit=qr/side.ModuleCount;
         // Black modules on a white square including the complete quiet zone.
         using var paper=new SKPaint{Color=SKColors.White,Style=SKPaintStyle.Fill,IsAntialias=false};
@@ -45,21 +59,20 @@ internal static class KpcArchiveDataRenderer
         // Mandatory identifiers are independent of optional header/footer flags.
         // Their backing strip protects contrast even over decorative backgrounds.
         double bodyTop=top+qrMm+ArchiveTemplateStyle.GapMm;
-        int rows=1+side.Captions.Length+(a.ArchiveShowQrInfo?1:0);
+        int rows=1+(a.ArchiveShowQrInfo?1:0);
         float stripX=(float)padding*Scale,stripW=(float)(a.WidthMm-2*padding)*Scale;
         canvas.DrawRect(stripX,(float)bodyTop*Scale,stripW,(float)(row*rows)*Scale,paper);
         double baseline=bodyTop+(row+ArchiveTemplateStyle.CaptionSize(a)*CardLayoutEngine.MmPerPoint*.65)/2;
         Text($"KPC-1 DATA · {side.Header.Index+1}/{side.Header.Count} · {side.VisualId} {side.Side}",baseline,false);
-        foreach(var caption in side.Captions){baseline+=row;Text(caption,baseline,true);}
-        if(a.ArchiveShowQrInfo){baseline+=row;Text("QR / Q"+side.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),baseline,false);}
+        if(a.ArchiveShowQrInfo){baseline+=row;Text($"QR V{side.Version} · ECC Q",baseline,false);}
         hits?.Add(new("archive-data","archive-captions",new SKRect(stripX,(float)bodyTop*Scale,stripX+stripW,(float)(bodyTop+row*rows)*Scale)));
-        CardSkiaRenderer.DrawFooter(canvas,w,h,a,part,hits);
+        CardSkiaRenderer.DrawFooter(canvas,w,h,a,part,hits,side.ModificationDate);
         CardSkiaRenderer.Frame(canvas,w,h,a);
         if(a.Frame && hits is not null)CardSkiaRenderer.AddFrameHits(hits,a,w,h);
-        void Text(string value,double baselineMm,bool shorten)
+        void Text(string value,double baselineMm,bool shorten,bool open=false)
         {
             string family=a.LabelFont,weight=a.LabelWeight;
-            float pt=(float)ArchiveTemplateStyle.CaptionSize(a),available=(float)(a.WidthMm-2*padding);
+            float pt=(float)(open?ArchiveTemplateStyle.OpenCaptionSize(a):ArchiveTemplateStyle.CaptionSize(a)),available=(float)(a.WidthMm-2*padding);
             float Measure(string s)=>CardTextMetrics.MeasureMm(s,pt,family,weight,0);
             if(shorten && Measure(value)>available)
             {
@@ -76,7 +89,8 @@ internal static class KpcArchiveDataRenderer
             while(Measure(value)>available && pt>5)pt=Math.Max(5,pt-.5f);
             float measured=Measure(value)*Scale;
             KpcLimits.Require(measured<=available*Scale+1e-4,KpcError.Limit);
-            ShapedTextEngine.Draw(canvas,value,(width-measured)/2,(float)baselineMm*Scale,pt*CardLayoutEngine.MmPerPoint*Scale,SKColors.Black,family,weight,0,false);
+            ShapedTextEngine.Draw(canvas,value,open?(float)padding*Scale:(width-measured)/2,(float)baselineMm*Scale,
+                pt*CardLayoutEngine.MmPerPoint*Scale,open?CardPalette.FrontInk(a):SKColors.Black,family,weight,0,false);
         }
     }
 }

@@ -1,5 +1,59 @@
 # Changelog
 
+## [12.7.9] - 2026-12-15
+
+- Accept explicit informational metrics in headless regression reports without counting them as test results. Keep strict failure, exit-code, malformed-row and duplicate-name validation.
+
+## [12.7.8] - 2026-12-15
+
+- Compact the shared preview toolbar to 11/10 commands, with a current-representation menu, single side and zoom toggles, and persistent docking preference in preview settings.
+- Mark every preview flyout with a consistent Fluent chevron; retain print/export/help, separators, adaptive docking and keyboard zoom shortcuts.
+- Use icon-only start/stop/cancel/retry camera controls and a combined scanner zoom preset without removing manual zoom.
+
+## [12.7.7] - 2026-12-15 (development candidate)
+
+- Automatically calculate live archive and mixed output from selected records, template defaults and session print overrides; remove the mandatory prepare step.
+- Reuse a bounded in-memory sealed-revision cache and a temporary recovery-key context. Invalidate output on source, selection, protection and layout changes; publish only current results.
+- Preserve actual preview on template edits and Ctrl navigation. Keep print settings separate from preview settings and retain the existing template/scanner layout.
+- Keep immutable leased print plans and existing KPC-1 encoding; add source guards and regression tests for the new lifecycle.
+
+## [12.7.6] - 2026-12-15 (development candidate)
+
+- Separate preview-only controls from print settings in the shared toolbar. Retain existing preparation, paper, archive and print bindings pending the automatic-plan refactor.
+- Add shared theme-aware group dividers in card/template preview and scanner preview. Rotate dividers with the card toolbar and keep scanner rules attached to visible groups when wrapping. Adjust adaptive docking for the new print-settings button.
+
+## [12.7.5] - 2026-12-15 (development candidate)
+
+- Audit ordinary and archive template preview state transitions. Provide the same actual/sample selector, independent archive sample card/side/sheet navigation, and representation-aware Ctrl hit routing for shared and mixed-sheet elements. Keep actual jobs immutable on template and density edits; clicking the current print mode exits a sample without discarding the prepared archive.
+- Keep synthetic preview and real print state isolated. Lease both actual and sample plans during worker rendering and prefetch; retain previous frames and the existing transition preferences. Correct caption font size handling and invalid-sheet fallback.
+- Extend navigation, sheet, hit-kind, sample isolation and ownership checks. This remains a development candidate, not completion of the 12.7 persistence specification.
+
+## [12.7.4] - 2026-12-15 (development candidate)
+
+- Separate open archive captions below the common header from the QR technical strip. Use the existing footer date cell for the optional record modification date. Share URL source selection, formatting and domain-prefix rules with ordinary cards, after filtering protected and excluded fields. Apply the same mapping to isolated samples and prepared jobs; preserve binary archive data. Update the preview guard and geometry tests.
+
+## [12.7.3] - 2026-12-15 (development candidate)
+
+- Update the build-time template preview guard for conditional retention of isolated synthetic archive frames. Preserve selected-record, cancellation, scene-clearing and print/export restrictions. Add explicit checks for the independent synthetic sample path. No production preview behavior changed.
+
+## [12.7.2] - 2026-12-15 (development candidate)
+
+- Keep the preview toolbar command groups visible in the archive template editor; disable real-job controls without collapsing the layout. Use the actual visible duplex group for adaptive docking.
+- Retain the last completed synthetic archive sample during debounced rebuilds and failures. Crossfade completed samples using the existing delayed-rebuild animation policy and duration, with independent scene ownership and cancellation.
+- Test scene replacement, rapid updates during a fade, disabling animation, and releasing both frames.
+
+## [12.7.1] - 2026-12-15 (development candidate)
+
+- Render an independent synthetic archive-card sample in the template editor, even without a vault or a prepared print job. Update optional captions and QR layout from the current template immediately.
+- Keep the real prepared archive immutable; prevent printing, sheet navigation and actual job controls from operating on the sample. Clarify the distinction between the sample and the printable archive in Russian, Ukrainian and English.
+- Add coverage of every combination of the four archive caption toggles, using the actual archive plan and renderer.
+
+## [12.7.0] - 2026-12-15 (incomplete development candidate; not a release)
+
+- Introduce a bounded compact KPC-META/1 state codec and pure current-state mutations. Use binary IDs, snapshot-local indexes, shared profiles, field-name tables and adaptive part sets.
+- Upgrade KeePassXC.Kdbx to 0.5.1 for verified conditional Add/Replace/Remove candidate preparation; provide explicit conversion of the experimental metadata schema.
+- Add synthetic serialization, conflict, deletion, migration and size probes. No live source replacement, pending integration or new print-tracking UI is activated by this candidate. Complete the remaining 12.7 acceptance requirements before release.
+
 ## [12.6.21] - 2026-12-14
 
 - Provision verified bundled fonts and licenses beside isolated managed and Native AOT test executables. Reuse unchanged resources and check destination hashes. Report missing font resources before archive rendering tests; preserve all existing round-trip checks.

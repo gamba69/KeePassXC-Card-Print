@@ -358,10 +358,11 @@ internal static class CardEngineSelfTests
                 "source connection scroll is bounded by viewport, leaves room for records");
             Check(AdaptiveViewport.RestrictionsHeight(240)==50 && AdaptiveViewport.RestrictionsHeight(800)==150,
                 "expanded print restrictions leave room for both mapping panes");
-            Check(AdaptiveViewport.UseSideToolbar("top",524,true) && !AdaptiveViewport.UseSideToolbar("top",525,true) &&
-                  AdaptiveViewport.UseSideToolbar("top",454,false) && !AdaptiveViewport.UseSideToolbar("top",455,false) &&
+            Check(AdaptiveViewport.CompactToolbarWidth(true)==428 && AdaptiveViewport.CompactToolbarWidth(false)==397 &&
+                  AdaptiveViewport.UseSideToolbar("top",427,true) && !AdaptiveViewport.UseSideToolbar("top",428,true) &&
+                  AdaptiveViewport.UseSideToolbar("top",396,false) && !AdaptiveViewport.UseSideToolbar("top",397,false) &&
                   AdaptiveViewport.UseSideToolbar("side",800,false),
-                "toolbar with help automatically docks without clipping or changing user preference");
+                "compact toolbar allows for wider flyout buttons and adaptive duplex visibility without clipping");
             var navigation = new UiSettings { ActiveTab = 2, TemplateRepresentationMode = "archive",
                 StandardTemplateSection = "mapping", ArchiveTemplateSection = "archive-parity", HistorySectionIndex = 2 };
             WorkspaceNavigation.Normalize(navigation);

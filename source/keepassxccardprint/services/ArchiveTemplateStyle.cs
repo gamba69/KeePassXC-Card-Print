@@ -29,13 +29,16 @@ internal static class ArchiveTemplateStyle
     // A single job profile must fit every selected heading without changing scale.
     internal static double Padding(CardAppearance a) => Math.Max(2, Math.Clamp(a.PaddingMm,0,15));
     internal const double GapMm = 1.0;
-    internal static double CaptionSize(CardAppearance a) => Math.Clamp(a.LabelSizePt * CardLayoutEngine.DensityScale(a),6,12);
-    internal static int OptionalRows(CardAppearance a) => (a.ArchiveShowUserName?1:0)+(a.ArchiveShowUrl?1:0)+(a.ArchiveShowModified?1:0);
+    internal static double OpenCaptionSize(CardAppearance a) => Math.Clamp(a.LabelSizePt * CardLayoutEngine.DensityScale(a),2,18);
+    // Keep mandatory identifiers readable, but do not silently round 5.5 pt to 6 pt.
+    internal static double CaptionSize(CardAppearance a) => Math.Max(5,OpenCaptionSize(a));
+    internal static int OptionalRows(CardAppearance a) => (a.ArchiveShowUserName?1:0)+(a.ArchiveShowUrl?1:0);
+    internal static double OpenDataBlockMm(CardAppearance a) => OptionalRows(a)==0?0:RowMm(a)*OptionalRows(a)+GapMm;
     internal static double RowMm(CardAppearance a) => Math.Max(4.5,CaptionSize(a)*CardLayoutEngine.MmPerPoint*1.55+1);
     internal static double HeaderMm(CardAppearance a,VaultRecord heading,bool anonymized) =>
         CardHeaderLayout.Measure(a,heading,"DATA",anonymized).ContentY;
     internal static double FooterMm(CardAppearance a) => a.FooterBottomInsetMm+a.FooterHeightMm+.9;
-    internal static double CaptionBlockMm(CardAppearance a) => GapMm+RowMm(a)*(1+(a.ArchiveShowQrInfo?1:0)+OptionalRows(a));
+    internal static double CaptionBlockMm(CardAppearance a) => OpenDataBlockMm(a)+GapMm+RowMm(a)*(1+(a.ArchiveShowQrInfo?1:0));
     internal static KpcQrProfile Profile(CardAppearance a,double preferred,int density,IEnumerable<VaultRecord>? headings=null,bool anonymized=false)
     {
         double header=(headings??[new VaultRecord{Title="Archive"}]).Select(r=>HeaderMm(a,r,anonymized)).DefaultIfEmpty(0).Max();
@@ -68,18 +71,35 @@ internal static class ArchiveTemplateStyle
             Group=group,IconId=entry.IconId,CustomIconPng=icon};
     }
 
-    internal static string[] Captions(CardAppearance? a,bool anonymized,ArchiveRecord entry,ArchiveGroup[] path,KpcSelection selection)
+    // Filter the typed source before URL selection: an excluded or protected
+    // KP2A_URL must never become a visible fallback. Formatting is paper-only.
+    internal static string PrintableUrl(ArchiveRecord entry,KpcSelection selection,FieldRule rule)
+    {
+        var visible=entry.Fields.Where(f=>!f.IsProtected && (selection.Mode==KpcSelectionMode.Full ||
+            (selection.FieldNames?.Contains(f.Name,StringComparer.Ordinal)??false))).ToArray();
+        var urls=new VaultRecord
+        {
+            Url=visible.FirstOrDefault(f=>f.Name=="URL")?.Value??"",
+            AdditionalUrls=UrlSourceSelector.ExtractAdditionalUrls(visible.Select(f=>new KeyValuePair<string,string>(f.Name,f.Value)))
+        };
+        return CardLayoutEngine.DisplayUrl(UrlSourceSelector.Resolve(urls,rule.UrlSource),rule.UrlMode);
+    }
+
+    internal static string[] Captions(CardAppearance? a,bool anonymized,ArchiveRecord entry,ArchiveGroup[] path,KpcSelection selection,
+        IReadOnlyDictionary<string,FieldRule>? mapping=null)
     {
         if(a is null || anonymized) return [];
-        var values=new List<string>(4);
+        var values=new List<string>(2);
         void Add(string value) { value=KpcPrintPlan.CleanLabel(value); if(!string.IsNullOrWhiteSpace(value))values.Add(value); }
-        void Field(string name)
+        if(a.ArchiveShowUserName)Add(VisibleField(entry,selection,"UserName"));
+        if(a.ArchiveShowUrl)
         {
-            Add(VisibleField(entry,selection,name));
+            var rule=mapping is not null && mapping.TryGetValue("URL",out var configured)?configured:FieldMappingDefaults.Infer("URL");
+            Add(PrintableUrl(entry,selection,rule));
         }
-        if(a.ArchiveShowUserName)Field("UserName");
-        if(a.ArchiveShowUrl)Field("URL");
-        if(a.ArchiveShowModified)Add(entry.Times.LastModificationTime.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
         return values.ToArray();
     }
+
+    internal static DateTime? ModificationDate(CardAppearance? a,bool anonymized,ArchiveRecord entry) =>
+        a?.ArchiveShowModified==true && !anonymized?entry.Times.LastModificationTime:null;
 }
