@@ -25,7 +25,8 @@ public sealed class KdbxVaultReader : IKdbxReader
     public Task<VaultSnapshot> ReadAsync(VaultCredentials input, Action<string>? status = null)
         => Task.Run(() => Read(input, status));
 
-    private VaultSnapshot Read(VaultCredentials input, Action<string>? status)
+    internal CompositeKey CreateCompositeKey(VaultCredentials input, Action<string>? status,
+        out KdbxChallengeResponseAdapter? provider)
     {
         if (!File.Exists(input.Path))
             throw new VaultOpenException("DB_MISSING", "Файл базы KDBX не найден.");
@@ -34,38 +35,51 @@ public sealed class KdbxVaultReader : IKdbxReader
         if (string.IsNullOrEmpty(input.Password) && string.IsNullOrWhiteSpace(input.KeyFile) && !input.UseYubiKey)
             throw new VaultOpenException("NO_KEY", "Укажите пароль, файл-ключ или YubiKey.");
 
-        // The database takes its own key snapshot. Both owners are disposed after projection.
-        using var key = new CompositeKey();
+        var key = new CompositeKey();
         try
         {
-            if (!string.IsNullOrEmpty(input.Password)) key.AddPassword(input.Password);
-        }
-        catch (KdbxException ex) { throw KdbxOpenErrorClassifier.FromCode(ex.Code); }
-        if (!string.IsNullOrWhiteSpace(input.KeyFile))
-        {
-            status?.Invoke("Проверка файла-ключа…");
-            // Keep the existing application size policy; the library validates and composes the key.
-            if (new FileInfo(input.KeyFile).Length is < 1 or > 64L * 1024 * 1024)
-                throw new VaultOpenException("KEY_SIZE", "Файл-ключ пустой или слишком большой (более 64 МБ).");
-            try { key.AddKeyFile(input.KeyFile); }
-            catch (KdbxException ex)
+            try
             {
-                if (ex.Code == KdbxErrorCode.Credential)
-                    throw new VaultOpenException("KEY_XML", "Некорректный файл-ключ или неподдерживаемый формат ключа.");
-                throw KdbxOpenErrorClassifier.FromCode(ex.Code);
+                if (!string.IsNullOrEmpty(input.Password)) key.AddPassword(input.Password);
             }
-        }
+            catch (KdbxException ex) { throw KdbxOpenErrorClassifier.FromCode(ex.Code); }
+            if (!string.IsNullOrWhiteSpace(input.KeyFile))
+            {
+                status?.Invoke("Проверка файла-ключа…");
+                // Keep the existing application size policy; the library validates and composes the key.
+                if (new FileInfo(input.KeyFile).Length is < 1 or > 64L * 1024 * 1024)
+                    throw new VaultOpenException("KEY_SIZE", "Файл-ключ пустой или слишком большой (более 64 МБ).");
+                try { key.AddKeyFile(input.KeyFile); }
+                catch (KdbxException ex)
+                {
+                    if (ex.Code == KdbxErrorCode.Credential)
+                        throw new VaultOpenException("KEY_XML", "Некорректный файл-ключ или неподдерживаемый формат ключа.");
+                    throw KdbxOpenErrorClassifier.FromCode(ex.Code);
+                }
+            }
 
-        KdbxChallengeResponseAdapter? provider = null;
-        if (input.UseYubiKey)
-        {
-            provider = new KdbxChallengeResponseAdapter(_securityKeys ?? PlatformServices.Current.SecurityKeys,
-                input.YubiSlot, input.YubiShortChallenge, input.YubiSerial, status);
-            key.AddChallengeResponse(provider);
+            provider = null;
+            if (input.UseYubiKey)
+            {
+                provider = new KdbxChallengeResponseAdapter(_securityKeys ?? PlatformServices.Current.SecurityKeys,
+                    input.YubiSlot, input.YubiShortChallenge, input.YubiSerial, status);
+                key.AddChallengeResponse(provider);
+            }
+            return key;
         }
+        catch { key.Dispose(); throw; }
+    }
+
+    private VaultSnapshot Read(VaultCredentials input, Action<string>? status)
+    {
+        string source = Path.GetFullPath(input.Path);
+        using var key = CreateCompositeKey(input with { Path = source }, status, out var provider);
         status?.Invoke("Чтение базы KDBX…");
         // Read-only: never call Save() or SaveAs() on the user's source database.
-        using var database = new KdbxDatabase(input.Path, key);
+        // Deny source writes/deletion while capturing the authenticated open
+        // binding. This is a read guard, not a qualified commit access mode.
+        using var guard = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var database = new KdbxDatabase(source, key);
         try { database.Open(); }
         catch (KdbxException ex)
         {
@@ -77,6 +91,8 @@ public sealed class KdbxVaultReader : IKdbxReader
         // Use the settings of the successfully opened database; do not reread its header.
         var security = KdbxHeaderInfo.FromSettings(database.Settings);
         var databaseName = CleanDisplayName(database.Metadata.Name, input.Path);
+        var metadata = KpcMetadataRead.Capture(database.RootGroup.Uuid, database.Metadata.CustomData);
+        var binding = new KpcMetadataBinding(source, database.RootGroup.Uuid, metadata, KpcMetadataBinding.HashOpenFile(guard));
         var recordList = new List<VaultRecord>();
         var archive = KdbxArchiveCapture.Capture(database);
         try
@@ -91,6 +107,8 @@ public sealed class KdbxVaultReader : IKdbxReader
             return new VaultSnapshot
             {
                 RootUuid = database.RootGroup.Uuid,
+                PrintMetadata = metadata,
+                MetadataBinding = binding,
                 DisplayName = databaseName,
                 CipherName = security.Cipher,
                 KdfName = security.Kdf,

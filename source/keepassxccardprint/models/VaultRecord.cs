@@ -46,6 +46,9 @@ public sealed class VaultSnapshot
     // Internal only: never serialized as UI preferences, history or cloud data.
     // Demo snapshots own a synthetic typed source with the same lifetime as real vaults.
     internal ArchiveDatabase? Archive { get; set; }
+    internal KeePassXCCardPrint.Services.KpcMetadataRead PrintMetadata { get; init; } = KeePassXCCardPrint.Services.KpcMetadataRead.Absent;
+
+    internal KeePassXCCardPrint.Services.KpcMetadataBinding? MetadataBinding { get; init; }
 
     internal void ReleaseArchive()
     {

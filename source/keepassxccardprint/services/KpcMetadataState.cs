@@ -40,9 +40,16 @@ internal static class KpcMetadataCodec
     private const int MaxItems = 2_000_000;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static void Require(bool valid)
+    // The caller line is a compile-time integer, never a path or metadata value.
+    // It lets the regression report identify the exact rejected invariant.
+    internal static void Require(bool valid, [System.Runtime.CompilerServices.CallerLineNumber] int check = 0,
+        [System.Runtime.CompilerServices.CallerMemberName] string member = "")
     {
-        if (!valid) throw new InvalidDataException("Invalid or unsupported KPC metadata state.");
+        if (valid) return;
+        var code = $"codec.{member}.{check}";
+        var ex = new InvalidDataException("Invalid or unsupported KPC metadata state (" + code + ").");
+        ex.Data["KpcMetadataInvariant"] = code;
+        throw ex;
     }
 
     // Full and empty sets have constant-size representations. Sparse sets use

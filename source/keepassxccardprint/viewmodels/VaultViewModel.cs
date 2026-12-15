@@ -231,6 +231,14 @@ public sealed partial class ShellViewModel
             ClearVault();
             _snapshot = snapshot;
             pendingSnapshot = null; // ownership transferred to the view model
+            // Only validated persisted IDs are authoritative. Missing IDs remain
+            // provisional until the production writer is qualified and connected.
+            if (snapshot.PrintMetadata.State is { } persisted)
+            {
+                _archiveDatabaseId = persisted.DatabaseId;
+                _archiveRecordIds = persisted.Records.Where(r => r.RecordId.HasValue)
+                    .ToDictionary(r => r.EntryUuid, r => r.RecordId!.Value);
+            }
             _lastVaultUsedPassword = !string.IsNullOrEmpty(password);
             if (preserveCurrentView && retainedSelection is not null)
             {
@@ -261,7 +269,11 @@ public sealed partial class ShellViewModel
             RebuildMapping();
             ScheduleCardPreview();
             SaveVaultPreferences();
-            VaultStatus = ledgerFailed
+            VaultStatus = snapshot.PrintMetadata.Unavailable
+                ? LArchive("Учёт печати KDBX недоступен: неизвестные или повреждённые метаданные. Запись запрещена.",
+                    "Облік друку KDBX недоступний: невідомі або пошкоджені метадані. Запис заборонено.",
+                    "KDBX print tracking unavailable: unknown or invalid metadata. Writing is blocked.")
+                : ledgerFailed
                 ? "Журнал печати недоступен; прежние статусы не менялись. Проверьте резервную копию."
                 : $"KDBX {snapshot.FormatVersion} · Записей: {VaultRecords.Count}";
         }

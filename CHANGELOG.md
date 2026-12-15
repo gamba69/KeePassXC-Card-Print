@@ -1,5 +1,39 @@
 # Changelog
 
+## [12.7.16] - 2026-12-15
+
+- Mark the intentionally incorrect access-test credential as a synthetic fixture, consistent with the existing repository privacy policy. Keep the negative authentication test and privacy guard unchanged.
+
+## [12.7.15] - 2026-12-15
+
+- Bind metadata operations to the authenticated open source, reacquire factors on demand, and provision stable archive IDs through durable identity-only pending and verified commit.
+- Add source membership, external lock, clone, stale source and retry regression cases. Production write access remains unqualified and disabled.
+
+## [12.7.14] - 2026-12-15
+
+- Use source-generated JSON metadata mode for pending deltas to preserve null byte arrays; keep strict 32-byte verification and replay validation. Add independent JSON token, CBOR and nested delta regression checks.
+
+## [12.7.13] - 2026-12-15
+
+- Compare pending object values structurally, independently of JSON representation; retain strict replay and conflict checks.
+- Identify rejected metadata invariants and individual commit regression stages; add CBOR/JSON roundtrip and mismatched replay tests.
+
+## [12.7.12] - 2026-12-15
+
+- Pin the verified recovery backup during replay and recheck encrypted source/backup bytes before rotation; retry only transient Windows sharing violations.
+- Distinguish the exact commit/replay stage and safe error code in regression failures. Verify the interrupted replacement, wrong-backup rejection, exact backup bytes and idempotence independently.
+
+## [12.7.11] - 2026-12-15
+
+- Read fresh filesystem attributes after creating the ACL-protected pending directory; retain rejection of real reparse points.
+- Cover first read, first save and reopening of a previously absent pending directory in the Windows regression host.
+
+## [12.7.10] - 2026-12-15
+
+- Load compact KDBX print metadata read-only and distinguish unavailable metadata from an absent state.
+- Add bounded current-user protected pending deltas, conditional reconciliation and an offline-only verified replacement primitive with an encrypted previous backup; no production write-access qualifier is enabled yet.
+- Add synthetic replacement, replay, conflict, protection and failure-injection regression coverage. Live print outcome integration remains deferred.
+
 ## [12.7.9] - 2026-12-15
 
 - Accept explicit informational metrics in headless regression reports without counting them as test results. Keep strict failure, exit-code, malformed-row and duplicate-name validation.
