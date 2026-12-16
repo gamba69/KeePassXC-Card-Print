@@ -10,11 +10,11 @@ using KeePassXCCardPrint.Services;
 namespace KeePassXCCardPrint.ViewModels;
 
 // View-only modes: they never mutate selection or print tracking.
-public enum RecordQuickFilter { All, Selected, Remaining, Reprint }
+public enum RecordQuickFilter { All, Selected, Remaining, Reprint, Fresh, Stale, Unverified }
 
 public sealed partial class ShellViewModel
 {
-    private readonly IKdbxReader _reader = new KdbxVaultReader();
+    private readonly KdbxVaultReader _reader = new KdbxVaultReader();
     private readonly VaultPreferences _prefs = PrivateUiState.Load();
     private readonly Dictionary<string, FieldRule> _map = CardAppearanceStore.ReadActiveTemplateMapping();
     private string _passwordInput = "";
@@ -80,13 +80,14 @@ public sealed partial class ShellViewModel
     public RecordQuickFilter ActiveRecordFilter => _recordQuickFilter;
     public bool FilterSelectedActive => _recordQuickFilter == RecordQuickFilter.Selected;
     public bool FilterRemainingActive => _recordQuickFilter == RecordQuickFilter.Remaining;
-    public bool FilterReprintActive => _recordQuickFilter == RecordQuickFilter.Reprint;
+    public bool FilterReprintActive => _recordQuickFilter is RecordQuickFilter.Reprint or RecordQuickFilter.Fresh or RecordQuickFilter.Stale or RecordQuickFilter.Unverified;
     public bool HasRecords => !_busy && _snapshot is not null;
     public bool CanRefreshRecords => HasRecords && !_isDemoMode;
     public bool RequiresPasswordForRefresh => _lastVaultUsedPassword;
     public string FilterSelectedTip => Localizer.Text(_settings.Language, "QuickFilterSelected");
     public string FilterRemainingTip => Localizer.Text(_settings.Language, "QuickFilterRemaining");
-    public string FilterReprintTip => Localizer.Text(_settings.Language, "QuickFilterReprint");
+    public string FilterReprintTip => Localizer.Text(_settings.Language, "QuickFilterReprint") + " · " +
+        LArchive("Правый клик: актуальность", "Правий клік: актуальність", "Right click: freshness filters");
     public string RefreshRecordsTip => Localizer.Text(_settings.Language, "QuickRefreshRecords");
     public string ResetRecordFiltersTip => Localizer.Text(_settings.Language, "QuickResetFilters");
 
@@ -140,6 +141,9 @@ public sealed partial class ShellViewModel
                 RecordQuickFilter.Selected => record.Selected,
                 RecordQuickFilter.Remaining => record.Selected && !fullyPrinted,
                 RecordQuickFilter.Reprint => fullyPrinted,
+                RecordQuickFilter.Fresh => HasFreshness(record.Uuid, KpcFreshness.Current),
+                RecordQuickFilter.Stale => HasFreshness(record.Uuid, KpcFreshness.Stale),
+                RecordQuickFilter.Unverified => HasFreshness(record.Uuid, KpcFreshness.Unknown),
                 _ => true
             };
             record.Visible = matchesText && matchesMode;
@@ -225,14 +229,13 @@ public sealed partial class ShellViewModel
             var input = new VaultCredentials(DatabasePath, password, string.IsNullOrWhiteSpace(KeyFilePath) ? null : KeyFilePath,
                                              UseYubiKey, _prefs.YubiSlot, _prefs.YubiShortChallenge,
                                              string.IsNullOrWhiteSpace(YubiSerial) || YubiSerial == "без номера" ? null : YubiSerial);
-            var snapshot = await _reader.ReadAsync(input,
+            var snapshot = await _reader.ReadWithTrackingAsync(input,
                 message => Dispatcher.UIThread.Post(() => { if (Busy) VaultStatus = message; }));
             pendingSnapshot = snapshot;
             ClearVault();
             _snapshot = snapshot;
             pendingSnapshot = null; // ownership transferred to the view model
-            // Only validated persisted IDs are authoritative. Missing IDs remain
-            // provisional until the production writer is qualified and connected.
+            // Only persisted IDs authorize archive output. Preview may use provisional IDs.
             if (snapshot.PrintMetadata.State is { } persisted)
             {
                 _archiveDatabaseId = persisted.DatabaseId;
@@ -296,6 +299,8 @@ public sealed partial class ShellViewModel
             pendingSnapshot?.ReleaseArchive();
             PasswordInput = "";
             Busy = false;
+            NotifyOutputTracking();
+            _ = RetryOutputTrackingAsync();
         }
     }
 
@@ -384,6 +389,7 @@ public sealed partial class ShellViewModel
 
     public void ClearVault(bool keepTemplateSample=false)
     {
+        _snapshot?.ReleaseTracking();
         ReleaseArchiveForVaultClose();
         _selectionSaveTimer.Stop();
         CloseCardPreview(resetTemplatePreview:!keepTemplateSample || !ArchiveTemplateSampleActive);
@@ -400,6 +406,9 @@ public sealed partial class ShellViewModel
         ClearHistoryWorkspace();
         _snapshot = null;
         _isDemoMode = false;
+        _outputGeneration++; _outputSaving = false;
+        _freshnessRows.Clear();
+        NotifyOutputTracking();
         Changed(nameof(IsDemoMode));
         Changed(nameof(IsRealMode));
         _lastVaultUsedPassword = false;

@@ -49,9 +49,17 @@ public sealed class VaultSnapshot
     internal KeePassXCCardPrint.Services.KpcMetadataRead PrintMetadata { get; init; } = KeePassXCCardPrint.Services.KpcMetadataRead.Absent;
 
     internal KeePassXCCardPrint.Services.KpcMetadataBinding? MetadataBinding { get; init; }
+    internal KeePassXCCardPrint.Services.KpcOutputTracking? OutputTracking { get; set; }
 
+    internal void ReleaseTracking()
+    {
+        var tracking = OutputTracking; OutputTracking = null;
+        if (OperatingSystem.IsWindows() && tracking is not null)
+            _ = Task.Run(tracking.Dispose);
+    }
     internal void ReleaseArchive()
     {
+        ReleaseTracking();
         Archive?.Dispose();
         Archive = null;
     }

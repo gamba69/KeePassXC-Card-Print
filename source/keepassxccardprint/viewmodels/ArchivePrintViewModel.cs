@@ -265,6 +265,7 @@ public sealed partial class ShellViewModel
         var ordinaryAppearance=appearance;
         var knownIds=VaultRecords.Select(r=>new VaultRecord{Uuid=r.Uuid}).ToArray();
         var encryption=_archiveEncryption;var revisions=_archiveRevisions;
+        bool verifyRealSource = !_isDemoMode;
         revisions.SetSelection(entries);
         var previous=_preparedArchive;
         using var previousLease=previous?.Plan.Borrow();
@@ -314,7 +315,8 @@ public sealed partial class ShellViewModel
                 // A changed capacity gets new revision IDs: old fragments must
                 // not be mixed with a different range partition of one revision.
                 bool reuse=previous is not null && previous.QrKey==qrKey;
-                var plan=reuse?previous!.Plan:KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token,appearance,mapping,revisions);
+                using var verification = verifyRealSource && !reuse ? KpcVerificationKey.TryLocal(create: false) : null;
+                var plan=reuse?previous!.Plan:KpcPrintPlan.Build(source,identity,requests,options,profile,encryption,token,appearance,mapping,revisions,verification);
                 try
                 {
                     token.ThrowIfCancellationRequested();

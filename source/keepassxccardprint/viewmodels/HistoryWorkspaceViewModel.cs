@@ -44,14 +44,14 @@ public sealed partial class ShellViewModel
     public bool HistoryShowEmptyDetails => !HistoryHasJob;
     public bool HistoryHasNoJobs => HistoryJobs.Count == 0;
     private string HistoryText(string key) => Localizer.Text(_settings.Language,key);
-    public string HistoryJobsLabel => HistoryText("HistoryJobs");
+    public string HistoryJobsLabel => _isDemoMode ? HistoryText("HistoryJobs") : LArchive("Результаты", "Результати", "Results");
     public string HistoryCardsLabel => HistoryText("HistoryCards");
     public string HistoryGroupsLabel => HistoryText("HistoryGroups");
     public string HistoryDetailLabel => HistoryText("HistoryDetails");
     public string HistoryEmptyDetails => HistorySectionIndex == 0 ? HistoryText("HistorySelectJob") : ArchivePrintUnavailableLabel;
     public string HistoryUnavailableDetails => HistoryText("HistoryNoPreview");
     public string HistoryDateLabel => HistoryText("HistoryDate");
-    public string HistoryPrinterLabel => HistoryText("HistoryPrinter");
+    public string HistoryPrinterLabel => _isDemoMode ? HistoryText("HistoryPrinter") : LArchive("Тип", "Тип", "Type");
     public string HistoryResultLabel => HistoryText("HistoryResult");
     public string HistoryModeLabel => HistoryText("HistoryMode");
     public string HistoryRecordsLabel => HistoryText("HistoryRecords");
@@ -84,9 +84,10 @@ public sealed partial class ShellViewModel
     private void ClearHistoryWorkspace()
     {
         _rebuildingHistory = true;
-        try { _historySelectedJob = null; HistoryJobs.Clear(); }
+        try { _historySelectedJob = null; HistoryJobs.Clear(); HistoryArchiveCards.Clear(); }
         finally { _rebuildingHistory = false; }
         Changed(nameof(HistorySelectedJob)); Changed(nameof(HistoryHasNoJobs)); Changed(nameof(HistoryEmptyJobs));
+        Changed(nameof(HistoryHasNoArchiveCards));
         NotifyHistoryDetails();
     }
     private void RefreshHistoryWorkspace()
@@ -97,7 +98,9 @@ public sealed partial class ShellViewModel
         try
         {
             HistoryJobs.Clear();
-            if (_printLedger is not null)
+            HistoryArchiveCards.Clear();
+            if (!_isDemoMode) BuildCurrentTrackingHistory();
+            else if (_printLedger is not null)
                 foreach (var job in _printLedger.History)
                     HistoryJobs.Add(new(job, job.Utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm"), job.Printer,
                         UiText.Tr(job.Result,_settings.Language),
@@ -106,6 +109,7 @@ public sealed partial class ShellViewModel
         }
         finally { _rebuildingHistory = false; }
         Changed(nameof(HistorySelectedJob)); Changed(nameof(HistoryHasNoJobs)); Changed(nameof(HistoryEmptyJobs));
+        Changed(nameof(HistoryHasNoArchiveCards)); Changed(nameof(HistoryJobsLabel)); Changed(nameof(HistoryPrinterLabel));
         NotifyHistoryDetails();
     }
 }

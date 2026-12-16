@@ -70,10 +70,47 @@ public sealed class KdbxVaultReader : IKdbxReader
         catch { key.Dispose(); throw; }
     }
 
-    private VaultSnapshot Read(VaultCredentials input, Action<string>? status)
+    internal Task<VaultSnapshot> ReadWithTrackingAsync(VaultCredentials input, Action<string>? status = null)
+        => Task.Run(() => Read(input, status, tracking: true));
+
+    private VaultSnapshot Read(VaultCredentials input, Action<string>? status, bool tracking = false)
     {
         string source = Path.GetFullPath(input.Path);
-        using var key = CreateCompositeKey(input with { Path = source }, status, out var provider);
+        var key = CreateCompositeKey(input with { Path = source }, status, out var provider);
+        bool transferred = false;
+        try
+        {
+            var snapshot = ReadCore(input, status, source, key, provider);
+            if (tracking && OperatingSystem.IsWindows() && snapshot.MetadataBinding is { } binding)
+            {
+                try
+                {
+                    var store = KpcPendingStore.Local();
+                    var state = snapshot.PrintMetadata.State;
+                    if (!snapshot.PrintMetadata.Unavailable)
+                    {
+                        try
+                        {
+                            if (store.Read(binding.Source) is { Phase: KpcPendingPhase.Ready } pending)
+                                state = KpcPendingChanges.Reconcile(pending, binding.Source, binding.Root, state, binding.FileHash(), out _);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or CryptographicException or System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
+                        { state = snapshot.PrintMetadata.State; } // pending still handled by the writer
+                    }
+                    using var verification = KpcVerificationKey.TryLocal(create: !snapshot.PrintMetadata.Unavailable);
+                    var freshness = KpcFreshnessIndex.Capture(snapshot.Archive, snapshot.RootUuid, snapshot.Records, state, verification);
+                    snapshot.OutputTracking = new KpcOutputTracking(binding, key, store, freshness: freshness);
+                    transferred = true;
+                }
+                catch { snapshot.ReleaseArchive(); throw; }
+            }
+            return snapshot;
+        }
+        finally { if (!transferred) key.Dispose(); }
+    }
+    private VaultSnapshot ReadCore(VaultCredentials input, Action<string>? status, string source,
+        CompositeKey key, KdbxChallengeResponseAdapter? provider)
+    {
         status?.Invoke("Чтение базы KDBX…");
         // Read-only: never call Save() or SaveAs() on the user's source database.
         // Deny source writes/deletion while capturing the authenticated open

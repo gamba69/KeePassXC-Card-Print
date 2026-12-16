@@ -9,7 +9,16 @@ internal sealed record KpcPendingChange<T>(Guid Id, T? Before, T? After) where T
 internal sealed record KpcPendingDelta(int Version, string Source, Guid Root, Guid Database,
     Guid? BaseCommit, Guid Commit, string? InitialFileHash, bool BeforeMigrated, bool AfterMigrated,
     KpcPendingPhase Phase, KpcPendingChange<KpcStateRecord>[] Records,
-    KpcPendingChange<KpcStateRevision>[] Revisions, KpcPendingChange<KpcStateCard>[] Cards);
+    KpcPendingChange<KpcStateRevision>[] Revisions, KpcPendingChange<KpcStateCard>[] Cards)
+{
+    // Optional for existing slots. Encrypted-file fingerprint, not a secret
+    // fingerprint. Written only when a Ready commit is about to replace source.
+    public string? PreparedFileHash { get; init; }
+    public KpcPendingDelta? ReservedPrior { get; init; }
+    // Only checkpointed observations may be accepted after a crash; an initial
+    // reservation describes planned output, not evidence of output.
+    public bool ObservedOutput { get; init; }
+}
 
 // The .NET 10 fast-path emitter writes byte[] properties via WriteBase64String
 // (ReadOnlySpan<byte>), which maps a null array to an empty Base64 string.
@@ -93,6 +102,18 @@ internal static class KpcPendingChanges
             (d.Phase is KpcPendingPhase.Reserved or KpcPendingPhase.Ready or KpcPendingPhase.Uncertain) &&
             (d.BaseCommit.HasValue ? d.InitialFileHash is null : d.InitialFileHash is { Length: 64 } && d.InitialFileHash.All(Uri.IsHexDigit)) &&
             (!d.BeforeMigrated || d.AfterMigrated), "delta.header");
+        Require(d.PreparedFileHash is null || (d.Phase == KpcPendingPhase.Ready &&
+            d.PreparedFileHash.Length == 64 && d.PreparedFileHash.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F')),
+            "delta.prepared-fingerprint");
+        Require(!d.ObservedOutput || d.Phase == KpcPendingPhase.Reserved, "delta.observed-output");
+        if (d.ReservedPrior is { } prior)
+        {
+            Require(d.Phase == KpcPendingPhase.Reserved && prior.Phase == KpcPendingPhase.Ready &&
+                prior.ReservedPrior is null && prior.PreparedFileHash is null && prior.Root == d.Root &&
+                prior.Database == d.Database && prior.BaseCommit == d.BaseCommit && prior.InitialFileHash == d.InitialFileHash &&
+                SamePath(prior.Source, d.Source), "delta.reservation-prior");
+            Validate(prior);
+        }
         ValidateChanges(d.Records, KpcMetadataCodec.MaxRecords * 2, r => r.EntryUuid, RecordEqual);
         ValidateChanges(d.Revisions, KpcMetadataCodec.MaxRevisions * 2, r => r.Id, RevisionEqual);
         ValidateChanges(d.Cards, KpcMetadataCodec.MaxCards * 2, r => r.Id, CardEqual);

@@ -62,22 +62,31 @@ internal static class KpcMetadataMutations
         {
             KpcMetadataCodec.Require(r.DatabaseId == state.DatabaseId && records.ContainsKey(r.EntryUuid) && records[r.EntryUuid].RecordId == r.RecordId);
             KpcMetadataCodec.Require(p.CborSchema == 1 && p.CompressionProfile == 1 && p.BrotliQuality == 6 && p.BrotliWindow == 22);
-            KpcMetadataCodec.Require(!revisions.ContainsKey(r.RevisionId));
             var profile = new KpcStateProfile(p.Density, p.Capacity, p.QrSideMm, p.MemoryKib, p.Iterations, p.Parallelism, p.Salt.ToUpperInvariant());
-            revisions.Add(r.RevisionId, new(r.RevisionId, r.EntryUuid, r.Anonymized, p.Mode, p.Flags, p.Fields.ToArray(),
-                p.RawLength, p.CompressedLength, profile, p.Nonce.ToUpperInvariant(), utcSeconds, null));
+            var recipe = new KpcStateRevision(r.RevisionId, r.EntryUuid, r.Anonymized, p.Mode, p.Flags, p.Fields.ToArray(),
+                p.RawLength, p.CompressedLength, profile, p.Nonce.ToUpperInvariant(), utcSeconds, plan.Verification.GetValueOrDefault(r.RevisionId)?.ToArray());
+            if (revisions.TryGetValue(r.RevisionId, out var existing))
+            {
+                // Reusing an immutable plan is allowed only for its exact recipe.
+                KpcMetadataCodec.Require((existing with { Fields = recipe.Fields, UtcSeconds = recipe.UtcSeconds, Verification = null }) == (recipe with { Verification = null }) &&
+                    existing.Fields.SequenceEqual(recipe.Fields));
+            }
+            else revisions.Add(r.RevisionId, recipe);
         }
-        KpcStateFace Face(KpcPrintedSide side)
+        KpcStateFace Face(KpcPrintedSide side, KpcStateFace? previous)
         {
             KpcMetadataCodec.Require(side.Calibration is null && seen.Add((side.CardId, side.Side)));
-            return new(side.Header.RevisionId, side.Header.Index, evidence.GetValueOrDefault((side.CardId, side.Side), KpcPrintEvidence.Unknown));
+            KpcMetadataCodec.Require(previous is null || previous.RevisionId == side.Header.RevisionId && previous.Index == side.Header.Index);
+            return new(side.Header.RevisionId, side.Header.Index, evidence.GetValueOrDefault((side.CardId, side.Side), previous?.Evidence ?? KpcPrintEvidence.Unknown));
         }
         foreach (var card in plan.Cards)
         {
             var a = card.ArchiveFront ?? throw new InvalidDataException("Missing DATA front.");
             var b = card.ArchiveBack;
-            KpcMetadataCodec.Require(a.Side == KpcSide.A && (b is null || b.Side == KpcSide.B && b.CardId == a.CardId) && !cards.ContainsKey(a.CardId));
-            cards.Add(a.CardId, new(a.CardId, Face(a), b is null ? null : Face(b)));
+            KpcMetadataCodec.Require(a.Side == KpcSide.A && (b is null || b.Side == KpcSide.B && b.CardId == a.CardId));
+            var existing = cards.GetValueOrDefault(a.CardId);
+            KpcMetadataCodec.Require(existing is null || existing.A is not null && (existing.B is null) == (b is null));
+            cards[a.CardId] = new(a.CardId, Face(a, existing?.A), b is null ? null : Face(b, existing?.B));
         }
         KpcMetadataCodec.Require(evidence.Keys.All(seen.Contains));
         return Checked(state with { LastCommit = commit, Revisions = revisions.Values.ToArray(), Cards = cards.Values.ToArray() });

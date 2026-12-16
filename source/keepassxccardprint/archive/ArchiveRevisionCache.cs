@@ -68,7 +68,7 @@ internal sealed class ArchiveRevisionCache : IDisposable
             foreach(var key in _items.Keys.Where(k=>!keep.Contains(k)).ToArray())
             Remove(key);
     }
-    private static KpcRevision Copy(KpcRevision revision)=>new(revision.RecordId,revision.RevisionId,revision.Bytes.ToArray());
+    private static KpcRevision Copy(KpcRevision revision)=>new(revision.RecordId,revision.RevisionId,revision.Bytes.ToArray(),revision.Verification?.ToArray());
     private void Clear(){foreach(var revision in _items.Values)revision.Dispose();_items.Clear();_bytes=0;}
     public void Dispose(){lock(_gate){if(_closed)return;_closed=true;Clear();}}
 }

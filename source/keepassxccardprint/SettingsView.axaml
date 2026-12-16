@@ -168,6 +168,34 @@
         </StackPanel>
       </Border>
       <Border Classes="settings-card" Padding="11">
+        <StackPanel Spacing="6">
+          <Grid Classes="section-heading-row" ColumnDefinitions="16,*">
+            <fi:FluentIcon Classes="section-heading-icon" Icon="Print" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource KpTextBrush}"/>
+            <TextBlock Grid.Column="1" Classes="section-heading" Text="{Binding PrintManagementTitle}" VerticalAlignment="Center"/>
+          </Grid>
+          <TextBlock Text="{Binding PrintManagementSummary}" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding OutputTrackingDetail}" IsVisible="{Binding OutputTrackingVisible}" Classes="hint" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding PrintManagementNote}" Classes="hint" TextWrapping="Wrap"/>
+          <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+            <Button Click="OnManagePrintTracking" CommandParameter="import" IsEnabled="{Binding PrintManagementCanImport}">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="ArrowDownload" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding PrintManagementImport}"/></StackPanel>
+            </Button>
+            <Button Click="OnManagePrintTracking" CommandParameter="retry" IsEnabled="{Binding PrintManagementEnabled}">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="ArrowSync" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding PrintManagementRetry}"/></StackPanel>
+            </Button>
+            <Button Click="OnManagePrintTracking" CommandParameter="accept" IsVisible="{Binding PrintManagementCanAccept}">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="CheckmarkCircle" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding PrintManagementAccept}"/></StackPanel>
+            </Button>
+            <Button Click="OnManagePrintTracking" CommandParameter="discard" IsEnabled="{Binding PrintManagementCanDiscard}" IsVisible="{Binding PrintManagementHasPending}">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="DismissCircle" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding PrintManagementDiscard}"/></StackPanel>
+            </Button>
+            <Button Click="OnManagePrintTracking" CommandParameter="clear" IsEnabled="{Binding PrintManagementCanClear}">
+              <StackPanel Orientation="Horizontal" Spacing="6"><fi:FluentIcon Icon="DismissCircle" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/><TextBlock Text="{Binding PrintManagementClear}"/></StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+      <Border Classes="settings-card" Padding="11">
         <StackPanel Spacing="8">
           <Grid Classes="section-heading-row" ColumnDefinitions="16,*">
             <fi:FluentIcon Classes="section-heading-icon" Icon="Wrench" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource KpTextBrush}"/>

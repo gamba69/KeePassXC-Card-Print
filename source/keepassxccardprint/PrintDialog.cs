@@ -406,10 +406,16 @@ public sealed class PrintDialog : Window
         _duplex.IsEnabled=false;
         var token=_running.Token;
         var submitted=new List<CardPrintSheet>();
+        ShellViewModel.OutputAdmission? tracking=null;
         string actualMethod=(methodChoice==2 || (methodChoice==0 && !_xpsAvailable))
             ?$"Растр {dpi} DPI":$"Вектор {_printing.VectorFormatName}";
         try
         {
+            if(!test && pages.Any(p=>p.Slots.Any(s=>s.Card.ArchiveFront?.Calibration is null)))
+            {
+                tracking=await _vm.BeginOutputTrackingAsync(pages);
+                if(tracking is null){_notice.Text=_vm.OutputTrackingDetail;return;}
+            }
             var mode=_driverMode??_printing.DefaultJobSettings(printer);
             var front=pages.Where(s=>!s.Reverse).ToArray();
             var back=pages.Where(s=>s.Reverse).ToArray();
@@ -431,9 +437,11 @@ public sealed class PrintDialog : Window
                     // A failed call may have delivered pages to the spooler.
                     // Keep the group in history as unconfirmed, never silently retry it.
                     submitted.AddRange(group);
+                    if(tracking is not null)await tracking.RecordAsync(group,KpcPrintEvidence.Unknown);
                     throw;
                 }
                 submitted.AddRange(group);
+                if(tracking is not null)await tracking.RecordAsync(group,KpcPrintEvidence.Submitted);
             }
             _notice.Text=$"Отправка страниц в {_printing.SpoolerName}…";
             if(feedMode=="hardware" && side==0 && back.Length>0)
@@ -479,12 +487,13 @@ public sealed class PrintDialog : Window
                         _notice.Text="Лист оставлен без подтверждения. Остальные листы не печатались.";
                         return;
                     }
+                    if(tracking is not null)await tracking.RecordAsync(one,KpcPrintEvidence.Confirmed,oneResult);
                     _vm.ConfirmPrint(one,oneResult);
                     _vm.AddPrintHistory(printer,actualMethod,
-                        one.Any(s=>s.Slots.Any(x=>x.Card.IsArchive))?ArchiveSubmitted:oneResult.Count==0?"Подтверждено":$"Брак: {oneResult.Count}",one);
+                        oneResult.Count==0?"Подтверждено":$"Брак: {oneResult.Count}",one);
                     submitted.Clear();
                 }
-                _notice.Text=ArchiveJob?ArchiveSubmitted:"Все листы поштучно напечатаны и проверены.";
+                _notice.Text="Все листы поштучно напечатаны и проверены.";
                 return;
             }
             else
@@ -498,29 +507,31 @@ public sealed class PrintDialog : Window
             var result=await PrintQuestion.ConfirmAsync(this,pages);
             if(result is not null)
             {
+                if(tracking is not null)await tracking.RecordAsync(pages,KpcPrintEvidence.Confirmed,result);
                 _vm.ConfirmPrint(pages,result);
                 _vm.AddPrintHistory(printer,actualMethod,ArchiveJob?ArchiveSubmitted:result.Count==0?"Подтверждено":$"Брак: {result.Count}",pages);
-                _notice.Text=ArchiveJob?ArchiveSubmitted:"Результат записан в историю и состояния карточек.";
+                _notice.Text="Результат подтверждён. Учёт сохраняется отдельно.";
             }
             else
             {
                 _vm.AddPrintHistory(printer,actualMethod,"Не подтверждено",pages);
-                _notice.Text="Задание не подтверждено; статусы карточек не менялись.";
+                _notice.Text="Задание отправлено, физическая печать не подтверждена.";
             }
         }
         catch(OperationCanceledException)
         {
             if(!test && submitted.Count>0)_vm.AddPrintHistory(printer,actualMethod,"Прервано / проверить вручную",submitted);
-            _notice.Text="Печать прервана. Возможны уже отпечатанные листы, статусы не изменены.";
+            _notice.Text="Печать прервана. Проверьте уже отправленные листы.";
         }
         catch(Exception error)
         {
             if(!test && submitted.Count>0)_vm.AddPrintHistory(printer,actualMethod,"Ошибка / проверить вручную",submitted);
             _notice.Text="Ошибка печати: " + error.Message +
-                $" Статусы карточек не изменены. Если задание могло уйти в {_printing.SpoolerName}, не повторяйте печать до проверки листов.";
+                $" Если задание могло уйти в {_printing.SpoolerName}, не повторяйте печать до проверки листов.";
         }
         finally
         {
+            if(tracking is not null)await _vm.CompleteOutputTrackingAsync(tracking);
             _running?.Dispose();_running=null;
             _start.IsEnabled=true;_test.IsEnabled=true;
             _printer.IsEnabled=true;_properties.IsEnabled=true;
@@ -577,7 +588,7 @@ internal static class PrintQuestion
 
     public static async Task<HashSet<int>?> ConfirmAsync(Window owner,IReadOnlyList<CardPrintSheet> pages)
     {
-        if(!pages.Any(p=>p.Slots.Any(s=>!s.Card.IsArchive)))return new HashSet<int>();
+        if(!pages.Any(p=>p.Slots.Any(s=>s.Card.ArchiveFront?.Calibration is null)))return new HashSet<int>();
         var win=new Window{Title=UiText.Tr("Подтверждение печати"),Width=480,
             MinWidth=400,MinHeight=170,MaxHeight=530,SizeToContent=SizeToContent.Height,
             CanResize=false,ShowInTaskbar=false,WindowDecorations=WindowDecorations.Full,
@@ -592,14 +603,14 @@ internal static class PrintQuestion
         bottom.Children.Add(all);bottom.Children.Add(partial);bottom.Children.Add(later);
         var footer=new Border();footer.Classes.Add("app-footer");footer.Child=bottom;
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        var cards=pages.SelectMany(p=>p.Slots).Where(s=>!s.Card.IsArchive).GroupBy(s=>s.CardIndex).Select(g=>g.First()).ToArray();
+        var cards=pages.SelectMany(p=>p.Slots).Where(s=>s.Card.ArchiveFront?.Calibration is null).GroupBy(s=>s.CardIndex).Select(g=>g.First()).ToArray();
         var choices=new List<(int Index,CheckBox Box)>();
         var col=new StackPanel{Spacing=8};
         col.Children.Add(new TextBlock{Text=UiText.Tr("Какие физические карточки НЕ получились? Отметьте брак."),
             TextWrapping=Avalonia.Media.TextWrapping.Wrap});
         foreach(var slot in cards)
         {
-            var box=new CheckBox{Content=$"{UiText.Tr("Позиция")} {slot.CardIndex+1} · {slot.Card.Front.Record.Title}",
+            var box=new CheckBox{Content=$"{UiText.Tr("Позиция")} {slot.CardIndex+1} · {(slot.Card.ArchiveFront?.Label ?? slot.Card.Front.Record.Title)}",
                 IsChecked=false};
             col.Children.Add(box);choices.Add((slot.CardIndex,box));
         }

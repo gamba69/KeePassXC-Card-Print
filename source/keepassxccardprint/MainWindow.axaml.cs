@@ -1183,6 +1183,18 @@ public partial class MainWindow : Window
         => _vm.ToggleRecordQuickFilter(RecordQuickFilter.Remaining);
     private void OnFilterReprint(object? sender, RoutedEventArgs e)
         => _vm.ToggleRecordQuickFilter(RecordQuickFilter.Reprint);
+    private void OnFreshnessMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        foreach (var item in menu.Items.OfType<MenuItem>())
+            if (Enum.TryParse<RecordQuickFilter>(item.Tag?.ToString(), out var value))
+                item.Header = _vm.FreshnessFilterCaption(value);
+    }
+    private void OnFreshnessFilter(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem item && Enum.TryParse<RecordQuickFilter>(item.Tag?.ToString(), out var value))
+            _vm.ToggleRecordQuickFilter(value);
+    }
     private void OnClearRecordFilters(object? sender, RoutedEventArgs e)
         => _vm.ResetRecordFilters();
 
@@ -1566,6 +1578,8 @@ public partial class MainWindow : Window
         _previewPanning=false;
     }
 
+    private async void OnRetryOutputTracking(object? sender,RoutedEventArgs e) => await _vm.RetryOutputTrackingAsync();
+
     private void OnExportPdf(object? sender,RoutedEventArgs e) => _ = ExportPrintDocumentAsync(false);
     private void OnExportRaster(object? sender,RoutedEventArgs e) => _ = ExportPrintDocumentAsync(true);
 
@@ -1597,17 +1611,24 @@ public partial class MainWindow : Window
         var token=source.Token;
         _vm.SetExporting(true);
         byte[]? data=null;
+        ShellViewModel.OutputAdmission? tracking=null;
         try
         {
-            // Nothing expensive runs on Avalonia's UI dispatcher.
             var (appearance,sheets)=snapshot.Value;
+            tracking=await _vm.BeginOutputTrackingAsync(sheets);
+            if(tracking is null || _vaultGeneration!=vaultGeneration || token.IsCancellationRequested)return;
+            // Nothing expensive runs on Avalonia's UI dispatcher.
             data=await Task.Run(() => raster
                 ? Rendering.PrintDocumentPipeline.ExportRasterZip(sheets,appearance,token)
                 : Rendering.PrintDocumentPipeline.ExportVectorPdf(sheets,appearance,token),token);
             token.ThrowIfCancellationRequested();
-            using var destination=await file.OpenWriteAsync();
-            await destination.WriteAsync(data,token);
-            await destination.FlushAsync(token);
+            using (var destination=await file.OpenWriteAsync())
+            {
+                await tracking.RecordAsync(sheets,KpcPrintEvidence.Unknown); // a failed write may leave bytes
+                await destination.WriteAsync(data,token);
+                await destination.FlushAsync(token);
+            }
+            await tracking.RecordAsync(sheets,KpcPrintEvidence.Pdf);
             _vm.SetPreviewNotice("Печатный документ сохранён. Секреты в экспортированном файле не зашифрованы.");
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested)
@@ -1623,6 +1644,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if(tracking is not null)await _vm.CompleteOutputTrackingAsync(tracking);
             if(data is not null)Array.Clear(data);
             if(ReferenceEquals(_printExportCancellation,source))_printExportCancellation=null;
             source.Dispose();

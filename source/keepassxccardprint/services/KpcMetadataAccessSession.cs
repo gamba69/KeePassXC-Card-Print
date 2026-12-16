@@ -18,6 +18,7 @@ internal sealed class KpcMetadataBinding
             (metadata.State is null || metadata.State.RootUuid == root));
         Source = Path.GetFullPath(source); Root = root; Metadata = metadata; _fileHash = fileHash.ToArray();
     }
+    internal byte[] FileHash() => _fileHash.ToArray();
     internal bool MatchesFile(byte[] hash) => CryptographicOperations.FixedTimeEquals(_fileHash, hash);
     internal bool MatchesInitial(KpcPendingDelta delta) =>
         delta.BaseCommit is null && delta.InitialFileHash == Convert.ToHexString(_fileHash);
@@ -35,8 +36,8 @@ internal sealed class KpcMetadataBinding
 }
 
 // The session coordinates only identity provisioning and its retry. Output
-// reservation and outcome integration remain a separate step. A null policy
-// intentionally permits staging but NEVER authorizes source replacement.
+// reservation and outcome integration remain a separate step. The default is
+// the accepted optimistic local-write policy; explicit null is read/stage only.
 [SupportedOSPlatform("windows")]
 internal sealed class KpcMetadataAccessSession
 {
@@ -47,8 +48,11 @@ internal sealed class KpcMetadataAccessSession
     private KpcMetadataState? _confirmed;
     private readonly string _backup;
 
+    internal KpcMetadataAccessSession(KpcMetadataBinding binding, KpcPendingStore store, string backup)
+        : this(binding, store, backup, KpcMetadataCommit.LocalAccess) { }
+
     internal KpcMetadataAccessSession(KpcMetadataBinding binding, KpcPendingStore store,
-        string backup, IKpcQualifiedOfflineAccess? access = null)
+        string backup, IKpcQualifiedOfflineAccess? access)
     {
         _binding = binding; _store = store; _access = access;
         _backup = Path.GetFullPath(backup); _confirmed = binding.Metadata.State;
@@ -160,7 +164,7 @@ internal sealed class KpcMetadataAccessSession
     }
     private KpcCommitResult Commit(CompositeKey key, CancellationToken ct)
     {
-        if (_access is null) return Deferred("session.access-unqualified");
+        if (_access is null) return Deferred("session.write-disabled");
         var result = KpcMetadataCommit.CommitStored(_binding.Source, _backup, key, _store, _access, ct);
         if (result.Status == KpcCommitStatus.Verified && result.State is { } state) _confirmed = state;
         return result;

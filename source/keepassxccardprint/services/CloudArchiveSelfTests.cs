@@ -109,10 +109,10 @@ public static class CloudArchiveSelfTests
             var archive = Path.Combine(scratch, "config.zip");
             var manifest = CloudConfigurationArchive.Create(source, archive,
                 Guid.NewGuid(), DateTime.UtcNow);
-            Assert(manifest.Files.Count == 4 &&
-                !manifest.Files.Any(x => x.Path == "mapping.json"),
-                "portable archive contains full templates, not standalone mapping");
-            log.AppendLine("[PASS] Template mapping and print-tracking included");
+            Assert(manifest.Files.Count == 3 &&
+                !manifest.Files.Any(x => x.Path == "mapping.json" || x.Path.StartsWith("print-tracking/", StringComparison.Ordinal)),
+                "portable archive contains full templates but no legacy tracking");
+            log.AppendLine("[PASS] Template mapping included; legacy tracking excluded");
             var verified = CloudConfigurationArchive.ReadVerified(archive, stage);
             CloudConfigurationArchive.ApplyVerified(destination, stage, verified,
                 Path.Combine(scratch, "backups"));
@@ -122,10 +122,10 @@ public static class CloudArchiveSelfTests
                 applied.PrintRepresentationMode == PrintRepresentation.All &&
                 applied.PrintCalibrations["local-printer"].FrontX == 1.5,
                 "machine preferences must survive remote apply");
-            Assert(File.ReadAllText(Path.Combine(destination, "print-tracking", tracking)) ==
-                File.ReadAllText(Path.Combine(source, "print-tracking", tracking)),
-                "complete print history");
-            log.AppendLine("[PASS] Portable apply preserves machine settings, printing history");
+            Assert(!File.Exists(Path.Combine(destination, "print-tracking", tracking)) &&
+                File.Exists(Path.Combine(source, "print-tracking", tracking)),
+                "legacy tracking remains local, not copied by cloud apply");
+            log.AppendLine("[PASS] Portable apply preserves machine settings and does not restore legacy tracking");
             var customFolder = new CloudConnectionProfile { RemoteFolder = "Backups/KeePassXC-Card-Print" };
             Assert(CloudConnectionStore.RemoteFilePath(customFolder) ==
                 "Backups/KeePassXC-Card-Print/configuration.zip", "custom remote folder");

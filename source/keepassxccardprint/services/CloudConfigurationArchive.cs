@@ -43,7 +43,28 @@ public static class CloudConfigurationArchive
     private static readonly string[] FlatFiles =
         ["appearance.json", "appearance-template-source.json", "domains.json", HyphenationPackages.ConfigName];
 
-    public static bool IsPortableChange(string name) => name == "ui-shell.json" || PortablePath(name);
+    public static bool IsPortableChange(string name) => name == "ui-shell.json" || (PortablePath(name) && !name.StartsWith("print-tracking/", StringComparison.Ordinal));
+
+    internal static void BackupVerifiedConfiguration(string stageRoot, string destination, CloudArchiveManifest verified)
+    {
+        var manifest = new CloudArchiveManifest
+        {
+            FormatVersion = verified.FormatVersion, SnapshotId = verified.SnapshotId, SavedAtUtc = verified.SavedAtUtc,
+            Files = verified.Files.Where(f => !f.Path.StartsWith("print-tracking/", StringComparison.Ordinal)).ToList()
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        using var zip = ZipFile.Open(destination, ZipArchiveMode.Create);
+        foreach (var file in manifest.Files)
+        {
+            if (!PortablePath(file.Path)) throw new InvalidDataException("Invalid backup path.");
+            var bytes = ConfigurationFile.ReadAllBytes(Path.Combine(stageRoot, file.Path.Replace('/', Path.DirectorySeparatorChar)), (int)MaxFileBytes);
+            if (bytes.LongLength != file.Size || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(file.Sha256)))
+                throw new InvalidDataException("Staged backup bytes changed.");
+            using var entry = zip.CreateEntry(file.Path, CompressionLevel.Optimal).Open(); entry.Write(bytes);
+        }
+        using var metadata = zip.CreateEntry("manifest.json", CompressionLevel.Optimal).Open();
+        JsonSerializer.Serialize(metadata, manifest, CloudArchiveJsonContext.Default.CloudArchiveManifest);
+    }
 
     private static bool PortablePath(string name)
     {
@@ -102,7 +123,7 @@ public static class CloudConfigurationArchive
             CheckFile(path);
             files[name] = ConfigurationFile.ReadAllBytes(path, (int)MaxFileBytes);
         }
-        foreach (var directory in new[] { "templates", "print-tracking" })
+        foreach (var directory in new[] { "templates" })
         {
             var folder = Path.Combine(root, directory);
             if (!Directory.Exists(folder)) continue;
@@ -278,6 +299,9 @@ public static class CloudConfigurationArchive
                 throw new InvalidDataException("Cloud SHA-256 verification failed.");
             if (validateConfiguration || file.Path.StartsWith("print-tracking/", StringComparison.Ordinal))
                 ValidateJson(file.Path, data);
+            // Compatibility with old snapshots does not authorize restoring
+            // their root-keyed ledger. Verify its bytes, then discard staging.
+            if (file.Path.StartsWith("print-tracking/", StringComparison.Ordinal)) File.Delete(destination);
         }
         if (!seen.Contains("portable-ui.json"))
             throw new InvalidDataException("Missing portable UI configuration.");
@@ -299,7 +323,7 @@ public static class CloudConfigurationArchive
         var originals = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in FlatFiles)
             if (File.Exists(Path.Combine(destinationRoot, name))) originals.Add(name);
-        foreach (var directory in new[] { "templates", "print-tracking" })
+        foreach (var directory in new[] { "templates" })
         {
             var folder = Path.Combine(destinationRoot, directory);
             if (Directory.Exists(folder))
@@ -319,7 +343,7 @@ public static class CloudConfigurationArchive
             originals.Add("ui-shell.json");
         }
         var newNames = manifest.Files.Select(x => x.Path)
-            .Where(x => x != "portable-ui.json").ToHashSet(StringComparer.Ordinal);
+            .Where(x => x != "portable-ui.json" && !x.StartsWith("print-tracking/", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
         var touched = originals.Union(newNames).Where(x => x != "ui-shell.json").ToArray();
         if (Directory.Exists(destinationRoot) &&
             (File.GetAttributes(destinationRoot) & FileAttributes.ReparsePoint) != 0)

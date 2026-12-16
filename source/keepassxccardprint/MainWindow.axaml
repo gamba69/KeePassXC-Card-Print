@@ -178,6 +178,13 @@
                     <fi:FluentIcon Icon="Print" IconVariant="Regular" IconSize="Size20" Width="17" Height="17" FontSize="17" Foreground="{DynamicResource KpTextBrush}"/>
                   </ToggleButton>
                   <ToggleButton Grid.Column="3" Classes="record-quick-filter" IsChecked="{Binding FilterReprintActive, Mode=OneWay}" IsEnabled="{Binding HasRecords}" Click="OnFilterReprint" ToolTip.Tip="{Binding FilterReprintTip}">
+                    <ToggleButton.ContextMenu>
+                      <ContextMenu Opened="OnFreshnessMenuOpened">
+                        <MenuItem Tag="Fresh" Click="OnFreshnessFilter"/>
+                        <MenuItem Tag="Stale" Click="OnFreshnessFilter"/>
+                        <MenuItem Tag="Unverified" Click="OnFreshnessFilter"/>
+                      </ContextMenu>
+                    </ToggleButton.ContextMenu>
                     <fi:FluentIcon Icon="History" IconVariant="Regular" IconSize="Size20" Width="17" Height="17" FontSize="17" Foreground="{DynamicResource KpTextBrush}"/>
                   </ToggleButton>
                   <Border Grid.Column="4" Width="1" Height="17" Background="{DynamicResource KpBorderBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -226,7 +233,7 @@
                                 <Image Grid.Column="0" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" Source="{Binding IconImage}"/>
                                 <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}"/>
                               </Grid>
-                              <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding PrintStatus}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip.Tip="Правый клик: контроль напечатанного"/>
+                              <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding PrintStatus}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PrintStatus}"/>
                               <CheckBox Grid.Column="3" HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding Selected, Mode=TwoWay}" ToolTip.Tip="Отметить для печати"/>
                             </Grid>
                           </Border>
@@ -947,7 +954,20 @@
                     <TextBlock Grid.Column="2" Text="{Binding HistoryStatusLabel}"/>
                   </Grid>
                 </Border>
-                <TextBlock Grid.Row="1" Text="{Binding ArchivePrintUnavailableLabel}" Classes="hint" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <ListBox Grid.Row="1" Classes="mapping-list" ItemsSource="{Binding HistoryArchiveCards}" BorderThickness="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" MinHeight="0">
+                  <ListBox.Styles><Style Selector="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListBox.Styles>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:HistoryArchiveCardRow">
+                      <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="6" Margin="6,3">
+                        <TextBlock Text="{Binding Id}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Id}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Sides}" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Status}"/>
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Grid.Row="1" Text="{Binding HistoryNoArchiveCards}" IsVisible="{Binding HistoryHasNoArchiveCards}" Classes="hint" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Grid>
             <Grid Grid.Row="1" IsVisible="{Binding HistoryGroupsActive}" RowDefinitions="Auto,*" MinHeight="0"
                   Background="{DynamicResource KpSurfaceBrush}">
@@ -1337,12 +1357,21 @@
         <TextBlock Grid.Column="0" Classes="app-footer-text" Text="{Binding StatusLead}"
                    IsVisible="{Binding ShowOperationalStatus}" MinWidth="0"
                    TextWrapping="Wrap" TextTrimming="None" VerticalAlignment="Center" />
-        <StackPanel x:Name="CloudFooter" Grid.Column="1" Orientation="Horizontal"
-                    Spacing="5" VerticalAlignment="Center" IsVisible="False" MaxWidth="260">
-          <ContentControl x:Name="CloudFooterIcon" VerticalAlignment="Center"/>
-          <TextBlock x:Name="CloudFooterText" Classes="app-footer-text" VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
+        <Grid Grid.Column="1" ColumnDefinitions="Auto,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+          <Button Grid.Column="0" Padding="2,0" MinHeight="0" Background="Transparent" BorderThickness="0"
+                  IsVisible="{Binding OutputTrackingVisible}" ToolTip.Tip="{Binding OutputTrackingDetail}" Click="OnRetryOutputTracking">
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <fi:FluentIcon Icon="{Binding OutputTrackingIcon}" IconVariant="Regular" IconSize="Size20" Width="14" Height="14" FontSize="14" Opacity="0.8" Foreground="{DynamicResource KpTextBrush}"/>
+              <TextBlock Classes="app-footer-text" Text="{Binding OutputTrackingText}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <StackPanel x:Name="CloudFooter" Grid.Column="1" Orientation="Horizontal"
+                      Spacing="5" VerticalAlignment="Center" IsVisible="False" MaxWidth="260">
+            <ContentControl x:Name="CloudFooterIcon" VerticalAlignment="Center"/>
+            <TextBlock x:Name="CloudFooterText" Classes="app-footer-text" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </Grid>
         <TextBlock Grid.Column="2" Classes="app-footer-meta" Text="{Binding AppVersionPlatform}"
                    HorizontalAlignment="Right" VerticalAlignment="Center"/>
       </Grid>

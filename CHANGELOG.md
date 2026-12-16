@@ -1,5 +1,37 @@
 # Changelog
 
+## [12.7.24] - 2026-12-16
+
+- Stabilize output tracking: stop new output on a known unresolved commit conflict or orphan inflight backup, validate the exact pending slot when pinning the prior fingerprint, ignore blank physical sides, and preserve the last measured part set when excluding a record from tracking. Index archive identity checks by entry UUID. Add adversarial regression scenarios and record the remaining acceptance risks before the transport upgrade.
+
+## [12.7.23] - 2026-12-16
+
+- Audit print tracking: revalidate persisted archive identity before output, release a newly pinned pending operation only after a proven deferred write, and keep repeated manual status changes idempotent. Extend regression coverage for blocked writes, stale archive identity, and isolated print jobs. Document acceptance limits.
+
+## [12.7.22] - 2026-12-16
+
+- Add explicit legacy migration, current-state history and print tracking controls, verified metadata removal, and explicit pending resolution. Exclude legacy tracking from new configuration archives and ignore its restoration.
+
+## [12.7.21] - 2026-12-16
+
+- Add machine-local DPAPI-protected verification keys, domain-separated HMAC freshness tags for ordinary source projections and exact archive CBOR, and current/stale/unverified record filters. Preserve print evidence and prevent verification from authorizing nonce reuse.
+
+## [12.7.20] - 2026-12-16
+
+- Restore the three-column application footer contract. Group print tracking and cloud activity in the existing activity cell, retaining the contiguous database details and right-aligned version.
+
+## [12.7.19] - 2026-12-16
+
+- Guard Windows-only output tracking operations inside background delegates to satisfy CA1416 in Managed and Native AOT builds. Keep platform analysis and pending protection enabled.
+
+## [12.7.18] - 2026-12-15
+
+- Connect actual print and export results to compact KDBX tracking, with durable output reservation, bounded pending, identity admission and status feedback. Keep legacy history read-only; unknown verification remains unknown until the verification-key audit.
+
+## [12.7.17] - 2026-12-15
+
+- Adopt optimistic local KDBX metadata writes with a single fresh retry on a pre-replacement source change. Persist the expected prior encrypted fingerprint in the protected pending slot; preserve the actual replaced file and refuse automatic replay after a detected late race. Use the default policy in the authenticated identity session; no TxF or external process polling.
+
 ## [12.7.16] - 2026-12-15
 
 - Mark the intentionally incorrect access-test credential as a synthetic fixture, consistent with the existing repository privacy policy. Keep the negative authentication test and privacy guard unchanged.

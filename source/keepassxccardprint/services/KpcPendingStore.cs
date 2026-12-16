@@ -73,16 +73,28 @@ internal sealed class KpcPendingStore
     }
     // The expected phase and commit are checked under the process-local gate.
     // A second output must not overwrite an unresolved reservation.
-    internal void Save(KpcPendingDelta value, KpcPendingPhase? expectedPhase = null)
+    internal void Save(KpcPendingDelta value, KpcPendingPhase? expectedPhase = null, KpcPendingDelta? expectedOutput = null,
+        bool changePin = false)
     {
         KpcPendingChanges.Validate(value);
         lock (Gate)
         {
             EnsureDirectory(); var prior = ReadCore(value.Source);
-            KpcMetadataCodec.Require(expectedPhase is null ? prior is null : prior is not null &&
+            if (changePin)
+                KpcMetadataCodec.Require(expectedOutput is { Phase: KpcPendingPhase.Ready } &&
+                    SameSlot(prior, expectedOutput) && SameSlot(value, expectedOutput with { PreparedFileHash = value.PreparedFileHash }));
+            else if (expectedOutput is not null)
+                KpcMetadataCodec.Require(SameSlot(prior, expectedOutput) && expectedOutput.PreparedFileHash is null &&
+                    expectedOutput.Phase is KpcPendingPhase.Ready or KpcPendingPhase.Reserved);
+            else KpcMetadataCodec.Require(expectedPhase is null ? prior is null : prior is not null &&
                 prior.Commit == value.Commit && prior.Database == value.Database && prior.Root == value.Root &&
                 prior.BaseCommit == value.BaseCommit && prior.InitialFileHash == value.InitialFileHash && prior.Phase == expectedPhase &&
-                (prior.Phase is KpcPendingPhase.Reserved or KpcPendingPhase.Uncertain) && value.Phase != KpcPendingPhase.Reserved);
+                ((prior.Phase is KpcPendingPhase.Reserved or KpcPendingPhase.Uncertain) && value.Phase != KpcPendingPhase.Reserved ||
+                 prior.Phase == KpcPendingPhase.Ready && value.Phase == KpcPendingPhase.Ready && value.PreparedFileHash is not null &&
+                 // Ready-to-Ready may change only the fingerprint of the
+                 // source prepared for this exact already durable operation.
+                 JsonSerializer.SerializeToUtf8Bytes(prior with { PreparedFileHash = value.PreparedFileHash }, KpcPendingJson.Default.KpcPendingDelta)
+                     .AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(value, KpcPendingJson.Default.KpcPendingDelta))));
             byte[] raw = JsonSerializer.SerializeToUtf8Bytes(value, KpcPendingJson.Default.KpcPendingDelta);
             try
             {
@@ -102,6 +114,81 @@ internal sealed class KpcPendingStore
                 finally { File.Delete(temp); }
             }
             finally { CryptographicOperations.ZeroMemory(raw); }
+        }
+    }
+    private static bool SameSlot(KpcPendingDelta? a, KpcPendingDelta? b) => a is null || b is null
+        ? a is null && b is null
+        : JsonSerializer.SerializeToUtf8Bytes(a, KpcPendingJson.Default.KpcPendingDelta).AsSpan().SequenceEqual(
+            JsonSerializer.SerializeToUtf8Bytes(b, KpcPendingJson.Default.KpcPendingDelta));
+
+    // Pin only the exact Ready payload that the writer reconciled. Checking
+    // the commit and phase alone would permit an outdated payload to overwrite
+    // a changed slot. The caller holds the writer gate; no payload may change.
+    internal void PinForCommit(KpcPendingDelta expected, KpcPendingDelta pinned)
+    {
+        KpcMetadataCodec.Require(pinned.PreparedFileHash is not null);
+        Save(pinned, expectedOutput: expected, changePin: true);
+    }
+
+    // Called only by the writer while it still holds its gate and has proved
+    // that this invocation did not replace the source.
+    internal void ReleaseUnattemptedPin(KpcPendingDelta expected)
+    {
+        KpcMetadataCodec.Require(expected.PreparedFileHash is not null);
+        Save(expected with { PreparedFileHash = null }, expectedOutput: expected, changePin: true);
+    }
+
+    // Serialized output admission/outcome CAS. Only unpinned Ready and the
+    // caller's exact Reserved slot may be changed; never erase an uncertain write.
+    internal void ReplaceOutput(KpcPendingDelta? expected, KpcPendingDelta? replacement)
+    {
+        if (expected is null && replacement is null) return;
+        string source = expected?.Source ?? replacement!.Source;
+        lock (Gate)
+        {
+            EnsureDirectory();
+            KpcMetadataCodec.Require(SameSlot(ReadCore(source), expected) &&
+                (expected is null || expected.PreparedFileHash is null && expected.Phase is KpcPendingPhase.Ready or KpcPendingPhase.Reserved));
+            if (replacement is null)
+            {
+                KpcMetadataCodec.Require(expected?.Phase == KpcPendingPhase.Reserved);
+                File.Delete(Slot(source));
+            }
+            else
+            {
+                KpcMetadataCodec.Require(KpcPendingChanges.SamePath(replacement.Source, source) && replacement.PreparedFileHash is null &&
+                    (expected is null || expected.Database == replacement.Database && expected.Root == replacement.Root &&
+                     expected.BaseCommit == replacement.BaseCommit && expected.InitialFileHash == replacement.InitialFileHash));
+                Save(replacement, expectedOutput: expected);
+            }
+        }
+    }
+    // An explicit clear must not resurrect old root-keyed JSON data. This is
+    // a non-secret, local veto, never a second print register. The old root
+    // cannot distinguish clones, so the veto conservatively covers all copies.
+    private string LegacyVeto(Guid root) => Path.Combine(_directory, root.ToString("N") + ".no-legacy");
+    internal bool LegacyBlocked(Guid root)
+    {
+        lock (Gate) { EnsureDirectory(); var path = LegacyVeto(root); CheckFile(path); return File.Exists(path); }
+    }
+    internal void BlockLegacy(Guid root)
+    {
+        lock (Gate)
+        {
+            EnsureDirectory(); var path = LegacyVeto(root); CheckFile(path);
+            if (File.Exists(path)) return;
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.WriteByte(1); stream.Flush(flushToDisk: true);
+        }
+    }
+    // Only the user-confirmed, authenticated session calls this after checking
+    // source identity and absence of an inflight replacement. Exact slot CAS.
+    internal void DiscardExact(KpcPendingDelta expected)
+    {
+        lock (Gate)
+        {
+            EnsureDirectory(); KpcMetadataCodec.Require(SameSlot(ReadCore(expected.Source), expected));
+            File.Delete(Slot(expected.Source));
         }
     }
     // Only call after the writer has reopened and verified the actual committed

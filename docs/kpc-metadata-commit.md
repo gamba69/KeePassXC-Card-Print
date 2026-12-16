@@ -119,3 +119,42 @@ manual qualification remains required, using disposable KDBX copies only:
 Actual Windows runs and external KeePassXC/cloud qualification are not claimed
 by this patch. Live output admission, ordinary tracking and status UI remain
 subsequent integration work.
+
+## 12.7.17 — accepted optimistic local access policy
+
+This section supersedes the previous requirement for a proof of exclusive
+external writer access. The agreed operating policy accepts the residual
+TOCTOU race between the last source hash and File.Replace in exchange for
+normal nonblocking operation. This is not an atomic compare-and-swap and
+must not be described as such. No TxF, process detection or additional service.
+The identity session now defaults to this policy; explicit null still stages
+without writing. Existing local fixed NTFS, same-directory, non-reparse path
+checks remain. Other paths are deferred, not silently downgraded. The presence
+of KeePassXC or a sync client alone is not a denial condition.
+
+Only a detected pre-replacement source change gets one fresh attempt, with
+reconciliation against the actual current state. Incompatible changes (including
+initial identity with a changed exact source fingerprint), unavailable factors,
+locks, unavailable files, denied access and repeat changes retain pending.
+The writer gate is nonblocking. Uncertain replacement is not automatically
+re-executed. A later explicit retry may verify a completed operation but may
+not blindly replace a changed file. The DPAPI slot records the expected prior
+encrypted fingerprint immediately before the final source check. This is a
+bounded optional field, not another journal. A Ready-to-Ready update changes
+only that fingerprint, never the intended outcome. Replay verifies the actual
+prior file against the pinned fingerprint. If the replaced bytes differ, the
+actual external version is retained in inflight, the earlier backup is kept,
+and pending remains unresolved; do not blindly roll back or rotate away the
+conflict. This detects a late race, but does not prevent overwriting a concurrent
+change in the active file. External applications can also later overwrite our
+metadata, including from a stale in-memory database. Backup and pending help
+recovery, not mathematical exclusion.
+
+Windows regression coverage includes the default policy, a held file and retry
+after release, compatible fresh retry, two changes with bounded deferral,
+replay of an interrupted commit, and a deliberately injected late race proving
+that the replaced external bytes and pending survive. Real GUI/cloud clients,
+actual hardware factors and power loss are not simulated by these tests.
+The output lifecycle, merging multiple jobs into pending, background triggers,
+status UI and migration still belong to the next integration stages. Nothing
+writes during opening/preview, and the UI is not yet a caller of this session.

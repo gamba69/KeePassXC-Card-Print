@@ -39,14 +39,15 @@ public sealed class PrintTrackingLedger
 {
     private readonly string _path;
     private readonly bool _inMemory;
+    private readonly bool _readOnly;
     private readonly PrintTrackingData _data;
     private readonly Dictionary<Guid,PrintEntryState> _entries;
     public IReadOnlyList<PrintJobHistory> History => _data.History;
 
-    public PrintTrackingLedger(Guid databaseRoot, bool inMemory = false)
+    public PrintTrackingLedger(Guid databaseRoot, bool inMemory = false, bool readOnly = false)
     {
         if(databaseRoot==Guid.Empty)throw new ArgumentException("Missing KDBX root ID.");
-        _inMemory = inMemory;
+        _inMemory = inMemory; _readOnly = readOnly;
         // Demo mode has no file path at all. In particular, it must not load
         // or overwrite a real database's print history.
         var name=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(databaseRoot.ToString("D")))).ToLowerInvariant();
@@ -156,9 +157,22 @@ public sealed class PrintTrackingLedger
         if(_data.History.Count>150)_data.History.RemoveRange(150,_data.History.Count-150);
         Save();
     }
+    internal void Project(KpcMetadataState? state)
+    {
+        if (!_readOnly) return;
+        _entries.Clear(); _data.Entries.Clear(); _data.History.Clear();
+        if (state is null) return;
+        foreach (var record in state.Records)
+        {
+            if (record.Ordinary is not { } ordinary) continue;
+            var row = Entry(record.EntryUuid);
+            row.Tracked = ordinary.Tracked; row.TotalParts = ordinary.TotalParts;
+            row.PrintedParts = ordinary.PrintedParts.ToList();
+        }
+    }
     private void Save()
     {
-        if (_inMemory) return;
+        if (_inMemory || _readOnly) return;
         byte[] json=JsonSerializer.SerializeToUtf8Bytes(_data,PrintTrackingJsonContext.Default.PrintTrackingData);
         ConfigurationFile.Write(_path, json);
     }

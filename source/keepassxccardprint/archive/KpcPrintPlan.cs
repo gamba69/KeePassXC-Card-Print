@@ -173,8 +173,9 @@ internal sealed class KpcPrintPlan : IDisposable
     internal bool Duplex { get; }
     internal KpcQrProfile Profile { get; }
     // Non-secret recipe only, captured before the envelope is disposed. No packet,
-    // plaintext, ciphertext, tag, hash or recovery key is retained here.
+    // plaintext, ciphertext, authentication tag, raw hash or recovery key is retained here.
     internal IReadOnlyList<(VaultMetaRevision Revision,VaultMetaPassport Passport)> Recipes { get; private set; }=[];
+    internal IReadOnlyDictionary<Guid, byte[]> Verification { get; private set; } = new Dictionary<Guid, byte[]>();
     internal KpcPrintPlan(List<PhysicalCard> cards, KpcPrintedSide[] sides, bool duplex, KpcQrProfile profile)
     { _cards = cards; _sides = sides; Duplex = duplex; Profile = profile; }
     internal IDisposable Borrow()
@@ -187,23 +188,24 @@ internal sealed class KpcPrintPlan : IDisposable
         public void Dispose() => Interlocked.Exchange(ref _owner,null)?.Release();
     }
     private void Release() { lock (_gate) { _leases--; if (_closing && _leases==0) Clear(); } }
-    private void Clear() { foreach(var side in _sides)side.Dispose(); _cards.Clear(); Recipes=[]; }
+    private void Clear() { foreach(var side in _sides)side.Dispose(); _cards.Clear(); Recipes=[]; Verification = new Dictionary<Guid, byte[]>(); }
     public void Dispose() { lock (_gate) { if(_closing)return;_closing=true;if(_leases==0)Clear(); } }
 
     internal static KpcPrintPlan Build(ArchiveDatabase source, KpcSourceIdentity identity,
         IReadOnlyList<KpcPrintRequest> requests, KpcPrintOptions options, KpcQrProfile profile,
         KpcEncryptionContext? encryption, CancellationToken token=default, CardAppearance? appearance=null,
         IReadOnlyDictionary<string,FieldRule>? mapping=null,
-        ArchiveRevisionCache? revisions=null)
+        ArchiveRevisionCache? revisions=null, KpcVerificationKey? verification=null)
     {
         KpcLimits.Require(options.Encrypted == (encryption is not null) && (!options.Anonymize || options.Encrypted), KpcError.Selection);
         KpcLimits.Require(requests.Count is > 0 and <= MaxSides && requests.Select(r=>r.EntryId).Distinct().Count()==requests.Count,KpcError.Selection);
         using var builder = new Builder(options.Duplex,options.OneRecordPerCard,profile);
         var recipes=new List<(VaultMetaRevision,VaultMetaPassport)>();
+        var tags = new Dictionary<Guid, byte[]>();
         foreach (var request in requests)
         {
             token.ThrowIfCancellationRequested();
-            KpcRevision Create()=>KpcArchiveCore.Create(source,identity,request.EntryId,request.Selection,encryption,token);
+            KpcRevision Create()=>KpcArchiveCore.Create(source,identity,request.EntryId,request.Selection,encryption,token,verification);
             using var revision = revisions is null ? Create() : revisions.Get(ArchiveRevisionCache.Key(request,profile.FragmentCapacity,identity.RecordId(source,request.EntryId)),Create);
             var (entry,path) = identity.Find(source,request.EntryId,token);
             var heading=ArchiveTemplateStyle.HeaderRecord(source,entry,path,request.Selection,options.Anonymize,revision.RecordId);
@@ -216,8 +218,9 @@ internal sealed class KpcPrintPlan : IDisposable
                 envelope.Kdf.MemoryKib,envelope.Kdf.Iterations,envelope.Kdf.Parallelism,Convert.ToHexString(envelope.Salt.Span),
                 envelope.Encrypted?Convert.ToHexString(revision.Bytes.Span.Slice(58,12)):"",profile.Density,profile.FragmentCapacity,profile.SideMm);
             recipes.Add((metadata,passport));
+            if (revision.Verification is { } tag) tags.Add(revision.RevisionId, tag.ToArray());
         }
-        var plan=builder.Finish();plan.Recipes=recipes.AsReadOnly();return plan;
+        var plan=builder.Finish();plan.Recipes=recipes.AsReadOnly();plan.Verification=tags;return plan;
     }
     internal static string CleanLabel(string value)
     {

@@ -189,9 +189,8 @@ internal static class ConfigurationMaintenance
         foreach (var entry in Directory.EnumerateFileSystemEntries(root))
         {
             var name = Path.GetFileName(entry);
-            if (name is "backups" or "updates" ||
-                system && name == "cloud-cache" ||
-                !includeTracking && name == "print-tracking") continue;
+            if (name is "backups" or "updates" or "print-tracking" ||
+                system && name == "cloud-cache") continue;
             RejectLink(entry);
             var target = Path.Combine(backup, name);
             if (Directory.Exists(entry)) CopyTree(entry, target);
@@ -320,12 +319,6 @@ internal static class ConfigurationMaintenance
             var prepared = Path.Combine(scratch, "clean");
             Directory.CreateDirectory(prepared);
             new UiSettingsStore(prepared).Save(new UiSettings());
-            var combined = Path.Combine(prepared, "print-tracking");
-            if (!clearTracking)
-            {
-                Directory.CreateDirectory(combined);
-                foreach (var root in roots) MergeTracking(root, combined);
-            }
 
             var profile = CloudConnectionStore.Load();
             if (profile.Provider.Length == 0 &&
@@ -346,9 +339,9 @@ internal static class ConfigurationMaintenance
                     var stage = Path.Combine(scratch, "previous");
                     if (!clearTracking)
                     {
-                        CloudConfigurationArchive.ReadVerified(previous, stage, validateConfiguration: false);
-                        MergeTracking(stage, combined);
-                        CopyChecked(previous, Path.Combine(backup, "remote", "configuration.zip"));
+                        var manifest = CloudConfigurationArchive.ReadVerified(previous, stage, validateConfiguration: false);
+                        // Preserve the exact verified configuration bytes, not legacy tracking.
+                        CloudConfigurationArchive.BackupVerifiedConfiguration(stage, Path.Combine(backup, "remote", "configuration.zip"), manifest);
                     }
                 }
                 // Seal the complete snapshot BEFORE replacing any remote object.
@@ -379,24 +372,8 @@ internal static class ConfigurationMaintenance
                     system: Path.GetFullPath(root).Equals(Path.GetFullPath(SettingsLocation.AppDataRoot),
                         StringComparison.OrdinalIgnoreCase));
             Directory.CreateDirectory(SettingsLocation.AppDataRoot);
-            if (!clearTracking && Directory.Exists(combined) &&
-                Directory.EnumerateFileSystemEntries(combined).Any())
-            {
-                var restored = Path.Combine(SettingsLocation.AppDataRoot, "print-tracking");
-                Directory.CreateDirectory(restored);
-                foreach (var src in Directory.EnumerateFiles(combined, "*", SearchOption.TopDirectoryOnly))
-                {
-                    var dest = Path.Combine(restored, Path.GetFileName(src));
-                    if (File.Exists(dest))
-                    {
-                        if (!CryptographicOperations.FixedTimeEquals(
-                                SHA256.HashData(File.ReadAllBytes(src)),
-                                SHA256.HashData(File.ReadAllBytes(dest))))
-                            throw new IOException("Conflicting print-tracking files; original directory remains intact.");
-                    }
-                    else CopyChecked(src, dest);
-                }
-            }
+            // Legacy import files remain in their original roots unless explicitly deleted.
+            // Never merge them back into the active storage during a settings reset.
             SettingsLocation.Activate(ConfigurationStorage.AppData);
             new UiSettingsStore().Save(new UiSettings());
             Directory.Delete(scratch, recursive: true);

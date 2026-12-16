@@ -14,8 +14,8 @@ internal static class KpcMetadataCommitTests
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or CryptographicException or System.Text.Json.JsonException) { return; }
         throw new InvalidDataException("KPC metadata commit: invalid operation accepted.");
     }
-    // Only constructed in this synthetic isolated test directory. No production
-    // implementation and no implication that checking a path proves exclusion.
+    // Synthetic policy with explicit denial/withdrawal injection. The default
+    // production optimistic policy is tested separately.
     private sealed class FixtureAccess(string directory) : IKpcQualifiedOfflineAccess
     {
         internal bool Enabled = true;
@@ -75,6 +75,7 @@ internal static class KpcMetadataCommitTests
             KpcPendingDelta Ordinary(KpcMetadataState state, Guid id) => KpcPendingChanges.Create(source, state,
                 KpcMetadataMutations.Ordinary(state, Guid.NewGuid(), [new(id, true, 1, [1], 1, true, null, KpcPrintEvidence.Confirmed)]),
                 KpcMetadataCommit.ReadFresh(source, key, root, token).FileHash, KpcPendingPhase.Ready);
+            Case("output result projection", () => KpcOutputTrackingTests.Run(dir, token));
             Case("read-only absent invalid and unknown", () =>
             {
                 Check(KpcMetadataRead.Capture(root, []).State is null && !KpcMetadataRead.Capture(root, []).Unavailable, "absent distinct");
@@ -182,6 +183,12 @@ internal static class KpcMetadataCommitTests
                 pending.Save(uncertain, KpcPendingPhase.Reserved);
                 Check(Run(uncertain, access).Status == KpcCommitStatus.Deferred, "uncertain never committed");
                 pending.Save(initial, KpcPendingPhase.Uncertain);
+                Reject(() => pending.Save(initial, KpcPendingPhase.Ready));
+                Reject(() => pending.Save(initial with { PreparedFileHash = "invalid" }, KpcPendingPhase.Ready));
+                var pinned = initial with { PreparedFileHash = Convert.ToHexString(before.FileHash) };
+                Reject(() => pending.Save(pinned with { Records = [pinned.Records[0] with { After = pinned.Records[0].After! with { RecordId = Guid.NewGuid() } }] }, KpcPendingPhase.Ready));
+                pending.Save(pinned, KpcPendingPhase.Ready);
+                Check(pending.Read(source)?.PreparedFileHash == pinned.PreparedFileHash, "only prior fingerprint may be pinned");
                 string file = Directory.GetFiles(Path.Combine(dir, "pending"), "*.pending").Single();
                 byte[] bytes = File.ReadAllBytes(file); var corrupted = bytes.ToArray(); corrupted[^1] ^= 1;
                 File.WriteAllBytes(file, corrupted); Reject(() => pending.Read(source)); File.WriteAllBytes(file, bytes);
@@ -233,7 +240,8 @@ internal static class KpcMetadataCommitTests
                 var d = Ordinary(current, entry); pending.Save(d);
                 var beforeCrash = KpcMetadataCommit.ReadFresh(source, key, root, token);
                 bool interrupted = false;
-                var failed = Run(d, access, step => { if (step == KpcCommitStep.AfterReplace) { interrupted = true; throw new IOException("synthetic interruption"); } });
+                var failed = KpcMetadataCommit.CommitStored(source, backup, key, pending, access, token,
+                    step => { if (step == KpcCommitStep.AfterReplace) { interrupted = true; throw new IOException("synthetic interruption"); } });
                 Check(interrupted && failed.Status == KpcCommitStatus.Uncertain, "fault reached after replacement: " + failed.Status + "/" + failed.Diagnostic);
                 string inflight = backup + ".inflight";
                 Check(pending.Read(source)?.Commit == d.Commit && File.Exists(inflight), "recovery material retained");
@@ -267,17 +275,60 @@ internal static class KpcMetadataCommitTests
                 Check(second.Status == KpcCommitStatus.Verified, "second replay: " + second.Status + "/" + second.Diagnostic); Unchanged(afterCrash.FileHash);
                 Check(pending.Read(source) is null, "verified replay removes pending");
             });
-            Case("external change before replacement is detected", () =>
+            Case("one fresh retry merges compatible external change", () =>
             {
                 var d = Ordinary(current, entry); string external = Path.Combine(dir, "external.kdbx");
                 var otherDelta = Ordinary(current, other); var fresh = KpcMetadataCommit.ReadFresh(source, key, root, token);
                 var otherState = KpcPendingChanges.Reconcile(otherDelta, source, root, current, fresh.FileHash, out _);
                 KpcMetadataStateCandidate.Prepare(source, external, key, root, fresh.Encoded, otherState, token);
                 var hash = SHA256.HashData(File.ReadAllBytes(external));
-                var result = Run(d, access, step => { if (step == KpcCommitStep.BeforeReplace) File.Copy(external, source, true); });
-                Check(result.Status == KpcCommitStatus.Conflict, "source fingerprint conflict"); Unchanged(hash);
-                result = Run(d, access); Check(result.Status == KpcCommitStatus.Verified && result.State is not null, "fresh compatible retry");
+                int attempts = 0; pending.Save(d);
+                var result = KpcMetadataCommit.CommitStored(source, backup, key, pending, KpcMetadataCommit.LocalAccess, token,
+                    step => { if (step == KpcCommitStep.BeforeReplace && ++attempts == 1) File.Copy(external, source, true); });
+                Check(attempts == 2 && result.Status == KpcCommitStatus.Verified && result.State is not null, "fresh compatible retry: " + result.Diagnostic);
+                Check(pending.Read(source) is null && SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(hash), "newest external bytes backed up");
                 current = result.State!; Check(current.Records.Single(r => r.EntryUuid == entry).Ordinary?.Count == 2 && current.Records.Single(r => r.EntryUuid == other).Ordinary?.Count == 1, "compatible changes preserved");
+            });
+            Case("two source changes defer without a third attempt", () =>
+            {
+                var d = Ordinary(current, entry);
+                var original = KpcMetadataCommit.ReadFresh(source, key, root, token);
+                string a = Path.Combine(dir, "external-a.kdbx"), b = Path.Combine(dir, "external-b.kdbx");
+                var nextA = KpcMetadataMutations.Ordinary(current, Guid.NewGuid(), [new(other, true, 1, [1], 2, true, null, KpcPrintEvidence.Confirmed)]);
+                var nextB = KpcMetadataMutations.Ordinary(current, Guid.NewGuid(), [new(other, true, 1, [1], 3, true, null, KpcPrintEvidence.Confirmed)]);
+                KpcMetadataStateCandidate.Prepare(source, a, key, root, original.Encoded, nextA, token);
+                KpcMetadataStateCandidate.Prepare(source, b, key, root, original.Encoded, nextB, token);
+                pending.Save(d); int attempts = 0;
+                var result = KpcMetadataCommit.CommitStored(source, backup, key, pending, KpcMetadataCommit.LocalAccess, token,
+                    step => { if (step == KpcCommitStep.BeforeReplace) File.Copy(++attempts == 1 ? a : b, source, true); });
+                Check(attempts == 2 && result.Status == KpcCommitStatus.Deferred, "bounded retry: " + result.Diagnostic);
+                Unchanged(SHA256.HashData(File.ReadAllBytes(b)));
+                Check(pending.Read(source)?.Commit == d.Commit && !File.Exists(backup + ".inflight"), "durable pending retained");
+                result = KpcMetadataCommit.CommitStored(source, backup, key, pending, KpcMetadataCommit.LocalAccess, token);
+                Check(result.Status == KpcCommitStatus.Verified && result.State is not null, "later retry: " + result.Diagnostic);
+                current = result.State!;
+                Check(current.Records.Single(r => r.EntryUuid == entry).Ordinary?.Count == 3 && pending.Read(source) is null, "exactly once");
+            });
+            Case("late race keeps exact external backup and blocks automatic replay", () =>
+            {
+                var d = Ordinary(current, entry);
+                var original = KpcMetadataCommit.ReadFresh(source, key, root, token);
+                string external = Path.Combine(dir, "late-external.kdbx");
+                var lateState = KpcMetadataMutations.Ordinary(current, Guid.NewGuid(), [new(other, true, 1, [1], 4, true, null, KpcPrintEvidence.Confirmed)]);
+                KpcMetadataStateCandidate.Prepare(source, external, key, root, original.Encoded, lateState, token);
+                var hash = SHA256.HashData(File.ReadAllBytes(external));
+                var oldBackup = SHA256.HashData(File.ReadAllBytes(backup));
+                pending.Save(d);
+                var result = KpcMetadataCommit.CommitStored(source, backup, key, pending, KpcMetadataCommit.LocalAccess, token,
+                    step => { if (step == KpcCommitStep.Replacing) File.Copy(external, source, true); });
+                Check(result.Status == KpcCommitStatus.Uncertain && result.Diagnostic == "replace.prior-fingerprint-mismatch", "late race detected: " + result.Diagnostic);
+                Check(pending.Read(source)?.PreparedFileHash == Convert.ToHexString(original.FileHash), "durable expected prior");
+                Check(SHA256.HashData(File.ReadAllBytes(backup + ".inflight")).SequenceEqual(hash), "external bytes preserved exactly");
+                Check(SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(oldBackup), "previous backup retained");
+                var after = KpcMetadataCommit.ReadFresh(source, key, root, token);
+                result = KpcMetadataCommit.CommitStored(source, backup, key, pending, KpcMetadataCommit.LocalAccess, token);
+                Check(result.Status == KpcCommitStatus.Uncertain && result.Diagnostic == "replay.prior-fingerprint-mismatch" && pending.Read(source)?.Commit == d.Commit, "no blind replay");
+                Unchanged(after.FileHash);
             });
             AccessSessionCases(dir, log, token);
             return string.Join("\n", log);
@@ -304,7 +355,6 @@ internal static class KpcMetadataCommitTests
             db.SaveAs(source, token);
         }
         var pending = new KpcPendingStore(Path.Combine(dir, "pending"));
-        var access = new FixtureAccess(dir);
         KpcFreshMetadata Fresh(string path)
         {
             using var key = reader.CreateCompositeKey(credentials with { Path = path }, null, out _);
@@ -325,8 +375,8 @@ internal static class KpcMetadataCommitTests
         }
         byte[] initialHash = SHA256.HashData(File.ReadAllBytes(source));
         var binding = Bind(source);
-        var unqualified = new KpcMetadataAccessSession(binding, pending, backup);
-        var qualified = new KpcMetadataAccessSession(binding, pending, backup, access);
+        var unqualified = new KpcMetadataAccessSession(binding, pending, backup, null);
+        var qualified = new KpcMetadataAccessSession(binding, pending, backup);
         void Unchanged(byte[] hash) => Check(SHA256.HashData(File.ReadAllBytes(source)).SequenceEqual(hash), "access session preserves source bytes");
         Case("read binding is not a write or reservation", () =>
         {
@@ -388,24 +438,26 @@ internal static class KpcMetadataCommitTests
             var lockedBinding = Bind(lockedSource);
             var lockedStore = new KpcPendingStore(Path.Combine(lockedDir, "pending"));
             var lockedCredentials = credentials with { Path = lockedSource };
-            var staged = new KpcMetadataAccessSession(lockedBinding, lockedStore, lockedBackup);
+            var staged = new KpcMetadataAccessSession(lockedBinding, lockedStore, lockedBackup, null);
             Check(staged.EnsureIdentity(lockedCredentials, [entry], reader, token).Status == KpcCommitStatus.Deferred && lockedStore.Read(lockedSource) is not null, "isolated pending");
-            var lockedSession = new KpcMetadataAccessSession(lockedBinding, lockedStore, lockedBackup, new FixtureAccess(lockedDir));
+            var lockedSession = new KpcMetadataAccessSession(lockedBinding, lockedStore, lockedBackup);
             using (var held = new FileStream(lockedSource, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 var result = lockedSession.RetryIdentity(lockedCredentials, reader, token);
                 Check(result.Status != KpcCommitStatus.Verified && result.State is null, "no commit under delete denial");
             }
             Check(lockedStore.Read(lockedSource) is not null && SHA256.HashData(File.ReadAllBytes(lockedSource)).SequenceEqual(initialHash), "locked retry retains pending and source");
+            var unlocked = lockedSession.RetryIdentity(lockedCredentials, reader, token);
+            Check(unlocked.Status == KpcCommitStatus.Verified && lockedStore.Read(lockedSource) is null, "retry after reader closes: " + unlocked.Diagnostic);
             Unchanged(initialHash);
         });
-        Case("qualified retry persists exact staged IDs and reopens them", () =>
+        Case("default local policy persists exact staged IDs and reopens them", () =>
         {
             var result = qualified.RetryIdentity(credentials, reader, token);
             Check(result.Status == KpcCommitStatus.Verified && result.State is not null, "identity retry: " + result.Status + "/" + result.Diagnostic);
             Check(result.State!.DatabaseId == databaseId && result.State.Records.Single().RecordId == durableId, "same staged IDs");
             Check(pending.Read(source) is null && SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(initialHash), "verified backup and slot cleanup");
-            var reopened = Bind(source); var restored = new KpcMetadataAccessSession(reopened, pending, backup);
+            var reopened = Bind(source); var restored = new KpcMetadataAccessSession(reopened, pending, backup, null);
             var hash = Fresh(source).FileHash;
             result = restored.EnsureIdentity(credentials, [entry], reader, token);
             Check(result.Status == KpcCommitStatus.Verified && result.State?.DatabaseId == databaseId && result.State.Records.Single().RecordId == durableId, "existing identity read without write qualification");
