@@ -715,7 +715,8 @@ public static class CardSkiaRenderer
             new SKRect(0,band,band,h-band),new SKRect(w-band,band,w,h-band)})
             hits.Add(new("general","frame",rect));
     }
-    private static void DrawBack(ICardCanvas c,int w,int h,CardAppearance a,CardPart front,List<PreviewHitRegion>? hits=null)
+    internal static void DrawBack(ICardCanvas c,int w,int h,CardAppearance a,CardPart front,List<PreviewHitRegion>? hits=null,
+        bool suppressIcon=false,DateTime? archiveModificationDate=null,string? authOverride=null)
     {
         float PxMm(double mm)=>(float)(mm*PixelsPerMillimetre);
         var ink=Color(a.InkColor,new SKColor(36,43,52));
@@ -725,7 +726,7 @@ public static class CardSkiaRenderer
         var rule=new SKColor(119,119,119);
         var artRule=CardPalette.Resolve(a,a.BackRulesColor,rule);
         float safeTop=a.EmptyBackShowHeader
-            ? PxMm(CardHeaderLayout.Measure(a,front.Record).DecorationBottom+5)
+            ? PxMm(CardHeaderLayout.Measure(a,front.Record,authOverride,suppressIcon).DecorationBottom+5)
             : PxMm(9);
         float safeBottom=a.EmptyBackShowFooter ? h-PxMm(a.FooterBottomInsetMm+a.FooterHeightMm+5) : h-PxMm(9);
         // The header and footer take priority; do not paint art over them when
@@ -810,12 +811,12 @@ public static class CardSkiaRenderer
         }
         if(a.EmptyBackShowHeader)
         {
-            DrawHeader(c,w,h,a,front,ink,muted,accent,rule);
-            if(hits is not null) AddHeaderHits(hits,a,front,w);
+            DrawHeader(c,w,h,a,front,ink,muted,accent,rule,authOverride,suppressIcon);
+            if(hits is not null) AddHeaderHits(hits,a,front,w,authOverride,suppressIcon);
         }
         if(a.EmptyBackShowFooter)
         {
-            DrawFooter(c,w,h,a,front,hits);
+            DrawFooter(c,w,h,a,front,hits,archiveModificationDate);
         }
         if(a.EmptyBackShowFrame)
         {

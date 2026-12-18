@@ -8,17 +8,25 @@ namespace KeePassXCCardPrint.Rendering;
 internal static class KpcArchiveDataRenderer
 {
     private const float Scale=CardSkiaRenderer.PixelsPerMillimetre;
-    internal static void Draw(ICardCanvas canvas,KpcPrintedSide side,CardAppearance a,bool reverse,List<PreviewHitRegion>? hits=null)
+
+    // The DATA face is the sole authority for the visible heading, physical ID
+    // and record-local fragment number. Never use the card-list/sheet cursor or
+    // the opposite face (which may describe another entry).
+    internal static CardPart PresentationPart(KpcPrintedSide side)
     {
-        // Use exactly the same header/footer/frame/background rendering as ordinary cards.
-        // The footer uses the physical Card ID instead of the KDBX entry UUID.
         var heading=side.HeaderRecord;
         var record=new VaultRecord{Uuid=side.CardId,Title=side.Label,
             Group=side.Anonymized?"":heading?.Group??"",IconId=side.Anonymized?0:heading?.IconId??0,
             CustomIconPng=side.Anonymized?null:heading?.CustomIconPng};
-        var part=new CardPart(record,[],side.Header.Index+1,side.Header.Count);
+        return new CardPart(record,[],side.Header.Index+1,side.Header.Count);
+    }
+
+    internal static void Draw(ICardCanvas canvas,KpcPrintedSide side,CardAppearance a,bool reverse,List<PreviewHitRegion>? hits=null)
+    {
+        // Shared header/footer/frame/background, with data from this face only.
+        var part=PresentationPart(side);
         double padding=ArchiveTemplateStyle.Padding(a);
-        double header=ArchiveTemplateStyle.HeaderMm(a,record,side.Anonymized),footer=ArchiveTemplateStyle.FooterMm(a);
+        double header=ArchiveTemplateStyle.HeaderMm(a,part.Record,side.Anonymized),footer=ArchiveTemplateStyle.FooterMm(a);
         double qrMm=side.QrSideMm,row=ArchiveTemplateStyle.RowMm(a),captionBlock=ArchiveTemplateStyle.CaptionBlockMm(a);
         KpcLimits.Require(qrMm<=a.WidthMm-2*padding+1e-8 && qrMm<=a.HeightMm-header-footer-captionBlock+1e-8 &&
             qrMm/side.ModuleCount+1e-10>=side.MinModuleMm && side.Captions.Length<=ArchiveTemplateStyle.OptionalRows(a),KpcError.Limit);

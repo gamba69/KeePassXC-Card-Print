@@ -39,6 +39,8 @@ public sealed partial class ShellViewModel
     private bool _previewUpdating;
     private bool _previewShowSheet;
     private IReadOnlyList<CardPrintSheet> _previewSheets=[];
+    // The exact immutable archive card array used by the committed layout.
+    private IReadOnlyList<PhysicalCard>? _previewArchiveCards;
     private int _previewSheetIndex;
     private double _previewZoomPercent=100;
     private double _previewDisplayWidth=410;
@@ -346,7 +348,7 @@ public sealed partial class ShellViewModel
     // Export and printing are the same sensitive operation: neither may start
     // without an open KDBX, at least one selected record, and a current layout.
     // Do not rely solely on a stale preview scene when a vault is closing/loading.
-    public bool PrintReady => (IsOrdinaryPrintMode || (HasCurrentArchiveJob && !ArchiveBuildActive)) && _snapshot is not null && !Busy && _selectedCount>0 &&
+    public bool PrintReady => (IsOrdinaryPrintMode || (HasCurrentArchiveJob && !ArchiveBuildActive && HasCurrentArchivePreviewLayout)) && _snapshot is not null && !Busy && _selectedCount>0 &&
         !TemplatePreviewForced && _hasPrintSelection && _previewSheets.Count>0 && !_previewExporting &&
         _previewCommittedRevision==_previewRevision && !_appearanceBuildQueued && !_previewTimer.IsEnabled;
     public bool PreviewEmpty => ShowOrdinaryPrintPreview && PreviewScene is null && !PreviewUpdating &&
@@ -865,6 +867,7 @@ public sealed partial class ShellViewModel
         _previewCache.Clear();
         _cardParts.Clear();
         _previewSheets=[];
+        _previewArchiveCards=null;
         _cardIndex=0;
         _previewSheetIndex=0;
         _backSide=false;
@@ -1007,6 +1010,11 @@ public sealed partial class ShellViewModel
         if(!EnsureAutomaticArchivePlan())return;
         if (_appearanceBuildRunning) { _appearanceBuildQueued=true; Changed(nameof(PrintReady)); return; }
         _appearanceBuildRunning=true;
+        // Each actual rebuild owns a fresh generation, even when the debounce
+        // timer was restarted by a queued rebuild rather than ScheduleCardPreview.
+        // Capture it before yielding to the UI while making record snapshots.
+        long cacheEpoch=Interlocked.Increment(ref _previewCacheEpoch);
+        _previewCache.Clear();
         var source=StartPreviewTask(out long revision);
         var token=source.Token;
         try
@@ -1033,7 +1041,10 @@ public sealed partial class ShellViewModel
                 }
             }
             var knownIds=VaultRecords.Select(r=>new VaultRecord{Uuid=r.Uuid}).ToArray();
-            var anchor=_cardParts.Count>_cardIndex ? _cardParts[_cardIndex].Front : null;
+            var currentCard=_cardParts.Count>_cardIndex ? _cardParts[_cardIndex] : null;
+            var anchor=currentCard?.Front;
+            var archiveAnchor=currentCard is { IsArchive:true }
+                ? (_backSide ? currentCard.Continuation??currentCard.Front : currentCard.Front) : null;
             Guid uuid=anchor?.Record.Uuid ?? (selected.Length>0 ? selected[0].Uuid : Guid.Empty);
             int part=anchor?.Number ?? 1,oldIndex=_cardIndex;
             int oldSheet=_previewSheetIndex;
@@ -1042,7 +1053,6 @@ public sealed partial class ShellViewModel
             var paper=PaperGeometry.Resolve(_settings.PaperFormat,_settings.PrintLandscape);
             bool shortEdge=_settings.PrintShortEdgeFlip;
             int startSlot=_settings.PrintStartSlot-1;
-            long cacheEpoch=_previewCacheEpoch;
             var result=await Task.Run(async () =>
             {
                 await _previewRenderGate.WaitAsync(token).ConfigureAwait(false);
@@ -1060,18 +1070,22 @@ public sealed partial class ShellViewModel
                         sheets=[];
                     }
                     int index=FindCardAnchor(parts,uuid,part,oldIndex);
+                    bool resolvedBack=backSide;
+                    if(archiveAnchor is not null && CardPreviewNavigation.FindArchiveFace(parts,archiveAnchor.Record.Uuid,
+                        archiveAnchor.Number,appearance.DuplexEnabled) is { } face)
+                    { index=face.Card;resolvedBack=face.Back; }
                     int page=Math.Clamp(oldSheet,0,Math.Max(0,sheets.Count-1));
-                    if(sheetMode && parts.Count>0)
+                    if(parts.Count>0 && sheets.Count>0)
                     {
-                        // Preserve the same physical entry across changes in pagination.
-                        var matching=sheets.Select((s,i)=>(s,i))
-                            .FirstOrDefault(t=>t.s.Slots.Any(x=>x.CardIndex==index) &&
-                                t.s.Reverse==backSide);
-                        page=matching.s is null ? page : matching.i;
+                        // Keep the sheet cursor on the same actual face, including
+                        // when changing from card view to sheet view after repacking.
+                        var position=CardPreviewNavigation.Resolve(new(index,resolvedBack,sheetMode,page),parts.Count,
+                            appearance.DuplexEnabled,sheets);
+                        page=position.Page;
                     }
                     var scene=RecordCurrent(parts,sheets,appearance,sheetMode,index,page,
-                        backSide,token,cacheEpoch);
-                    return new PreviewBuildResult(parts,sheets,index,page,backSide,hasPrintSelection,scene);
+                        resolvedBack,token,cacheEpoch);
+                    return new PreviewBuildResult(parts,sheets,index,page,resolvedBack,hasPrintSelection,scene);
                 }
                 finally { _previewRenderGate.Release(); }
             },token);
@@ -1083,6 +1097,7 @@ public sealed partial class ShellViewModel
             _cardParts.Clear();
             _cardParts.AddRange(result.Cards);
             _previewSheets=result.Sheets;
+            _previewArchiveCards=prepared;
             _cardIndex=result.CardIndex;
             _previewSheetIndex=result.SheetIndex;
             _backSide=result.BackSide;
@@ -1182,7 +1197,11 @@ public sealed partial class ShellViewModel
     private void QueueAdjacentPrefetch()
     {
         _prefetchCancellation?.Cancel();
-        if(_cardParts.Count==0)return;
+        // A completed older rebuild can still have a newer one queued. Its
+        // adjacent frames must not populate the newer layout's cache.
+        if(_cardParts.Count==0 || _appearanceBuildQueued || _previewTimer.IsEnabled ||
+            _previewCommittedRevision!=_previewRevision ||
+            (ShowArchivePrintSettings && !HasCurrentArchivePreviewLayout))return;
         var source=new CancellationTokenSource();
         _prefetchCancellation=source;
         var token=source.Token;

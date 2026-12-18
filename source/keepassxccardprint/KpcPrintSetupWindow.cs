@@ -34,7 +34,8 @@ internal sealed class KpcPrintSetupWindow : Window
         foreach(var name in names.Where(n=>defaultNames.Contains(n,StringComparer.Ordinal)))fields.SelectedItems?.Add(name);
         if(defaultNames.Any(n=>!names.Contains(n,StringComparer.Ordinal)))
             fieldHint.Text += " " + L("Часть имён из шаблона отсутствует в выбранных записях.","Частина імен із шаблону відсутня у вибраних записах.","Some template names are absent from the selected entries.");
-        var attachment=Check(L("Вложения","Вкладення","Attachments"),defaults.ArchiveAttachments);var history=Check(L("История редакций","Історія редакцій","Entry history"),defaults.ArchiveHistory);var icons=Check(L("Пользовательские иконки","Користувацькі іконки","Custom icons"),defaults.ArchiveCustomIcons);
+        var attachment=Check(L("Вложения","Вкладення","Attachments"),defaults.ArchiveAttachments);var history=Check(L("История редакций","Історія редакцій","Entry history"),defaults.ArchiveHistory);var icons=Check(L("Пользовательские иконки в QR","Користувацькі іконки в QR","Custom icons in QR"),defaults.ArchiveCustomIcons);
+        ToolTip.SetTip(icons,ArchiveTemplateStyle.Help("archive_custom_icons",language));
         body.Children.Add(attachment);body.Children.Add(history);body.Children.Add(icons);
         var duplex=Check(L("Двусторонняя печать","Двосторонній друк","Duplex printing"),defaults.DuplexEnabled);
         var one=Check(L("Одна запись на физической карточке","Один запис на фізичній картці","One record per physical card"),defaults.ArchiveOneRecord);
@@ -61,7 +62,7 @@ internal sealed class KpcPrintSetupWindow : Window
             L("Без шифрования QR содержит открытые секреты. QR-профиль предварительный; сначала проверьте печать и сканирование.","Без шифрування QR містить відкриті секрети. QR-профіль попередній; спочатку перевірте друк і сканування.","Unencrypted QR codes contain readable secrets. QR profile is provisional; test printing and scanning first."));warning.Classes.Add("hint");body.Children.Add(warning);
         var captionWarning=Text(L("Шифрование QR не скрывает открытые подписи. Обезличивание скрывает название и дополнительные данные на архивных карточках.","Шифрування QR не приховує відкриті підписи. Знеособлення приховує назву й додаткові дані на архівних картках.","QR encryption does not hide visible captions. Anonymization hides entry titles and additional data on archive cards."));
         captionWarning.Classes.Add("hint");body.Children.Add(captionWarning);
-        var storageHint=Text(L("Изменения состава в этом задании, пароль восстановления и идентификаторы не сохраняются в настройках.","Зміни складу в цьому завданні, пароль відновлення та ідентифікатори не зберігаються в налаштуваннях.","Job-specific changes to contents, recovery password and identifiers are not stored in settings."));
+        var storageHint=Text(L("Изменённые параметры печати запоминаются. Пароль восстановления и идентификаторы не сохраняются; для шифрования после открытия базы снова потребуется пароль.","Змінені параметри друку запам’ятовуються. Пароль відновлення та ідентифікатори не зберігаються; для шифрування після відкриття бази знову потрібен пароль.","Changed print settings are remembered. Recovery passwords and identifiers are not saved; encryption requires the password again after opening a vault."));
         storageHint.Classes.Add("hint");body.Children.Add(storageHint);
         var notice=Text("");notice.Classes.Add("hint");body.Children.Add(notice);
         start.Click+=(_,_)=>
@@ -71,6 +72,7 @@ internal sealed class KpcPrintSetupWindow : Window
             var chosen=(fields.SelectedItems?.OfType<string>()??[])
                 .Concat(defaultNames.Where(n=>!names.Contains(n,StringComparer.Ordinal))).Distinct(StringComparer.Ordinal).ToArray();
             if(scope.SelectedIndex==2&&chosen.Length==0){notice.Text=L("Выберите поля.","Виберіть поля.","Select fields.");return;}
+            if(!ArchivePrintPreferences.ValidFields(chosen)){notice.Text=L("Слишком большой список имён полей для сохранения настроек.","Занадто великий список імен полів для збереження налаштувань.","Field-name list is too large to save in preferences.");return;}
             var flags=(attachment.IsChecked==true?KpcSelectionFlags.Attachments:KpcSelectionFlags.None)|
                 (history.IsChecked==true?KpcSelectionFlags.History:KpcSelectionFlags.None)|(icons.IsChecked==true?KpcSelectionFlags.CustomIcons:KpcSelectionFlags.None);
             var result=new KpcPrintSetupResult(new(duplex.IsChecked==true,one.IsChecked==true,anon.IsChecked==true,enc,qrSize,(KpcSelectionMode)scope.SelectedIndex,flags,chosen),NeedsPassword()?pw.Text:null);

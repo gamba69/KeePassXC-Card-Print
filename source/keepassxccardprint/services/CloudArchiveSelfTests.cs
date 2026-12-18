@@ -270,6 +270,8 @@ public static class CloudArchiveSelfTests
             Assert(CloudTransferPresentation.Percent(unknownLength) is null,
                 "unknown content length is indeterminate");
             log.AppendLine("[PASS] Transport bytes, phase filtering and Proton progress presentation");
+            CloudDiagnosticProgress.SelfTest(Assert);
+            log.AppendLine("[PASS] Correlated diagnostic updates, retained steps and operation statistics");
             var uploadDecision = KeePassXCCardPrint.StorageSwitchDialog.Describe("ru",
                 ConfigurationStorage.AppData, ConfigurationStorage.Cloud,
                 "machine-config", "local-cloud-cache", "Google Drive / KeePassXC-Card-Print/configuration.zip",

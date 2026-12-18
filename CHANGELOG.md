@@ -1,5 +1,25 @@
 # Changelog
 
+## [13.0.8] - 2026-12-18
+
+- Preserve the DATA card-type badge on decorative archive reverses. Use the same header measurement, drawing and hit regions; honor the template badge and header visibility settings without creating another QR fragment.
+
+## [13.0.7] - 2026-12-18
+
+- Render archive backs without DATA using the shared empty-reverse design, including safe physical card identity and optional header/footer, while honoring explicit blank backs and anonymization. Expose shared reverse design settings in the archive template editor. Persist explicitly changed archive print preferences across vaults and restarts, without storing credentials, derived keys or archive payloads. Add rendering and settings round-trip regression coverage.
+
+## [13.0.6] - 2026-12-18
+
+- Decouple printed custom icons from optional binary archive contents. Preserve the active archive entry and face when repartitioning or changing duplex layout, report the actual duplex mode, and cover icon exclusion and both DATA faces with regression checks.
+
+## [13.0.5] - 2026-12-18
+
+- Bind archive preview scenes and counters to the current physical layout, isolate cache generations across queued rebuilds, and render the heading, physical card identity and record-local fragment numbering from the actual DATA face. Omit the database root from visible archive group paths without changing recovery metadata. Add multi-record and duplex regression checks.
+
+## [13.0.4] - 2026-12-18
+
+- Integrate CloudTransport 2.1 operation updates into cloud activity and add cancellable read-only connection diagnostics with retained step results and per-operation statistics. Keep write verification and destination approval separate. Restore idle status after cancelled verification/authentication; preserve uncertain-write handling. Extend regression coverage.
+
 ## [13.0.3] - 2026-12-18
 
 - Remove the obsolete preview toolbar docking setting entirely, preserving automatic docking and the existing first-release configuration guard. Verify that unknown settings are ignored on load and omitted on save.

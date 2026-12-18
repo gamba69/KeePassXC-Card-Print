@@ -70,7 +70,9 @@ public sealed partial class ShellViewModel
         if(TemplatePreviewForced)return "";
         const string unknown="—";
         string cards=PrintModeText("PrintCountCards"), sheets=PrintModeText("PrintCountSheets");
-        if(ShowArchivePrintSettings && !HasCurrentArchiveJob)return $"{cards}: {unknown} · {sheets}: {unknown}";
+        // A new archive plan can be ready before its card/sheet layout is rendered.
+        // Do not show totals from a previous standard, mixed or archive job.
+        if(ShowArchivePrintSettings && !HasCurrentArchivePreviewLayout)return $"{cards}: {unknown} · {sheets}: {unknown}";
         // A physical duplex sheet has exactly one front and one reverse page.
         // Keep navigation position, but count the physical sheets only once.
         int sheetCount=_previewSheets.Count(s=>!s.Reverse);

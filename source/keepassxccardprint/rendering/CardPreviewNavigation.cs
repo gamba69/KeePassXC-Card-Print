@@ -8,6 +8,30 @@ internal readonly record struct CardPreviewPosition(int Card,bool Back,bool Shee
 
 internal static class CardPreviewNavigation
 {
+    // Archive parts identify a record and fragment independently of the physical
+    // card index. Repartitioning may move a fragment from the front to the back
+    // or vice versa. Preserve that record (nearest remaining fragment if needed).
+    internal static CardPreviewPosition? FindArchiveFace(IReadOnlyList<PhysicalCard> cards,Guid recordId,int fragment,bool duplex)
+    {
+        CardPreviewPosition? best=null;
+        int distance=int.MaxValue;
+        for(int i=0;i<cards.Count;i++)
+        {
+            var card=cards[i];
+            if(!card.IsArchive)continue;
+            void Consider(CardPart part,bool back)
+            {
+                if(part.Record.Uuid!=recordId)return;
+                int delta=Math.Abs(part.Number-fragment);
+                if(delta<distance){distance=delta;best=new CardPreviewPosition(i,back,false);}
+            }
+            Consider(card.Front,false);
+            if(duplex && card.Continuation is { } reverse)Consider(reverse,true);
+            if(distance==0)break;
+        }
+        return best;
+    }
+
     internal static CardPreviewPosition Resolve(CardPreviewPosition requested,int cardCount,bool duplex,IReadOnlyList<CardPrintSheet> sheets)
     {
         if(cardCount==0)return default;

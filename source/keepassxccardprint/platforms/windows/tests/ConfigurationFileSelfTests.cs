@@ -89,6 +89,28 @@ internal static class ConfigurationFileSelfTests
                 check(!saved.RootElement.TryGetProperty("PreviewToolbarDock", out _) &&
                       saved.RootElement.GetProperty("Theme").GetString() == "dark",
                     "removed toolbar setting is omitted on save without losing current settings");
+            var appearance=new CardAppearance{ArchiveCustomIcons=true,ArchiveHistory=true,DuplexEnabled=true};
+            var overrides=new ArchivePrintOverrides();
+            var chosen=overrides.Resolve(appearance) with
+            {
+                Flags=KeePassXCCardPrint.Archive.KpcSelectionFlags.None,
+                Mode=KeePassXCCardPrint.Archive.KpcSelectionMode.SelectedFields,Fields=["Title","UserName"],
+                Duplex=false,OneRecordPerCard=true,Encrypted=true,Anonymize=true
+            };
+            overrides.Apply(appearance,chosen);
+            settings.ArchivePrint=overrides.Snapshot();
+            store.Save(settings);
+            var reopened=new ArchivePrintOverrides(store.LoadForCloud().ArchivePrint).Resolve(appearance);
+            check(ArchivePrintOverrides.Key(reopened)==ArchivePrintOverrides.Key(chosen),
+                "explicit archive print preferences survive settings reload including disabled history/icons and encryption mode");
+            appearance.ArchiveHistory=false;appearance.ArchiveCustomIcons=false;
+            overrides.Apply(appearance,chosen with { Flags=KeePassXCCardPrint.Archive.KpcSelectionFlags.History });
+            overrides.Apply(appearance,chosen);
+            settings.ArchivePrint=overrides.Snapshot();store.Save(settings);
+            appearance.ArchiveHistory=true;
+            check(new ArchivePrintOverrides(store.Load().ArchivePrint).Resolve(appearance).Flags==KeePassXCCardPrint.Archive.KpcSelectionFlags.None,
+                "explicitly disabled archive history remains disabled even after a template change");
+            check(CloudConfigurationArchive.Signature(root).Length==64,"cloud settings accept saved archive preferences");
             ConfigurationFile.WriteText(store.SettingsPath, "not-json");
             rejected = false;
             try { CloudConfigurationArchive.Signature(root); }

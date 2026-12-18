@@ -37,8 +37,11 @@ public sealed partial class ShellViewModel
     private bool HasCurrentArchiveJob => _preparedArchive is { } job && ReferenceEquals(job.Source,_snapshot) &&
         job.Mode==_settings.PrintRepresentationMode && job.InputKey==_archiveDesiredKey &&
         job.Entries.SequenceEqual(SelectedArchiveEntries());
+    private bool HasCurrentArchivePreviewLayout=>HasCurrentArchiveJob &&
+        ReferenceEquals(_previewArchiveCards,_preparedArchive?.Cards);
     private bool ArchivePlanPending=>ShowArchivePrintSettings && !HasCurrentArchiveJob;
-    private bool CanNavigateActualPreview=>!ArchivePlanPending && (!ShowArchivePrintSettings || _previewCommittedRevision==_previewRevision);
+    private bool CanNavigateActualPreview=>!ArchivePlanPending && (!ShowArchivePrintSettings ||
+        (HasCurrentArchivePreviewLayout && _previewCommittedRevision==_previewRevision));
     private bool RetainedArchiveFrame=>ShowArchivePrintSettings && _preparedArchive is not null && _previewScene is not null && !TemplatePreviewForced;
     private ArchivePreparationState ArchiveState => PrintRepresentation.ResolveArchivePreparationState(
         _archiveBuild is not null || _archiveKeyDerivation is not null, Busy, _snapshot is not null, _snapshot?.Archive is not null,
@@ -84,7 +87,9 @@ public sealed partial class ShellViewModel
         ArchivePreparationState.NoSelection=>PreviewPrerequisiteMessage(PrintPreviewPrerequisite.NoSelection),
         ArchivePreparationState.Building=>LArchive("Формирование архивных карточек…","Формування архівних карток…","Preparing archive cards…"),
         ArchivePreparationState.Ready when _preparedArchive is { } j=>
-            LArchive("Карточки: ","Картки: ","Cards: ")+j.Plan.Cards.Count+" "+LArchive("карточек","карток","cards")+" / "+j.Plan.SideCount+" "+LArchive("сторон","сторін","faces")+" · QR Q · "+QrDensityProfiles.Get(j.Plan.Profile.Density).Label(_settings.Language)+" · "+j.Plan.Profile.SideMm.ToString("0.##",CultureInfo.InvariantCulture)+" mm",
+            LArchive("Карточки: ","Картки: ","Cards: ")+j.Plan.Cards.Count+" "+LArchive("карточек","карток","cards")+" / "+j.Plan.SideCount+" "+LArchive("сторон","сторін","faces")+" · "+
+            (j.Plan.Duplex?LArchive("Двусторонняя печать","Двосторонній друк","Duplex printing")+" · "+LArchive("Оборотов с данными: ","Зворотів із даними: ","Data backs: ")+j.Plan.Cards.Count(c=>c.ArchiveBack is not null):LArchive("Односторонняя печать","Односторонній друк","Single-sided printing"))+
+            " · QR Q · "+QrDensityProfiles.Get(j.Plan.Profile.Density).Label(_settings.Language)+" · "+j.Plan.Profile.SideMm.ToString("0.##",CultureInfo.InvariantCulture)+" mm",
         ArchivePreparationState.Failed=>LArchive("Не удалось рассчитать карточки. Проверьте состав, геометрию и ограничения. ","Не вдалося розрахувати картки. Перевірте склад, геометрію та обмеження. ","Unable to calculate cards. Check contents, geometry and limits. ")+_archiveFailure,
         ArchivePreparationState.Cancelled=>LArchive("Формирование отменено.","Формування скасовано.","Preparation cancelled."),
         ArchivePreparationState.Exporting=>LArchive("Дождитесь завершения экспорта.","Дочекайтеся завершення експорту.","Wait for the export to finish."),
@@ -151,7 +156,7 @@ public sealed partial class ShellViewModel
     private void ReleaseArchiveForVaultClose()
     {
         InvalidateArchiveJob();
-        ResetArchiveProtection();_archiveOptions=new();
+        ResetArchiveProtection();_archiveOptions=new(_settings.ArchivePrint);
         if(_snapshot?.Archive is { } source && ReferenceEquals(source,_archiveBorrowedSource))
         {
             _snapshot.Archive=null;_releaseBorrowedArchive=true;
@@ -180,6 +185,8 @@ public sealed partial class ShellViewModel
         if(changeKey)ResetArchiveProtection();
         else if(changeProtection){_archiveRevisions.Dispose();_archiveRevisions=new();}
         _archiveOptions.Apply(_appearance,options);
+        _settings.ArchivePrint=_archiveOptions.Snapshot();
+        PreferencesChanged?.Invoke(this,EventArgs.Empty);
         if(changeKey && options.Encrypted)
         {
             var snapshot=_snapshot;

@@ -34,6 +34,7 @@ public partial class SettingsView : UserControl
     private string _cloudCommand = "";
     private string _cloudStep = "";
     private CancellationTokenSource? _cloudCommandCancellation;
+    private readonly DispatcherTimer _cloudActivityTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
 
     public SettingsView()
     {
@@ -43,6 +44,11 @@ public partial class SettingsView : UserControl
         AutoCheck.IsCheckedChanged += (_, _) => SaveUpdaterPreferences();
         AutoDownload.IsCheckedChanged += (_, _) => SaveUpdaterPreferences();
         _protonTimer.Tick += async (_, _) => await CheckProtonAsync(automatic: true);
+        _cloudActivityTimer.Tick += (_, _) =>
+        {
+            try { if (CloudActivity.IsVisible) RefreshCloudActivity(); }
+            catch (Exception ex) { CloudSyncDiagnostics.Record("ui-operation-update", ex); }
+        };
         AutoProtonCheck.IsCheckedChanged += (_, _) => OnConnectionEdited(null, null);
         AdvancedGoogleCheck.IsCheckedChanged += (_, _) => UpdateProviderFields();
         foreach (var field in new[] { EndpointBox, BucketBox, RegionBox, ClientIdBox,
@@ -56,6 +62,7 @@ public partial class SettingsView : UserControl
             AttachEngine();
             AttachStorageOwner();
             _protonTimer.Start();
+            _cloudActivityTimer.Start();
             _ = CheckProtonAsync(automatic: true);
             Refresh();
         };
@@ -63,6 +70,7 @@ public partial class SettingsView : UserControl
         {
             _cloudCommandCancellation?.Cancel();
             _protonTimer.Stop();
+            _cloudActivityTimer.Stop();
             UpdaterHost.Changed -= RefreshOnUi;
             if (_languageOwner is not null)
                 _languageOwner.PropertyChanged -= OnLanguageChange;
@@ -187,12 +195,16 @@ public partial class SettingsView : UserControl
         CloudActivityTitle.Text = _cloudCommandRunning ? _cloudCommand :
             L("Фоновая синхронизация", "Фонова синхронізація", "Background synchronization");
         var (current, total) = _cloudCommandRunning ? CloudActivityStage(_cloudStep) : (0, 0);
-        var item = engine?.LastTransferProgress;
+        var update = engine?.LastOperationUpdate;
+        var item = update is { Phase: CloudOperationPhase.Running } ? update.Transfer : null;
         if (item is not null && !CloudTransferPresentation.Matches(item, _cloudStep,
                 engine?.Status ?? "", _cloudCommandRunning)) item = null;
         var percentage = item is null ? null : CloudTransferPresentation.Percent(item);
-        CloudActivityBar.IsVisible = percentage.HasValue || _cloudCommandRunning && total > 0;
-        CloudActivityBar.Value = percentage ?? (total == 0 ? 0 : 100d * current / total);
+        CloudActivityBar.IsVisible = CloudActivity.IsVisible;
+        CloudActivityBar.IsIndeterminate = !percentage.HasValue;
+        CloudActivityBar.Value = percentage ?? 0;
+        CancelCloudCommandButton.IsVisible = _cloudCommandRunning;
+        CancelCloudCommandButton.IsEnabled = _cloudCommandCancellation?.IsCancellationRequested == false;
         var description = _cloudCommandRunning
             ? (total == 0 ? "" : L("Этап", "Етап", "Step") + $" {current}/{total} · ") + CloudStepText(_cloudStep)
             : engine?.Status switch
@@ -204,13 +216,22 @@ public partial class SettingsView : UserControl
         var language = ViewModels.Localizer.ResolveLanguage((DataContext as ShellViewModel)?.Settings.Language ?? "auto");
         CloudActivityStep.Text = item is null ? description :
             description + " · " + CloudTransferPresentation.Describe(item, language);
+        CloudActivityMetrics.IsVisible = background && update is not null;
+        CloudActivityMetrics.Text = update is null ? "" :
+            CloudOperationPresentation.Describe(update, language) + "\n" +
+            CloudOperationPresentation.Statistics(update.Statistics, language);
+    }
+    private void OnCancelCloudCommand(object? sender, RoutedEventArgs e)
+    {
+        CancelCloudCommandButton.IsEnabled = false;
+        _cloudCommandCancellation?.Cancel();
     }
     private void SetCloudControlsEnabled(bool enabled)
     {
         foreach (Control item in new Control[] { StoragePicker, ProviderPicker, FolderBox,
             EndpointBox, BucketBox, RegionBox, ClientIdBox, ProtonBox, UsernameBox,
             SecretBox, AdvancedGoogleCheck, AutoProtonCheck, BrowseProtonButton,
-            SaveCloudButton, LoginCloudButton, TestCloudButton, SyncCloudButton,
+            SaveCloudButton, LoginCloudButton, TestCloudButton, DiagnoseCloudButton, SyncCloudButton,
             CloudDestinationButton, RecoverMappingButton }) item.IsEnabled = enabled;
     }
     private void Refresh()
@@ -242,6 +263,8 @@ public partial class SettingsView : UserControl
             SaveCloudButtonLabel.Text = L("Сохранить подключение", "Зберегти підключення", "Save connection");
             LoginCloudButtonLabel.Text = L("Авторизоваться", "Авторизуватися", "Sign in");
             TestCloudButtonLabel.Text = L("Проверить подключение", "Перевірити підключення", "Test connection");
+            DiagnoseCloudLabel.Text = L("Диагностика…", "Діагностика…", "Diagnostics…");
+            CancelCloudCommandLabel.Text = L("Отмена", "Скасувати", "Cancel");
             SyncCloudButtonLabel.Text = L("Синхронизировать сейчас", "Синхронізувати зараз", "Sync now");
             UpdatesCaption.Text = L("Обновления программы", "Оновлення програми", "Application updates");
             RefreshHyphenationSettings();
@@ -649,6 +672,26 @@ public partial class SettingsView : UserControl
             }
         }, L("Проверка подключения", "Перевірка підключення", "Connection test"),
         L("Подключение проверено.", "Підключення перевірено.", "Connection verified."));
+
+    private async void OnDiagnoseConnection(object? sender, RoutedEventArgs e)
+    {
+        if (_cloudCommandRunning || Owner is not { } owner) return;
+        if (_unsavedConnection)
+        {
+            _lastOperationMessage = L("Сначала сохраните подключение.",
+                "Спочатку збережіть підключення.", "Save the connection first.");
+            Refresh();
+            return;
+        }
+        await PerformAsync(async (ct, _) =>
+        {
+            var profile = CloudConnectionStore.Load();
+            var language = (DataContext as ShellViewModel)?.Settings.Language ?? "auto";
+            var dialog = new CloudConnectionDiagnosticsDialog(owner.CloudSync, profile, language);
+            await dialog.RunAsync(owner, ct);
+        }, L("Диагностика подключения", "Діагностика підключення", "Connection diagnostics"),
+            L("Отчёт закрыт.", "Звіт закрито.", "Report closed."));
+    }
 
     // A broken mapping is never discarded during synchronization. The user
     // explicitly chooses a known-good prior mapping or a reset, after backup.

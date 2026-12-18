@@ -75,6 +75,12 @@
                 <TextBlock x:Name="TestCloudButtonLabel" Text="Проверить" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
+            <Button x:Name="DiagnoseCloudButton" Click="OnDiagnoseConnection">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <fi:FluentIcon Icon="Search" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/>
+                <TextBlock x:Name="DiagnoseCloudLabel" Text="Диагностика…" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
             <Button x:Name="SyncCloudButton" Click="OnSyncNow">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <fi:FluentIcon Icon="ArrowSync" IconVariant="Regular" IconSize="Size20" Width="18" Height="18" FontSize="18" VerticalAlignment="Center"/>
@@ -90,6 +96,13 @@
               <ProgressBar x:Name="CloudActivityBar" Height="4" Minimum="0" Maximum="100"
                            Value="0" Opacity="0.55"/>
               <TextBlock x:Name="CloudActivityStep" FontSize="11" TextWrapping="Wrap"/>
+              <TextBlock x:Name="CloudActivityMetrics" Classes="hint" FontSize="11" TextWrapping="Wrap" IsVisible="False"/>
+              <Button x:Name="CancelCloudCommandButton" Click="OnCancelCloudCommand" HorizontalAlignment="Left" IsVisible="False">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <fi:FluentIcon Icon="Dismiss" IconVariant="Regular" IconSize="Size20" Width="16" Height="16" FontSize="16"/>
+                  <TextBlock x:Name="CancelCloudCommandLabel" Text="Отмена"/>
+                </StackPanel>
+              </Button>
             </StackPanel>
           </Border>
           <Button x:Name="CloudDestinationButton" IsVisible="False" HorizontalAlignment="Left" Click="OnConfirmDestination">

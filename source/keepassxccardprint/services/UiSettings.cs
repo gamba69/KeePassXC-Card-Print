@@ -19,6 +19,30 @@ public sealed class PrintCalibration
     }
 }
 
+// Archive print preferences only, never values of fields, identities or credentials.
+public sealed class ArchivePrintPreferences
+{
+    public bool? Duplex { get; set; }
+    public bool? OneRecordPerCard { get; set; }
+    public int? Mode { get; set; }
+    public int? Flags { get; set; }
+    public string[]? Fields { get; set; }
+    public bool Encrypted { get; set; }
+    public bool Anonymized { get; set; }
+
+    internal static bool ValidFields(IReadOnlyCollection<string> fields) =>
+        fields.Count<=256 && fields.All(f=>!string.IsNullOrEmpty(f) && f.Length<=512) &&
+        fields.Sum(f=>(long)f.Length)<=4096;
+    internal void Normalize()
+    {
+        if(Mode is <0 or >2)Mode=null;
+        if(Flags is <0 or >7)Flags=null;
+        if(Fields is { } fields)
+            Fields=ValidFields(fields)?fields.Distinct(StringComparer.Ordinal).ToArray():[];
+        Anonymized=Encrypted && Anonymized;
+    }
+}
+
 public sealed class UiSettings
 {
     public int SchemaVersion { get; set; } = 1;
@@ -67,6 +91,7 @@ public sealed class UiSettings
     public string PrintRepresentationMode { get; set; } = PrintRepresentation.Standard;
     public int ApplicationQrDensity { get; set; } // 0 = existing template rules
     public int ArchiveQrDensity { get; set; } = 3;
+    public ArchivePrintPreferences ArchivePrint { get; set; } = new();
     public string PaperFormat { get; set; } = "A4";
     public int PrintStartSlot { get; set; } = 1;
     public bool PrintLandscape { get; set; }
@@ -80,6 +105,7 @@ public sealed class UiSettings
 [JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(UiSettings))]
 [JsonSerializable(typeof(PrintCalibration))]
+[JsonSerializable(typeof(ArchivePrintPreferences))]
 internal partial class UiSettingsJsonContext : JsonSerializerContext { }
 
 public sealed class UiSettingsStore
@@ -132,6 +158,8 @@ public sealed class UiSettingsStore
         data.PrintRepresentationMode = PrintRepresentation.Normalize(data.PrintRepresentationMode);
         data.ApplicationQrDensity=QrDensityProfiles.Normalize(data.ApplicationQrDensity,0);
         data.ArchiveQrDensity=QrDensityProfiles.Normalize(data.ArchiveQrDensity);
+        data.ArchivePrint ??= new();
+        data.ArchivePrint.Normalize();
         data.MappingListFraction = AdaptiveViewport.MappingFraction(data.MappingListFraction);
         data.PreviewAnimationDurationMs = Math.Clamp(data.PreviewAnimationDurationMs,50,500);
         data.PreviewZoomPercent = Math.Clamp(data.PreviewZoomPercent,5,600);

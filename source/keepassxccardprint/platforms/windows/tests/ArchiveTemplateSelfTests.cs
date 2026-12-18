@@ -22,7 +22,9 @@ internal static class ArchiveTemplateSelfTests
         var id=identity.RecordId(source,record.Uuid);
         var heading=ArchiveTemplateStyle.HeaderRecord(source,entry,path,selection,false,id);
         var anon=ArchiveTemplateStyle.HeaderRecord(source,entry,path,selection,true,id);
-        check(heading.Title==record.Title && heading.Group==record.Group && heading.IconId==record.IconId && heading.Password=="" && heading.AdditionalFields.Count==0,"shared header receives only safe presentation fields");
+        check(heading.Title==record.Title && heading.Group=="Accounts" && heading.IconId==record.IconId && heading.Password=="" && heading.AdditionalFields.Count==0,"shared header receives only safe presentation fields and omits the root");
+        check(path[0].Uuid==source.RootUuid,"recovery source path still contains the root");
+        check(ArchiveTemplateStyle.HeaderRecord(source,entry,[source.Root],selection,false,id).Group=="","root-level record has no visible group path");
         check(anon.Title==KpcPrintedSide.ShortId(id) && anon.Group=="" && anon.CustomIconPng is null && CardHeaderLayout.Measure(a,anon,"DATA",true).IconSize==0,"anonymization removes source heading and icon");
         var profile=ArchiveTemplateStyle.Profile(a,50,3,[heading]);
         check(profile.SideMm<=a.WidthMm-2*ArchiveTemplateStyle.Padding(a) && profile.SideMm<=a.HeightMm-ArchiveTemplateStyle.HeaderMm(a,heading,false)-ArchiveTemplateStyle.FooterMm(a)-ArchiveTemplateStyle.CaptionBlockMm(a)+1e-8,"profile fits common header and footer");
@@ -58,6 +60,7 @@ internal static class ArchiveTemplateSelfTests
         using var plan=KpcPrintPlan.Build(source,identity,[new(record.Uuid,selection)],options,profile,null,appearance:a);
         using var scene=CardSkiaRenderer.Record(plan.Cards[0],a,false);
         check(Math.Abs(scene.Width-a.WidthMm*7.5)<.01 && Math.Abs(scene.Height-a.HeightMm*7.5)<.01 && plan.Cards[0].ArchiveFront!.HeaderRecord!.Title==record.Title,"real DEMO archive uses shared physical geometry and renderer");
+        MultiRecordPresentation(check);
         LiveSamples(check);
         LivePlanCache(check);
         using var revisions=new ArchiveRevisionCache();
@@ -71,6 +74,60 @@ internal static class ArchiveTemplateSelfTests
         SampleNavigation(check);
         var smallLabel=new CardAppearance{LabelSizePt=5.5};
         check(Math.Abs(ArchiveTemplateStyle.OpenCaptionSize(smallLabel)-5.5*CardLayoutEngine.DensityScale(smallLabel))<.001,"archive caption typography uses selected size rather than old six-point floor");
+    }
+
+    private static void MultiRecordPresentation(Action<bool,string> check)
+    {
+        var a=new CardAppearance{WidthMm=62,HeightMm=86,DuplexEnabled=true};
+        // Deterministic incompressible synthetic text makes one entry span many
+        // faces. The other two entries ensure fragment numbering restarts.
+        var data=new byte[1536];new Random(731).NextBytes(data);
+        var records=new[]{
+            new VaultRecord{Uuid=Guid.NewGuid(),Title="Alpha",Group="DEMO / Accounts",IconId=10,Notes=Convert.ToBase64String(data)},
+            new VaultRecord{Uuid=Guid.NewGuid(),Title="Beta",Group="DEMO / Services",IconId=11},
+            new VaultRecord{Uuid=Guid.NewGuid(),Title="Gamma",Group="DEMO / Backup",IconId=12}};
+        var fields=records.ToDictionary(r=>r.Uuid,r=>DemoArchiveFactory.Fields(r,new Dictionary<string,string>(),[]));
+        using var source=DemoArchiveFactory.Create(Guid.NewGuid(),records,fields);
+        using var identity=KpcSourceIdentity.New(source);
+        var selection=new KpcSelection(KpcSelectionMode.Full);
+        var headings=records.Select(r=>
+        {
+            var (entry,path)=identity.Find(source,r.Uuid,CancellationToken.None);
+            return ArchiveTemplateStyle.HeaderRecord(source,entry,path,selection,false,identity.RecordId(source,r.Uuid));
+        }).ToArray();
+        var expected=headings.ToDictionary(r=>r.Uuid);
+        var profile=ArchiveTemplateStyle.Profile(a,50,3,headings);
+        var requests=records.Select(r=>new KpcPrintRequest(r.Uuid,selection)).ToArray();
+        foreach(bool oneRecord in new[]{false,true})
+        {
+            var options=new KpcPrintOptions(true,oneRecord,false,false,50,KpcSelectionMode.Full,KpcSelectionFlags.None,[]);
+            using var plan=KpcPrintPlan.Build(source,identity,requests,options,profile,null,appearance:a);
+            var sides=plan.Cards.SelectMany(c=>new[]{c.ArchiveFront,c.ArchiveBack}).OfType<KpcPrintedSide>().ToArray();
+            var byRecord=sides.GroupBy(s=>s.Header.RecordId).ToArray();
+            check(byRecord.Length==records.Length && byRecord[0].Count()>1,"multi-record archive contains independent revisions and multiple fragments");
+            foreach(var group in byRecord)
+            {
+                var heading=expected[group.Key];
+                var ordered=group.OrderBy(s=>s.Header.Index).ToArray();
+                for(int i=0;i<ordered.Length;i++)
+                {
+                    var side=ordered[i];var part=KpcArchiveDataRenderer.PresentationPart(side);
+                    check(part.Record.Title==heading.Title && part.Record.Group==heading.Group && part.Record.IconId==heading.IconId &&
+                        part.Record.Uuid==side.CardId && part.Number==i+1 && part.Total==ordered.Length,
+                        "each DATA face has its own heading, physical ID and record-local fragment counter");
+                }
+            }
+            foreach(var card in plan.Cards)
+            {
+                using var front=CardSkiaRenderer.Record(card,a,false);
+                if(card.ArchiveBack is { } back)
+                {
+                    using var reverse=CardSkiaRenderer.Record(card,a,true);
+                    check(back.CardId==card.ArchiveFront!.CardId && front.HitRegions.Count>0 && reverse.HitRegions.Count>0,
+                        "duplex archive faces share only the physical card identity and both render");
+                }
+            }
+        }
     }
 
     private static void LivePlanCache(Action<bool,string> check)

@@ -214,6 +214,11 @@ public sealed class CloudConfigurationSync : IDisposable
     public string Status => _status;
     public string Detail => _detail;
     public CloudTransferProgress? LastTransferProgress => Volatile.Read(ref _lastTransferProgress);
+    private CloudOperationUpdate? _lastOperationUpdate;
+    internal CloudOperationUpdate? LastOperationUpdate => Volatile.Read(ref _lastOperationUpdate);
+
+    // The library calls this synchronously. Do not dispatch or re-enter the connection.
+    private void ObserveOperation(CloudOperationUpdate update) => Volatile.Write(ref _lastOperationUpdate, update);
 
     private sealed class TransferObserver(CloudConfigurationSync owner) : IProgress<CloudTransferProgress>
     {
@@ -438,6 +443,19 @@ public sealed class CloudConfigurationSync : IDisposable
         return journal.RemoteTargetHash == CloudConnectionStore.TargetFingerprint(profile);
     }
 
+    internal async Task<CloudDiagnosticReport> DiagnoseConnectionAsync(CloudConnectionProfile profile,
+        Action<CloudOperationUpdate> observer, CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) throw new OperationCanceledException(linked.Token);
+            return await CloudTransportAdapter.DiagnoseAsync(profile, observer, linked.Token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     // Test/authentication and all uploads/downloads share the same gate. A second
     // command can never alter the target while a network operation is running.
     public async Task VerifyConnectionAsync(CloudConnectionProfile profile,
@@ -445,16 +463,23 @@ public sealed class CloudConfigurationSync : IDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         await _gate.WaitAsync(linked.Token);
+        var previousStatus = Status;
+        var previousDetail = Detail;
         try
         {
             if (_disposed) throw new OperationCanceledException(linked.Token);
             Volatile.Write(ref _lastTransferProgress, null);
+            Volatile.Write(ref _lastOperationUpdate, null);
             SetStatus("Checking");
             await CloudTransportAdapter.VerifyAsync(profile, linked.Token, progress,
-                new TransferObserver(this));
+                new TransferObserver(this), ObserveOperation);
             SetStatus("Pending");
         }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            SetStatus(previousStatus, previousDetail);
+            throw;
+        }
         catch (Exception ex)
         {
             SetStatus("Error", "Cloud connection test failed: " + ex.GetType().Name);
@@ -468,14 +493,22 @@ public sealed class CloudConfigurationSync : IDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         await _gate.WaitAsync(linked.Token);
+        var previousStatus = Status;
+        var previousDetail = Detail;
         try
         {
             if (_disposed) throw new OperationCanceledException(linked.Token);
+            Volatile.Write(ref _lastTransferProgress, null);
+            Volatile.Write(ref _lastOperationUpdate, null);
             SetStatus("Checking");
-            await CloudTransportAdapter.AuthenticateAsync(profile, linked.Token, language, darkTheme);
+            await CloudTransportAdapter.AuthenticateAsync(profile, linked.Token, language, darkTheme, ObserveOperation);
             SetStatus("Pending");
         }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            SetStatus(previousStatus, previousDetail);
+            throw;
+        }
         catch (Exception ex)
         {
             SetStatus("Error", "Cloud authentication failed: " + ex.GetType().Name);
@@ -505,6 +538,7 @@ public sealed class CloudConfigurationSync : IDisposable
             if (flushOnly && CloudMappingRecovery.ReviewRequired)
                 throw new InvalidOperationException("Mapping recovery requires review in Settings.");
             Volatile.Write(ref _lastTransferProgress, null);
+            Volatile.Write(ref _lastOperationUpdate, null);
             progress?.Report("sync.prepare");
             Directory.CreateDirectory(scratch);
             var profile = CloudConnectionStore.Load();
@@ -518,7 +552,7 @@ public sealed class CloudConfigurationSync : IDisposable
                 throw new InvalidOperationException("Cloud destination requires explicit selection in Settings.");
             }
             await using var transport = CloudTransportFactory.Create(CloudTransportAdapter.Options(profile),
-                CloudTransportAdapter.Services(new TransferObserver(this)));
+                CloudTransportAdapter.Services(new TransferObserver(this), ObserveOperation));
             progress?.Report("sync.remote");
             SetStatus("Checking");
             var remoteFile = Path.Combine(scratch, "remote.zip");
@@ -719,10 +753,22 @@ internal static class CloudTransportAdapter
             "KeePassXC.CloudTransport", "Proton", "card-print-data") : null,
         Timeout = TimeSpan.FromSeconds(75)
     };
-    public static CloudTransportServices Services(IProgress<CloudTransferProgress>? progress = null)
+    public static CloudTransportServices Services(IProgress<CloudTransferProgress>? progress = null,
+        Action<CloudOperationUpdate>? observer = null)
     {
         var services = PlatformServices.Current.Cloud.CreateServices();
-        return progress is null ? services : services with { TransferProgress = progress };
+        return services with { TransferProgress = progress ?? services.TransferProgress,
+            OperationUpdates = observer ?? services.OperationUpdates };
+    }
+
+    internal static async Task<CloudDiagnosticReport> DiagnoseAsync(CloudConnectionProfile profile,
+        Action<CloudOperationUpdate> observer, CancellationToken ct)
+    {
+        // Only this read-only diagnostic uses the selected folder as its root.
+        // Normal sync retains its existing relative object paths and root semantics.
+        var options = Options(profile) with { RemotePrefix = CloudConnectionStore.RemoteFolder(profile) };
+        await using var connection = CloudTransportFactory.Create(options, Services(observer: observer));
+        return await connection.DiagnoseDetailedAsync(extended: true, ct: ct).ConfigureAwait(false);
     }
 
     internal static bool IsOffline(Exception ex) =>
@@ -744,9 +790,10 @@ internal static class CloudTransportAdapter
     // Keep the same remote folder semantics; use the managed API for all operations.
     public static async Task VerifyAsync(CloudConnectionProfile profile, CancellationToken ct,
         IProgress<string>? progress = null,
-        IProgress<CloudTransferProgress>? transferProgress = null)
+        IProgress<CloudTransferProgress>? transferProgress = null,
+        Action<CloudOperationUpdate>? observer = null)
     {
-        await using var transport = CloudTransportFactory.Create(Options(profile), Services(transferProgress));
+        await using var transport = CloudTransportFactory.Create(Options(profile), Services(transferProgress, observer));
         await VerifyWithTransportAsync(profile, transport.EnsureDirectoryAsync, transport.UploadAsync,
             transport.DownloadAsync, transport.DeleteAsync, transport.GetInfoAsync, ct, progress);
         CloudConnectionStore.MarkVerified(profile);
@@ -797,13 +844,13 @@ internal static class CloudTransportAdapter
         }
     }
     public static async Task AuthenticateAsync(CloudConnectionProfile profile, CancellationToken ct,
-        string language = "auto", bool darkTheme = true)
+        string language = "auto", bool darkTheme = true, Action<CloudOperationUpdate>? observer = null)
     {
         var options = Options(profile);
         CloudConnectionStore.InvalidateVerification();
         if (options.Provider is not (CloudProvider.GoogleDrive or CloudProvider.ProtonDrive))
             throw new InvalidOperationException("Configure the connection credentials and run Test.");
-        var services = Services();
+        var services = Services(observer: observer);
         if (options.Provider == CloudProvider.GoogleDrive)
             services = services with { GoogleOAuthCallbackPages = CloudOAuthCallbackPages.Create(language, darkTheme) };
         await using var transport = CloudTransportFactory.Create(options, services);

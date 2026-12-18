@@ -13,7 +13,24 @@ internal static class KpcArchiveRenderer
         using var paper=new SKPaint{Color=SKColors.White,Style=SKPaintStyle.Fill,IsAntialias=false};
         canvas.DrawRect(0,0,width,height,paper);
         var side=reverse?card.ArchiveBack:card.ArchiveFront;
-        if(side is null)return; // a deliberately blank archival reverse, never ordinary back art
+        if(side is null)
+        {
+            // No DATA packet on this face. Reuse the ordinary empty-reverse
+            // design, but only the archive's sanitized presentation and Card ID.
+            if(!reverse || !appearance.DuplexEnabled || card.ArchiveFront is not { Calibration:null } front)return;
+            int w=(int)Math.Round(width),h=(int)Math.Round(height);
+            if(appearance.DuplexBackFill=="blank")
+            {
+                hits?.Add(new("reverse","empty-reverse",new SKRect(0,0,w,h)));
+                return;
+            }
+            PortableFonts.RequireSecretFont(appearance.SecretFont);
+            CardBackgroundRenderer.Draw(canvas,w,h,appearance,CardBackgroundRenderer.Resolve(appearance,"empty"));
+            hits?.Add(new("background","empty-background",new SKRect(0,0,w,h)));
+            CardSkiaRenderer.DrawBack(canvas,w,h,appearance,KpcArchiveDataRenderer.PresentationPart(front),
+                hits,front.Anonymized,front.ModificationDate,authOverride:"DATA");
+            return;
+        }
         if(side.Calibration is null)
         {
             KpcArchiveDataRenderer.Draw(canvas,side,appearance,reverse,hits);

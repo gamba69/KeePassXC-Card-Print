@@ -378,7 +378,7 @@ internal static class CardEngineSelfTests
                   navigation.TemplateRepresentationMode == "archive" && navigation.StandardTemplateSection == "mapping" &&
                   navigation.ArchiveTemplateSection == "archive-parity" && navigation.PrintRepresentationMode == PrintRepresentation.Standard,
                 "workspace choices remain independent and normalization is idempotent");
-            Check(TemplateEditorLayout.ArchiveSections.Length == 10 && TemplateEditorLayout.Sections.Length == 10 &&
+            Check(TemplateEditorLayout.ArchiveSections.Length == 11 && TemplateEditorLayout.Sections.Length == 10 &&
                   WorkspaceNavigation.NormalizeSection("mapping",true) == "archive-general" &&
                   WorkspaceNavigation.NormalizeSection("archive-parity",false) == "general", "separate stable template navigation schemas");
             Check(PrintRepresentation.Normalize(null)==PrintRepresentation.Standard &&
@@ -684,12 +684,12 @@ internal static class CardEngineSelfTests
             foreach(var section in TemplateEditorLayout.ArchiveSections)
             {
                 var groups=TemplateEditorLayout.GroupsForSection(section.Id,true).ToArray();
-                bool editable=section.Id is "archive-general" or "header" or "footer" or "background" or "archive-content" or "archive-data" or "archive-printing";
+                bool editable=section.Id is "archive-general" or "header" or "footer" or "background" or "reverse" or "archive-content" or "archive-data" or "archive-printing";
                 var expectedArchiveSectionKeys=section.Id switch
                 {
                     "archive-general" => "width_mm height_mm padding_mm density style frame frame_width_pt corner_radius_mm frame_color".Split(' '),
-                    "header" or "footer" => TemplateEditorLayout.GroupsForSection(section.Id).SelectMany(g=>g.Keys).ToArray(),
-                    "background" => TemplateEditorLayout.GroupsForSection("background").Where(g=>g.Id!="empty-background").SelectMany(g=>g.Keys).ToArray(),
+                    "header" or "footer" or "background" => TemplateEditorLayout.GroupsForSection(section.Id).SelectMany(g=>g.Keys).ToArray(),
+                    "reverse" => TemplateEditorLayout.GroupsForSection("reverse").Where(g=>g.Id!="reverse-use").SelectMany(g=>g.Keys).ToArray(),
                     "archive-content" => "archive_scope archive_field_names archive_attachments archive_history archive_custom_icons".Split(' '),
                     "archive-data" => "archive_qr_size_mm archive_show_qr_info archive_show_username archive_show_url archive_show_modified label_font label_size_pt label_weight".Split(' '),
                     "archive-printing" => "archive_one_record duplex_enabled crop_marks cut_guide_mode cut_cross_size_mm cut_cross_width_pt duplex_flip duplex_back_offset_x_mm duplex_back_offset_y_mm".Split(' '),

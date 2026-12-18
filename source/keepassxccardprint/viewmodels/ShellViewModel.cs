@@ -64,6 +64,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     public ShellViewModel(UiSettings settings)
     {
         _settings = settings;
+        _archiveOptions=new(settings.ArchivePrint);
         About = new AboutViewModel(settings);
         foreach (var (code, key) in new [] { ("auto", "AutoTheme"), ("light", "Light"), ("dark", "Dark") })
             ThemeOptions.Add(new OptionItem(code, key, settings.Language));

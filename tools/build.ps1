@@ -203,7 +203,7 @@ $liveArchiveSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxc
 if ([regex]::Matches($previewSource, 'if\(!EnsureAutomaticArchivePlan\(\)\)return;').Count -ne 2 -or
     $liveArchiveSource -notmatch 'job\.InputKey==_archiveDesiredKey' -or
     $liveArchiveSource -notmatch 'key!=_archiveDesiredKey' -or
-    $liveArchiveSource -notmatch 'ResetArchiveProtection\(\);_archiveOptions=new\(\);' -or
+    $liveArchiveSource -notmatch 'ResetArchiveProtection\(\);_archiveOptions=new\(_settings\.ArchivePrint\);' -or
     $previewSource -notmatch 'HasCurrentArchiveJob && !ArchiveBuildActive' -or
     $previewSource -notmatch 'CapturePrintableJob\(' -or
     $liveArchiveSource -match 'PrepareArchiveAsync\(') {

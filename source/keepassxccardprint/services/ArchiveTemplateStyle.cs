@@ -17,7 +17,8 @@ internal static class ArchiveTemplateStyle
         {
             "archive_scope" => L("Состав двоичных данных по умолчанию. Можно изменить при формировании архива.","Типовий склад двійкових даних. Можна змінити під час формування архіву.","Default binary contents. May be overridden when preparing the archive."),
             "archive_field_names" => L("Точные исходные имена через точку с запятой, без добавочных пробелов. Список в задании позволяет выбрать и нестандартные имена.","Точні початкові імена через крапку з комою, без додаткових пробілів. Список у завданні дозволяє вибрати й нестандартні імена.","Exact original names separated by semicolons, without extra spaces. The job list also supports unusual names."),
-            "archive_attachments" or "archive_history" or "archive_custom_icons" => L("Включить в двоичный архив по умолчанию. Это может увеличить число QR-фрагментов.","Типово включати до двійкового архіву. Це може збільшити кількість QR-фрагментів.","Include in the binary archive by default. This can increase the number of QR fragments."),
+            "archive_attachments" or "archive_history" => L("Включить в двоичный архив по умолчанию. Это может увеличить число QR-фрагментов.","Типово включати до двійкового архіву. Це може збільшити кількість QR-фрагментів.","Include in the binary archive by default. This can increase the number of QR fragments."),
+            "archive_custom_icons" => L("Включить исходные изображения иконок в QR для восстановления. Это может существенно увеличить число фрагментов. На отображение иконок в шапке не влияет.","Включити вихідні зображення іконок у QR для відновлення. Це може істотно збільшити кількість фрагментів. На відображення іконок у шапці не впливає.","Include original icon images in QR data for recovery. This may substantially increase the fragment count. It does not affect icons in the printed header."),
             "archive_one_record" => L("Параметр раскладки нового задания. Можно изменить при формировании архива.","Параметр розкладки нового завдання. Можна змінити під час формування архіву.","Layout default for a new job. May be overridden when preparing the archive."),
             "archive_show_username" or "archive_show_url" or "archive_show_modified" => L("Открытая подпись на бумаге, не часть настройки состава QR. При обезличивании скрывается. Защищённые и не включённые в архив поля не выводятся.","Відкритий підпис на папері, не параметр складу QR. При знеособленні приховується. Захищені й не включені до архіву поля не виводяться.","Visible paper caption, independent of QR contents. Hidden by anonymization. Protected and excluded fields are never printed here."),
             "archive_show_qr_info" => L("Показывать версию QR и уровень коррекции ошибок; обязательный номер фрагмента и идентификатор стороны остаются всегда.","Показувати версію QR та рівень корекції помилок; обов’язковий номер фрагмента й ідентифікатор боку залишаються завжди.","Show QR version and error correction level. The mandatory fragment number and physical side identity are always visible."),
@@ -61,11 +62,14 @@ internal static class ArchiveTemplateStyle
         string fallback=KpcPrintedSide.ShortId(recordId);
         if(anonymized)return new VaultRecord{Uuid=recordId,Title=fallback};
         var title=VisibleField(entry,selection,"Title");
-        var group=KpcPrintPlan.CleanLabel(string.Join(" / ",path.Select(g=>g.Name)));
-        // Header icons are visible paper data. Never retain source icon buffers
-        // in an anonymized job; only copy selected custom icon content otherwise.
+        // Match the ordinary record list: relative group path, no database root.
+        // Do not alter the typed source path used by the recovery payload.
+        var group=KpcPrintPlan.CleanLabel(string.Join("/",path.Where(g=>g.Uuid!=source.RootUuid).Select(g=>g.Name)));
+        // Header decoration and recoverable QR contents are independent.
+        // The renderer still obeys the common template's icon settings; the
+        // anonymized branch above never retains or displays source icons.
         byte[]? icon=null;
-        if(selection.Flags.HasFlag(KpcSelectionFlags.CustomIcons) && entry.CustomIconUuid!=Guid.Empty)
+        if(entry.CustomIconUuid!=Guid.Empty)
             icon=source.Metadata.CustomIcons.FirstOrDefault(i=>i.Uuid==entry.CustomIconUuid)?.Data.ToArray();
         return new VaultRecord{Uuid=recordId,Title=string.IsNullOrWhiteSpace(title)?fallback:title,
             Group=group,IconId=entry.IconId,CustomIconPng=icon};

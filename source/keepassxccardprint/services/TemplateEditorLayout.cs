@@ -129,6 +129,7 @@ internal static class TemplateEditorLayout
         new("archive-data", "Основные карточки", "Основні картки", "Data cards"),
         new("footer", "Подвал", "Колонтитул", "Footer"),
         new("background", "Фон и цвета", "Фон і кольори", "Background and colors"),
+        new("reverse", "Вторая сторона", "Друга сторона", "Reverse side"),
         new("archive-parity", "Резервные карточки", "Резервні картки", "Parity cards"),
         new("archive-descriptor", "Описатели групп", "Дескриптори груп", "Group descriptors"),
         new("archive-manifest", "Опись архива", "Опис архіву", "Archive manifest"),
@@ -189,7 +190,7 @@ internal static class TemplateEditorLayout
             .Concat(Groups.Where(g => g.SectionId == "printing"));
         if (sectionId == "archive-data") return Groups.Where(g => g.SectionId == "archive-data")
             .Concat(Groups.Where(g => g.Id == "labels").Select(g => g with { Keys = ["label_font", "label_size_pt", "label_weight"] }));
-        if (archive && sectionId == "background") return Groups.Where(g => g.SectionId == "background" && g.Id != "empty-background");
+        if (archive && sectionId == "reverse") return Groups.Where(g => g.SectionId == "reverse" && g.Id != "reverse-use");
         return Groups.Where(g => g.SectionId == sectionId);
     }
 

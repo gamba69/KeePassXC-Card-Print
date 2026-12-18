@@ -43,6 +43,8 @@ internal static class KpcPrintTests
         Case("10000 balanced fragment plans",()=>Fragments(token));
         Case("application QR sizing and legacy compatibility",ApplicationProfiles);
         Case("one-sided and duplex pairing",()=>Pairing(token));
+        Case("empty archive reverse honors shared artwork and anonymization",()=>EmptyArchiveReverse(token));
+        Case("visible custom icons without binary icons, actual DATA backs and face anchoring",()=>HeaderIconsAndDuplex(token));
         Case("card identity, exact packet, encrypted record round trip",()=>EndToEnd(token));
         Case("sheet mirroring, margins, first slot, ordinary ledger isolation",()=>Sheets(token));
         Case("calibration validation and isolation",()=>CalibrationValidation(token));
@@ -162,6 +164,118 @@ internal static class KpcPrintTests
                 Check(card.ArchiveFront!.Side==KpcSide.A,"front A");
                 if(card.ArchiveBack is {} back)Check(back.Side==KpcSide.B&&back.CardId==card.ArchiveFront.CardId,"back B same card ID");
             }
+        }
+    }
+    private static void HeaderIconsAndDuplex(CancellationToken token)
+    {
+        using var db=KdbxDatabase.Create(FixtureCredential);
+        byte[] Icon(SKColor color)
+        {
+            using var bitmap=new SKBitmap(16,16);
+            bitmap.Erase(color);
+            using var image=SKImage.FromBitmap(bitmap);
+            using var png=image.Encode(SKEncodedImageFormat.Png,100)??throw new InvalidDataException("Icon PNG encode");
+            return png.ToArray();
+        }
+        var red=new CustomIcon{Uuid=Guid.NewGuid(),Name="Red",Data=Icon(SKColors.Red)};
+        var blue=new CustomIcon{Uuid=Guid.NewGuid(),Name="Blue",Data=Icon(SKColors.Blue)};
+        db.Metadata.CustomIcons.Add(red);db.Metadata.CustomIcons.Add(blue);
+        var first=new Entry{Title="Alpha",CustomIconUuid=red.Uuid};
+        var second=new Entry{Title="Beta",CustomIconUuid=blue.Uuid};
+        var random=new byte[800];new Random(810).NextBytes(random);
+        first.Strings["Notes"]=new EntryString{Value=Convert.ToBase64String(random),Protected=false};
+        db.RootGroup.AddEntry(first);db.RootGroup.AddEntry(second);
+        using var source=KdbxArchiveCapture.Capture(db);
+        using var identity=KpcSourceIdentity.New(source);
+        var selection=new KpcSelection(KpcSelectionMode.Full);
+        var requests=new[]{new KpcPrintRequest(first.Uuid,selection),new KpcPrintRequest(second.Uuid,selection)};
+        var headings=requests.Select(request=>
+        {
+            var (entry,path)=identity.Find(source,request.EntryId,token);
+            var recordId=identity.RecordId(source,request.EntryId);
+            using var excluded=KpcRecordSelection.Select(source,identity,request.EntryId,selection,token);
+            Check(excluded.Icons.Count==0 && excluded.Entry.CustomIconUuid==Guid.Empty,"custom icon bytes absent from QR selection");
+            using var included=KpcRecordSelection.Select(source,identity,request.EntryId,selection with {Flags=KpcSelectionFlags.CustomIcons},token);
+            Check(included.Icons.Count==1 && included.Entry.CustomIconUuid==entry.CustomIconUuid,"optional binary icon recovery still works");
+            Check(ArchiveTemplateStyle.HeaderRecord(source,entry,path,selection,true,recordId).CustomIconPng is null,"anonymization suppresses visual icon");
+            return ArchiveTemplateStyle.HeaderRecord(source,entry,path,selection,false,recordId);
+        }).ToArray();
+        Check(headings[0].CustomIconPng?.SequenceEqual(red.Data)==true && headings[1].CustomIconPng?.SequenceEqual(blue.Data)==true,
+            "each header retains its original custom icon without archiving it");
+        var a=Appearance(true);a.EntryIconMode="custom";a.EntryIconPrintMode="original";a.EntryIconSizeMm=5;
+        var profile=ArchiveTemplateStyle.Profile(a,50,4,headings);
+        var options=new KpcPrintOptions(true,false,false,false,50,KpcSelectionMode.Full,KpcSelectionFlags.None,[]);
+        using var revisions=new ArchiveRevisionCache();
+        using var duplex=KpcPrintPlan.Build(source,identity,requests,options,profile,null,token,a,revisions:revisions);
+        Check(duplex.SideCount>=3 && duplex.Cards.Count==(duplex.SideCount+1)/2,"duplex packs data into both faces before allocating more cards");
+        var card=duplex.Cards[0];var reverse=card.ArchiveBack??throw new InvalidDataException("Missing DATA back");
+        foreach(bool back in new[]{false,true})
+        {
+            var side=back?reverse:card.ArchiveFront!;
+            var part=KpcArchiveDataRenderer.PresentationPart(side);
+            Check(part.Record.CustomIconPng?.SequenceEqual(red.Data)==true,"DATA face uses the correct visual icon");
+            using var scene=CardSkiaRenderer.Record(card,a,back);
+            Check(scene.HitRegions.Any(h=>h.Group=="entry-icon"),"custom icon participates in both real face layouts");
+            using var scanned=ScanCard(card,a,back);
+            using var packet=KpcPacketCodec.Decode(scanned.Bytes);
+            Check(packet.Side==side.Side && packet.CardId==side.CardId && KpcPacketCodec.ReadData(packet.Payload.Span)==side.Header,"both rendered faces contain their actual DATA packet");
+        }
+        var sheets=PrintDocumentPipeline.Plan(duplex.Cards,a,PaperGeometry.Resolve("A4"));
+        var front=CardPreviewNavigation.Resolve(new(0,false,false),duplex.Cards.Count,true,sheets);
+        var next=CardPreviewNavigation.Step(front,+1,duplex.Cards.Count,true,sheets);
+        Check(next.Card==0 && next.Back && sheets[next.Page].Reverse,"navigation reaches the DATA reverse before the next card");
+        a.DuplexEnabled=false;
+        using var single=KpcPrintPlan.Build(source,identity,requests,options with {Duplex=false},profile,null,token,a,revisions:revisions);
+        Check(single.Cards.Count==duplex.SideCount && single.Cards.All(c=>c.ArchiveBack is null),"explicit single-sided output remains available");
+        var anchor=CardPreviewNavigation.FindArchiveFace(single.Cards,reverse.Header.RecordId,reverse.Header.Index+1,false);
+        Check(anchor is {Card:1,Back:false},"repacking preserves the original DATA fragment when it moves to a front");
+        var restored=CardPreviewNavigation.FindArchiveFace(duplex.Cards,reverse.Header.RecordId,reverse.Header.Index+1,true);
+        Check(restored is {Card:0,Back:true},"repacking can also restore the actual reverse");
+    }
+    private static void EmptyArchiveReverse(CancellationToken token)
+    {
+        var a=CardAppearancePresets.Create("archive");
+        a.DuplexEnabled=true;a.DuplexBackFill="design";a.EmptyBackShowHeader=true;
+        a.EmptyBackShowFooter=true;a.EmptyBackShowArt=true;a.EmptyBackShowIcon=true;a.AuthBadgeShow=true;
+        a.EntryIconMode="all";a.EntryIconPrintMode="original";a.FooterUuidShow=true;
+        using var revision=Revision(100,1);
+        var profile=KpcQrProfile.Resolve(a.WidthMm,a.HeightMm,50,4);
+        foreach(bool anonymous in new[]{false,true})
+        {
+            using var builder=new KpcPrintPlan.Builder(true,true,profile);
+            builder.Add(revision,"Synthetic archive back",token,heading:new VaultRecord{Title="Synthetic archive back",IconId=10},anonymized:anonymous);
+            using var plan=builder.Finish();
+            var card=plan.Cards.Single();
+            Check(card.ArchiveBack is null,"fixture has no second DATA packet");
+            a.DuplexBackFill="design";
+            using var scene=CardSkiaRenderer.Record(card,a,true);
+            Check(scene.HitRegions.Any(h=>h.Group=="empty-background") && scene.HitRegions.Any(h=>h.Group=="back-icon") &&
+                scene.HitRegions.Any(h=>h.Group=="footer-layout") && scene.HitRegions.Any(h=>h.Group=="caption-title"),"archive empty reverse contains the configured design and footer");
+            Check(scene.HitRegions.All(h=>h.ArchiveCard) && !scene.HitRegions.Any(h=>h.Group=="archive-geometry"),"decorative reverse is not a DATA fragment");
+            Check(scene.HitRegions.Any(h=>h.Group=="entry-icon")==!anonymous,"empty reverse respects anonymized header icon suppression");
+            var part=KpcArchiveDataRenderer.PresentationPart(card.ArchiveFront!);
+            var header=CardHeaderLayout.Measure(a,part.Record,"DATA",anonymous);
+            Check(header.Auth?.Text=="DATA","archive header uses the DATA type label");
+            using var frontScene=CardSkiaRenderer.Record(card,a,false);
+            var frontBadge=frontScene.HitRegions.Single(h=>h.Group=="auth-badge");
+            var backBadge=scene.HitRegions.Single(h=>h.Group=="auth-badge");
+            Check(frontBadge.Bounds.Equals(backBadge.Bounds),"decorative reverse uses the same DATA badge geometry as the front");
+            a.AuthBadgeShow=false;
+            using var noBadge=CardSkiaRenderer.Record(card,a,true);
+            Check(!noBadge.HitRegions.Any(h=>h.Group=="auth-badge"),"decorative reverse honors hidden type badge");
+            a.AuthBadgeShow=true;
+            a.EmptyBackShowHeader=false;
+            using var noHeader=CardSkiaRenderer.Record(card,a,true);
+            Check(!noHeader.HitRegions.Any(h=>h.Section=="header"),"decorative reverse honors hidden header");
+            a.EmptyBackShowHeader=true;
+            Check(KpcArchiveDataRenderer.PresentationPart(card.ArchiveFront!).Record.Uuid==card.ArchiveFront!.CardId,"empty reverse uses the same physical card ID as the front");
+            var sheets=PrintDocumentPipeline.Plan(plan.Cards,a,PaperGeometry.Resolve("A4"));
+            using var sheet=PrintDocumentPipeline.RecordSheet(sheets.Single(s=>s.Reverse),a,token);
+            Check(sheet.HitRegions.Any(h=>h.Group=="back-icon" && h.ArchiveCard),"shared reverse design is also used on a print sheet");
+            Check(sheet.HitRegions.Any(h=>h.Group=="auth-badge" && h.ArchiveCard),"archive DATA badge reaches the reverse print sheet");
+            a.DuplexBackFill="blank";
+            using var blank=CardSkiaRenderer.Record(card,a,true);
+            Check(blank.HitRegions.All(h=>h.Group=="empty-reverse"),"explicit blank reverse remains blank");
         }
     }
     private static ScannerPayload Scan(SKBitmap bitmap,string scenario="raster card")
