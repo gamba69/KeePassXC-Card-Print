@@ -49,6 +49,52 @@
         <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#ced4dc" />
         <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#ffffff" />
         <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#ced4dc" />
+        <!-- Fluent template states must use the same palette as application controls. -->
+        <SolidColorBrush x:Key="ToolTipBackground" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="ToolTipForeground" Color="#182B40" />
+        <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#DBE4EE" />
+        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#e6f0fc" />
+        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#182B40" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#cce1f8" />
+        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#182B40" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackground" Color="#e8edf4" />
+        <SolidColorBrush x:Key="ToggleButtonForeground" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#DBE4EE" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#e6f0fc" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#cce1f8" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#e8edf4" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#64788D" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#DBE4EE" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#dbeafe" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#cce1f8" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#b6d6f8" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#182B40" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#2b68b6" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedDisabled" Color="#dbeafe" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedDisabled" Color="#64788D" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedDisabled" Color="#DBE4EE" />
+        <SolidColorBrush x:Key="RepeatButtonBackground" Color="#e8edf4" />
+        <SolidColorBrush x:Key="RepeatButtonForeground" Color="#182B40" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrush" Color="#DBE4EE" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#e6f0fc" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundPointerOver" Color="#182B40" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushPointerOver" Color="#2b68b6" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#cce1f8" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundPressed" Color="#182B40" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushPressed" Color="#2b68b6" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#e8edf4" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#64788D" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#DBE4EE" />
       </ResourceDictionary>
       <ResourceDictionary x:Key="Dark">
         <SolidColorBrush x:Key="KpWindowBrush" Color="#101821" />
@@ -91,6 +137,52 @@
         <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#31475f" />
         <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#13273b" />
         <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#31475f" />
+        <!-- Fluent template states must use the same palette as application controls. -->
+        <SolidColorBrush x:Key="ToolTipBackground" Color="#182633" />
+        <SolidColorBrush x:Key="ToolTipForeground" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#35495C" />
+        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#23384d" />
+        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#567A9C" />
+        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#264664" />
+        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackground" Color="#20384e" />
+        <SolidColorBrush x:Key="ToggleButtonForeground" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#35495C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#23384d" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#264664" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#20384e" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#A2B6C9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#35495C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#213347" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#264664" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#315673" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#567A9C" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedDisabled" Color="#213347" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedDisabled" Color="#A2B6C9" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedDisabled" Color="#35495C" />
+        <SolidColorBrush x:Key="RepeatButtonBackground" Color="#20384e" />
+        <SolidColorBrush x:Key="RepeatButtonForeground" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrush" Color="#35495C" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#23384d" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundPointerOver" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushPointerOver" Color="#567A9C" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#264664" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundPressed" Color="#E9F0F9" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushPressed" Color="#567A9C" />
+        <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#20384e" />
+        <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#A2B6C9" />
+        <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#35495C" />
       </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <!-- Avalonia 12 Fluent ComboBox.xaml uses 0,4,0,4 for this exact key.

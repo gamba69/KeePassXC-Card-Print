@@ -1,5 +1,21 @@
 # Changelog
 
+## [13.0.3] - 2026-12-18
+
+- Remove the obsolete preview toolbar docking setting entirely, preserving automatic docking and the existing first-release configuration guard. Verify that unknown settings are ignored on load and omitted on save.
+
+## [13.0.2] - 2026-12-18
+
+- Restore automatic preview toolbar docking based on available width, ignore legacy forced-side settings, and align every command in the vertical toolbar to a consistent width. Preserve the single toolbar, print geometry and preview state. Extend adaptive layout regression checks.
+
+## [13.0.1] - 2026-12-18
+
+- Require explicit demo loading for synthetic template previews, clear samples on source changes, theme history tables and Fluent toolbar states, and refresh package references and build checks.
+
+## [13.0.0] - 2026-12-17
+
+- Upgrade KeePassXC.Kdbx to 0.5.3 and KeePassXC.CloudTransport to 2.0.5. Route configuration sync, connection diagnostics, login and reset through the managed cloud connection API. Use the library's Proton process runner and verified CLI installer; retain existing configuration and archive formats. Do not replay ambiguous remote mutations.
+
 ## [12.7.24] - 2026-12-16
 
 - Stabilize output tracking: stop new output on a known unresolved commit conflict or orphan inflight backup, validate the exact pending slot when pinning the prior fingerprint, ignore blank physical sides, and preserve the last measured part set when excluding a record from tracking. Index archive identity checks by entry UUID. Add adversarial regression scenarios and record the remaining acceptance risks before the transport upgrade.

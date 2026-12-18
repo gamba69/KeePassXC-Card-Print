@@ -22,8 +22,14 @@ public sealed partial class ShellViewModel
         ClearTemplatePreviewSelection();
         Changed(nameof(TemplateArchiveMode)); Changed(nameof(TemplateStandardMode));
         RebuildTemplateSections();
-        _autoTemplateSample=!preferActual && !HasTemplateActualData;
+        _autoTemplateSample=IsDemoMode && !preferActual && !HasTemplateActualData;
         RelocalizeTemplatePreview(preferActual ? "actual" : DefaultTemplatePreviewMode());
+        // With no demo source, changing the editor representation uses actual output.
+        if(!preferActual && !IsDemoMode && TemplateEditorActive)
+        {
+            if(TemplateArchiveMode && !ShowArchivePrintSettings) { SetPrintRepresentationMode(PrintRepresentation.Archive); return; }
+            if(TemplateStandardMode && IsArchivePrintMode) { SetPrintRepresentationMode(PrintRepresentation.Standard); return; }
+        }
         ScheduleTemplatePreview();
         PreferencesChanged?.Invoke(this, EventArgs.Empty);
     }

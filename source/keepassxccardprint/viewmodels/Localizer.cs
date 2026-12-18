@@ -212,7 +212,6 @@ public static class Localizer
         ["UiPrintSettings"] = ("Параметры печати", "Параметри друку", "Print settings"),
         ["UiPrintRepresentation"] = ("Вид карточек", "Вид карток", "Card representation"),
         ["UiPreviewToggleSide"] = ("Переключить лицо / оборот", "Перемкнути лице / зворот", "Toggle front / back"),
-        ["UiPreviewToolbarSide"] = ("Закрепить панель вертикально слева", "Закріпити панель вертикально ліворуч", "Pin toolbar vertically on the left"),
         ["UiShowFullSheet"] = ("Показывать полный лист", "Показувати весь аркуш", "Show full sheet"),
         ["UiLandscape"] = ("Альбомная ориентация", "Альбомна орієнтація", "Landscape orientation"),
         ["UiShortEdgeFlip"] = ("Переворот по короткому краю", "Перевертання за коротким краєм", "Flip on short edge"),

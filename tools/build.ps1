@@ -150,12 +150,15 @@ if ($templatePreviewSource -notmatch $selectedRecord -or
     $templatePreviewSource -notmatch 'bool keepArchiveScene\s*=\s*ArchiveTemplateSampleActive\s*&&\s*_archiveSampleFrames\.Current is not null;\s*CancelTemplatePreview\(keepArchiveScene\);' -or
     $templatePreviewSource -notmatch 'private void CancelTemplatePreview\(bool keepArchiveScene\s*=\s*false\)\s*\{\s*_templatePreviewCancellation\?\.Cancel\(\);\s*_templatePreviewCancellation\s*=\s*null;\s*_archiveSampleStaleTimer\?\.Stop\(\);\s*var old\s*=\s*_templatePreviewScene;\s*_templatePreviewScene\s*=\s*null;\s*if\s*\(!keepArchiveScene\)\s*\{' -or
     $templatePreviewSource -notmatch '_templatePreviewScene\s*=\s*null;' -or
-    $templatePreviewSource -notmatch 'if\s*\(card is null\)\s*\{\s*var example=new VaultRecord' -or
+    $templatePreviewSource -notmatch 'if\s*\(card is null\)\s*return\s*\(SkiaPreviewScene\?\)null;' -or
+    $templatePreviewSource -match 'new VaultRecord\s*\{' -or
+    $templatePreviewSource -notmatch 'DefaultTemplatePreviewMode\(\)\s*=>\s*HasTemplateActualData\s*\|\|\s*!IsDemoMode\s*\?\s*"actual"' -or
+    $templatePreviewSource -notmatch 'if\s*\(IsDemoMode\)\s*Add\("archive-sample"' -or
     $templatePreviewSource -notmatch 'if\s*\(token\.IsCancellationRequested\s*\|\|\s*!ReferenceEquals\(_templatePreviewCancellation,cancellation\)\)' -or
     $templatePreviewSource -match 'VaultRecords\.(?:Add|Insert|Clear)\s*\(') {
     throw 'TEMPLATE PREVIEW REGRESSION: forced preview must use selected records or isolated synthetic samples.'
 }
-Write-Host '[PASS] empty selection clears actual preview; forced preview uses selected or isolated synthetic records.' -ForegroundColor Green
+Write-Host '[PASS] empty selection stays empty; archive samples require explicitly opened demo data.' -ForegroundColor Green
 
 # Retention is allowed only for the isolated archive sample, never for a real
 # entry. The synthetic worker branch must return before any vault lookup.
@@ -165,7 +168,7 @@ $sharedNavigationSource = Get-Content -LiteralPath (Join-Path $root 'source\keep
 $archiveSampleVmSource = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\viewmodels\ArchiveTemplatePreviewViewModel.cs') -Raw -Encoding UTF8
 $archiveSampleBranch = [regex]::Match($templatePreviewSource, '(?s)if\s*\(ArchiveTemplateSampleActive\)\s*\{(?<body>.*?)\breturn;\s*\}\s*var mapping\s*=\s*CloneMap\(_map\);\s*var anchor\s*=')
 $realSourcePattern = '\b(?:VaultRecords|VaultSnapshot|VaultCredentials|_snapshot|_preparedArchive|KdbxVaultReader|KdbxDatabase|SnapshotRecord|CurrentPrintLedger)\b'
-if ($templatePreviewSource -notmatch 'public bool ArchiveTemplateSampleActive\s*=>\s*TemplateEditorActive\s*&&\s*TemplateArchiveMode\s*&&\s*_templatePreviewMode\?\.Id!="actual";' -or
+if ($templatePreviewSource -notmatch 'public bool ArchiveTemplateSampleActive\s*=>\s*IsDemoMode\s*&&\s*TemplateEditorActive\s*&&\s*TemplateArchiveMode\s*&&\s*_templatePreviewMode\?\.Id=="archive-sample";' -or
     $templatePreviewSource -notmatch 'public bool TemplatePreviewForced\s*=>\s*ArchiveTemplateSampleActive\s*\|\|' -or
     -not $archiveSampleBranch.Success -or
     $archiveSampleBranch.Groups['body'].Value -match $realSourcePattern -or
@@ -1478,21 +1481,21 @@ if (-not (Test-Path -LiteralPath (Join-Path $publish 'KpcXpsBridge.dll'))) {
 }
 
 # Verify selected Windows runtime versions before attempting to use the published binary.
-# Avalonia.Skia 12.1.x permits SkiaSharp >= 3.x; this application deliberately
+# The explicit SkiaSharp references take precedence over the Avalonia minimum;
 # resolves SkiaSharp 4.x and must not accidentally package a 3.x native DLL.
 if (-not (Test-Path -LiteralPath $assetsPath)) { throw 'NuGet restore assets were not produced.' }
 $assets = Get-Content -LiteralPath $assetsPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $resolved = @($assets.libraries.PSObject.Properties.Name)
 foreach ($required in @(
-    'Avalonia/12.1.5', 'Avalonia.Desktop/12.1.5', 'Avalonia.Win32/12.1.5',
-    'Avalonia.Skia/12.1.5', 'Avalonia.HarfBuzz/12.1.5', 'Avalonia.Themes.Fluent/12.1.5',
+    'Avalonia/12.2.2', 'Avalonia.Desktop/12.2.2', 'Avalonia.Win32/12.2.2',
+    'Avalonia.Skia/12.2.2', 'Avalonia.HarfBuzz/12.2.2', 'Avalonia.Themes.Fluent/12.2.2',
     'SkiaSharp/4.154.0', 'SkiaSharp.HarfBuzz/4.154.0',
     'SkiaSharp.NativeAssets.Win32/4.154.0',
     'HarfBuzzSharp/14.2.1.400', 'HarfBuzzSharp.NativeAssets.Win32/14.2.1.400'
 )) {
     if ($resolved -notcontains $required) { throw "Unexpected NuGet resolution: missing $required" }
 }
-# Avalonia.Skia 12.1.5 declares Linux and WebAssembly native assets >= 3.x,
+# Avalonia.Skia may declare Linux and WebAssembly native assets >= 3.x,
 # while the explicitly selected Windows runtime uses SkiaSharp 4.x. A restore
 # can therefore legitimately contain SkiaSharp.NativeAssets.Linux/3.119.4 or
 # SkiaSharp.NativeAssets.WebAssembly/3.119.4 in project.assets.json. Those are
@@ -1522,7 +1525,7 @@ if ($otherPlatform.Count -gt 0) {
     Write-Host ('INFO: non-Windows native packages in restore graph (not win-x64 payload): ' +
         ($otherPlatform -join ', '))
 }
-Write-Host '[PASS] Windows renderer: SkiaSharp 4.154.0 + HarfBuzzSharp 14.2.1.400 (Avalonia 12.1.5).' -ForegroundColor Green
+Write-Host '[PASS] Windows renderer: SkiaSharp 4.154.0 + HarfBuzzSharp 14.2.1.400 (Avalonia 12.2.2).' -ForegroundColor Green
 $exe = Join-Path $publish 'KeePassXCCardPrint.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw 'Application build did not produce KeePassXCCardPrint.exe.'

@@ -4,8 +4,8 @@ using Avalonia.Threading;
 
 namespace KeePassXCCardPrint.Services;
 
-// UI-only dimensions in DIPs. Never change print geometry or the saved toolbar
-// preference in response to a temporary viewport constraint.
+// UI-only dimensions in DIPs. Docking is derived from the viewport, never
+// from a saved preference, and does not change print geometry.
 internal static class AdaptiveViewport
 {
     internal static double MappingFraction(double value) =>
@@ -17,13 +17,19 @@ internal static class AdaptiveViewport
     internal static double RestrictionsHeight(double height) =>
         Math.Max(0, Math.Min(150, Math.Min(height*.3, height-190)));
 
-    // 11/10 commands: 29-DIP tools, four 42-DIP flyout tools, 2-DIP
+    // A side-docked column uses one uniform width, including the help button
+    // and all dropdowns. Horizontal docking retains the compact dimensions.
+    internal static double ToolbarButtonWidth(bool dockedSide, bool flyout) =>
+        dockedSide || flyout ? 42 : 29;
+
+    // 11/10 commands: seven/six normal tools, four flyouts, 2-DIP
     // intra-group gaps and five 8-DIP group divisions (including the rule).
     // Reserve the 4-DIP host padding and a small layout-rounding allowance.
     internal static double CompactToolbarWidth(bool duplex) =>
-        (duplex ? 7 : 6)*29 + 4*42 + (duplex ? 5 : 4)*2 + 5*8 + 4 + 3;
-    internal static bool UseSideToolbar(string preference, double width, bool duplex) =>
-        preference == "side" || (width > 0 && width < CompactToolbarWidth(duplex));
+        (duplex ? 7 : 6)*ToolbarButtonWidth(false, false) + 4*ToolbarButtonWidth(false, true) +
+        (duplex ? 5 : 4)*2 + 5*8 + 4 + 3;
+    internal static bool UseSideToolbar(double width, bool duplex) =>
+        double.IsFinite(width) && width > 0 && width < CompactToolbarWidth(duplex);
 
     internal static double DialogHeight(double workingHeightPx, double scaling) =>
         Math.Max(120, workingHeightPx / Math.Max(.1, scaling) - 40);

@@ -10,18 +10,17 @@ public static class CloudArchiveSelfTests
 {
     // The explicit probe must not inspect or touch the production ZIP. Its
     // isolated network substitute stores only the random verification object.
-    private sealed class CloudProbeStore : ICloudTransport
+    private sealed class CloudProbeStore
     {
         public readonly Dictionary<string, byte[]> Objects = new(StringComparer.Ordinal);
         public readonly List<string> Operations = [];
-        public CloudProvider Provider => CloudProvider.WebDav;
-        public CloudCapabilities Capabilities => new(false, false, false);
-        public Task<bool> CheckConnectionAsync(CancellationToken ct) => Task.FromResult(true);
+        public bool FailDelete { get; set; }
+        public bool CorruptDownload { get; set; }
         public Task<bool> DownloadAsync(string path, string destination, CancellationToken ct)
         {
             Operations.Add("download:" + path);
             if (!Objects.TryGetValue(path, out var bytes)) return Task.FromResult(false);
-            File.WriteAllBytes(destination, bytes);
+            File.WriteAllBytes(destination, CorruptDownload ? new byte[] { 0 } : bytes);
             return Task.FromResult(true);
         }
         public Task UploadAsync(string source, string path, CloudWriteMode mode, CancellationToken ct)
@@ -32,15 +31,22 @@ public static class CloudArchiveSelfTests
             Objects[path] = File.ReadAllBytes(source);
             return Task.CompletedTask;
         }
-        public Task<IReadOnlyList<CloudObjectInfo>> ListAsync(string directory, CancellationToken ct)
-            => Task.FromResult<IReadOnlyList<CloudObjectInfo>>([]);
         public Task<CloudObjectInfo?> GetInfoAsync(string path, CancellationToken ct)
-            => Task.FromResult<CloudObjectInfo?>(null);
+        {
+            Operations.Add("info:" + path);
+            return Task.FromResult<CloudObjectInfo?>(Objects.TryGetValue(path, out var bytes)
+                ? new CloudObjectInfo(path, DateTimeOffset.UtcNow, bytes.Length) : null);
+        }
         public Task EnsureDirectoryAsync(string directory, CancellationToken ct)
         { Operations.Add("directory:" + directory); return Task.CompletedTask; }
         public Task DeleteAsync(string path, CancellationToken ct)
-        { Operations.Add("delete:" + path); Objects.Remove(path); return Task.CompletedTask; }
-        public void Dispose() { }
+        {
+            Operations.Add("delete:" + path);
+            if (FailDelete) throw new CloudOperationException(new CloudIssue("WRITE_OUTCOME_UNKNOWN",
+                CloudFailureKind.Unknown, CloudRecoveryAction.VerifyWriteOutcome,
+                "Synthetic uncertain deletion", WriteOutcomeUnknown: true));
+            Objects.Remove(path); return Task.CompletedTask;
+        }
     }
     public static string Report { get; private set; } = "";
     private static void Assert(bool condition, string name)
@@ -205,8 +211,10 @@ public static class CloudArchiveSelfTests
             var originalArchive = Encoding.UTF8.GetBytes("must-not-be-modified");
             var archiveKey = CloudConnectionStore.RemoteFilePath(configured);
             cloudProbe.Objects[archiveKey] = originalArchive.ToArray();
-            CloudTransportAdapter.VerifyWithTransportAsync(configured, cloudProbe,
-                CancellationToken.None).GetAwaiter().GetResult();
+            void RunProbe(CloudProbeStore probe) => CloudTransportAdapter.VerifyWithTransportAsync(configured,
+                probe.EnsureDirectoryAsync, probe.UploadAsync, probe.DownloadAsync, probe.DeleteAsync,
+                probe.GetInfoAsync, CancellationToken.None).GetAwaiter().GetResult();
+            RunProbe(cloudProbe);
             Assert(cloudProbe.Objects.Count == 1 &&
                 cloudProbe.Objects[archiveKey].AsSpan().SequenceEqual(originalArchive) &&
                 cloudProbe.Operations.Any(x => x.StartsWith("upload:", StringComparison.Ordinal)) &&
@@ -215,6 +223,24 @@ public static class CloudArchiveSelfTests
                 !cloudProbe.Operations.Any(x => x.Contains("configuration.zip", StringComparison.Ordinal)),
                 "connection probe leaves the real archive completely untouched");
             log.AppendLine("[PASS] Real-archive isolation during connection probe");
+            var uncertainProbe = new CloudProbeStore { FailDelete = true };
+            try { RunProbe(uncertainProbe); throw new InvalidOperationException("Expected uncertain deletion"); }
+            catch (CloudOperationException ex) when (ex.Issue.WriteOutcomeUnknown)
+            { Assert(!CloudTransportAdapter.IsOffline(ex), "uncertain mutation is not an offline success"); }
+            Assert(uncertainProbe.Operations.Count(x => x.StartsWith("delete:", StringComparison.Ordinal)) == 1,
+                "uncertain probe deletion is not replayed");
+            var corruptProbe = new CloudProbeStore { CorruptDownload = true };
+            Reject(() => RunProbe(corruptProbe), "corrupt cloud probe must fail verification");
+            Assert(!corruptProbe.Operations.Any(x => x.StartsWith("delete:", StringComparison.Ordinal)),
+                "unverified probe object must not be deleted");
+            try
+            {
+                CloudTransportAdapter.RequireConnected(new CloudConnectionStatus(CloudAvailability.Unknown,
+                    CloudAuthenticationState.AuthenticationRequired, DateTimeOffset.UtcNow));
+                throw new InvalidOperationException("Expected unverified status rejection");
+            }
+            catch (CloudOperationException) { }
+            log.AppendLine("[PASS] Managed cloud outcome handling and verified probe cleanup");
             foreach (var language in new[] { "ru", "uk", "en" })
             foreach (var darkTheme in new[] { true, false })
             {

@@ -312,6 +312,7 @@ public sealed partial class ShellViewModel
         ClearVault();
         _snapshot = DemoVaultFactory.Create();
         _isDemoMode = true;
+        RelocalizeTemplatePreview();
         Changed(nameof(IsDemoMode));
         Changed(nameof(IsRealMode));
         Changed(nameof(HasRecords));
@@ -392,7 +393,9 @@ public sealed partial class ShellViewModel
         _snapshot?.ReleaseTracking();
         ReleaseArchiveForVaultClose();
         _selectionSaveTimer.Stop();
-        CloseCardPreview(resetTemplatePreview:!keepTemplateSample || !ArchiveTemplateSampleActive);
+        // A source transition always releases editor samples as well as actual cards.
+        ResetTemplatePreview();
+        CloseCardPreview(resetTemplatePreview:false);
         foreach (var r in VaultRecords)
         {
             r.PropertyChanged -= RecordChanged;
@@ -406,6 +409,7 @@ public sealed partial class ShellViewModel
         ClearHistoryWorkspace();
         _snapshot = null;
         _isDemoMode = false;
+        RelocalizeTemplatePreview("actual");
         _outputGeneration++; _outputSaving = false;
         _freshnessRows.Clear();
         NotifyOutputTracking();
@@ -425,10 +429,7 @@ public sealed partial class ShellViewModel
         VaultStatus = "База закрыта";
         PasswordInput = "";
         if(keepTemplateSample && TemplateEditorActive && TemplateArchiveMode)
-        {
-            ShowLiveArchiveTemplate();
-            if(_archiveSampleFrames.Current is null)ScheduleTemplatePreview();
-        }
+            ScheduleTemplatePreview();
     }
 
     public void SaveVaultPreferences() => SaveVaultPreferences(throwOnFailure: false);

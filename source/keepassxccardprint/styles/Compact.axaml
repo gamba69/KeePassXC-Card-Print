@@ -147,6 +147,14 @@
   </Style>
   <!-- Popup surfaces must follow the application palette; Avalonia's default
        Fluent flyouts otherwise remain graphite-gray in our navy theme. -->
+  <Style Selector="ToolTip">
+    <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource KpBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="3" />
+    <Setter Property="Padding" Value="6,4" />
+  </Style>
   <Style Selector="FlyoutPresenter">
     <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
@@ -260,6 +268,14 @@
   <Style Selector="Button.preview-tool.representation-selected">
     <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}"/>
+  </Style>
+  <Style Selector="Button.preview-tool.representation-selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}" />
+  </Style>
+  <Style Selector="Button.preview-tool.representation-selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowMarkedBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource KpAccentBrush}" />
   </Style>
   <Style Selector="ToggleButton.preview-tool:checked">
     <Setter Property="Background" Value="{DynamicResource KpSelectedBrush}"/>
@@ -531,6 +547,11 @@
     <Setter Property="Background" Value="{DynamicResource KpRowMarkedHoverBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource KpSelectedTextBrush}" />
   </Style>
+  <!-- The unoccupied area of every mapping/history table uses the same surface as its rows. -->
+  <Style Selector="ListBox.mapping-list">
+    <Setter Property="Background" Value="{DynamicResource KpSurfaceBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+  </Style>
   <Style Selector="ListBox.mapping-list ListBoxItem">
     <Setter Property="MinHeight" Value="25" />
     <Setter Property="Padding" Value="0" />
@@ -551,6 +572,26 @@
   </Style>
   <Style Selector="ListBox.mapping-list ListBoxItem:selected:pointerover">
     <Setter Property="Background" Value="{DynamicResource KpRowMarkedHoverBrush}" />
+  </Style>
+  <Style Selector="ListBox.mapping-list ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+  </Style>
+  <Style Selector="ListBox.mapping-list ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowMarkedHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+  </Style>
+  <Style Selector="ListBox.mapping-list ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowMarkedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+  </Style>
+  <Style Selector="ListBox.mapping-list ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowMarkedHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
+  </Style>
+  <Style Selector="ListBox.mapping-list ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource KpRowMarkedHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource KpTextBrush}" />
   </Style>
   <!-- Camera inventory uses the mapping table palette, including the Fluent
        presenter states which otherwise override ListBoxItem.Background. -->

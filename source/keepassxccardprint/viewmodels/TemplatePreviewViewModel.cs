@@ -27,7 +27,7 @@ public sealed partial class ShellViewModel
     private PreviewHitRegion? _templateHoverRegion, _templateSelectedRegion;
     public bool TemplatePreviewOptionsVisible => TemplateEditorActive;
     // The same selector distinguishes actual output from editor-only examples.
-    public bool ArchiveTemplateSampleActive => TemplateEditorActive && TemplateArchiveMode && _templatePreviewMode?.Id!="actual";
+    public bool ArchiveTemplateSampleActive => IsDemoMode && TemplateEditorActive && TemplateArchiveMode && _templatePreviewMode?.Id=="archive-sample";
     public bool ShowPrintJobControls => !TemplatePreviewForced;
     public bool PreviewStandardRepresentationSelected => TemplatePreviewForced ? TemplateStandardMode : IsOrdinaryPrintMode;
     public bool PreviewArchiveRepresentationSelected => TemplatePreviewForced ? TemplateArchiveMode : IsArchivePrintMode;
@@ -118,7 +118,10 @@ public sealed partial class ShellViewModel
             TemplatePreviewModes.Clear();
             void Add(string key,string ru,string uk,string en) => TemplatePreviewModes.Add(new(key,TemplateEditorLayout.L(_settings.Language,ru,uk,en)));
             Add("actual","По данным","За даними","Actual");
-            if(TemplateArchiveMode) Add("archive-sample","Образец","Зразок","Sample");
+            if(TemplateArchiveMode)
+            {
+                if(IsDemoMode) Add("archive-sample","Образец","Зразок","Sample");
+            }
             else
             {
                 Add("front","Лицо","Лице","Front");
@@ -137,10 +140,16 @@ public sealed partial class ShellViewModel
     }
     private bool HasTemplateActualData => _snapshot is not null && _selectedCount>0 &&
         (TemplateArchiveMode ? ShowArchivePrintSettings : !IsArchivePrintMode);
-    private string DefaultTemplatePreviewMode()=>HasTemplateActualData?"actual":TemplateArchiveMode?"archive-sample":"front";
+    private string DefaultTemplatePreviewMode()=>HasTemplateActualData || !IsDemoMode?"actual":TemplateArchiveMode?"archive-sample":"front";
     private void EnsureTemplatePreviewSelection()
     {
         if(!TemplateEditorActive)return;
+        if(!IsDemoMode)
+        {
+            _autoTemplateSample=false;
+            if(!HasTemplateActualData || _templatePreviewMode?.Id=="archive-sample") SelectTemplatePreviewMode("actual");
+            return;
+        }
         if(!HasTemplateActualData && _templatePreviewMode?.Id=="actual")
         { _autoTemplateSample=true;SelectTemplatePreviewMode(DefaultTemplatePreviewMode()); }
         else if(HasTemplateActualData && _autoTemplateSample)
@@ -148,7 +157,7 @@ public sealed partial class ShellViewModel
     }
     private void ShowLiveArchiveTemplate()
     {
-        if(TemplateEditorActive && TemplateArchiveMode && !HasTemplateActualData)
+        if(IsDemoMode && TemplateEditorActive && TemplateArchiveMode && !HasTemplateActualData)
         { _autoTemplateSample=true;SelectTemplatePreviewMode("archive-sample"); }
     }
     private string ForcedPreviewCaption => ArchiveTemplateSampleActive
@@ -197,7 +206,7 @@ public sealed partial class ShellViewModel
     private void ScheduleTemplatePreview()
     {
         EnsureTemplatePreviewSelection();
-        // Only synthetic archive samples may survive a rebuild. Ordinary forced
+        // Only explicitly opened demo archive samples may survive a rebuild. Ordinary forced
         // previews may contain real secrets and retain their existing lifecycle.
         bool keepArchiveScene = ArchiveTemplateSampleActive && _archiveSampleFrames.Current is not null;
         CancelTemplatePreview(keepArchiveScene);
@@ -253,31 +262,22 @@ public sealed partial class ShellViewModel
                         var parts=CardLayoutEngine.Build(partner is null ? [record] : [record,partner],appearance,mapping,cancellationToken:token);
                         var current=parts.FirstOrDefault(c=>c.Front.Record.Uuid==record.Uuid && c.Front.Number==partNumber)
                             ?? parts.FirstOrDefault(c=>c.Front.Record.Uuid==record.Uuid);
-                        if(current is not null && (mode=="front" || (mode=="back" && current.Continuation is not null) ||
-                            (mode=="empty" && current.Continuation is null))) card=current;
-                    }
-                    bool demo=card is null;
-                    if(card is null)
-                    {
-                        var example=new VaultRecord
+                        if(current is not null)
                         {
-                            Uuid=Guid.Parse("00000000-0000-0000-0000-000000000001"),Title="Demo account",Group="DEMO",
-                            UserName="demo@example.invalid",Password="TEST-0000-DEMO",Url="https://example.invalid",
-                            Notes="Synthetic preview only",IconId=10
-                        };
-                        var parts=CardLayoutEngine.Build([example],appearance,mapping,cancellationToken:token);
-                        var front=parts.FirstOrDefault()?.Front ?? new CardPart(example,[],1,1);
-                        card=new PhysicalCard(front,mode=="back"?parts.FirstOrDefault()?.Continuation ?? front:null);
+                            if(mode=="empty")card=new PhysicalCard(current.Front,null);
+                            else if(mode=="front" || (mode=="back" && current.Continuation is not null))card=current;
+                        }
                     }
-                    var scene=CardSkiaRenderer.Record(card,appearance,mode!="front");
-                    return (Scene:scene,Demo:demo);
+                    // Missing data or a missing back is not a reason to invent an account.
+                    if(card is null)return (SkiaPreviewScene?)null;
+                    return (SkiaPreviewScene?)CardSkiaRenderer.Record(card,appearance,mode!="front");
                 }
                 finally { _previewRenderGate.Release(); }
             },token);
             if(token.IsCancellationRequested || !ReferenceEquals(_templatePreviewCancellation,cancellation))
-            { result.Scene.Dispose(); return; }
-            _templatePreviewScene=result.Scene;
-            _templatePreviewDemo=result.Demo;
+            { result?.Dispose(); return; }
+            _templatePreviewScene=result;
+            _templatePreviewDemo=IsDemoMode && result is not null;
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested) { }
         catch(Exception)

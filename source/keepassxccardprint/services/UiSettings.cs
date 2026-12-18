@@ -62,7 +62,6 @@ public sealed class UiSettings
     public int PreviewZoomPercent { get; set; } = 100;
     // Adjustable wheel sensitivity, percent per wheel notch; no rendering cost.
     public int PreviewWheelStepPercent { get; set; } = 8;
-    public string PreviewToolbarDock { get; set; } = "top";
     public double MappingListFraction { get; set; } = .45;
     public bool PreviewShowSheets { get; set; }
     public string PrintRepresentationMode { get; set; } = PrintRepresentation.Standard;
@@ -133,7 +132,6 @@ public sealed class UiSettingsStore
         data.PrintRepresentationMode = PrintRepresentation.Normalize(data.PrintRepresentationMode);
         data.ApplicationQrDensity=QrDensityProfiles.Normalize(data.ApplicationQrDensity,0);
         data.ArchiveQrDensity=QrDensityProfiles.Normalize(data.ArchiveQrDensity);
-        data.PreviewToolbarDock = data.PreviewToolbarDock is "top" or "side" ? data.PreviewToolbarDock : "top";
         data.MappingListFraction = AdaptiveViewport.MappingFraction(data.MappingListFraction);
         data.PreviewAnimationDurationMs = Math.Clamp(data.PreviewAnimationDurationMs,50,500);
         data.PreviewZoomPercent = Math.Clamp(data.PreviewZoomPercent,5,600);

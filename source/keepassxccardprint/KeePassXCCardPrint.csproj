@@ -13,33 +13,33 @@
     <ApplicationIcon>assets\CardPrint_white.ico</ApplicationIcon>
     <AssemblyName>KeePassXCCardPrint</AssemblyName>
     <RootNamespace>KeePassXCCardPrint</RootNamespace>
-    <Version>12.7.24</Version>
+    <Version>13.0.3</Version>
     <!-- Opt-in diagnostics for third-party trim warnings; keep normal warning policy. -->
     <TrimmerSingleWarn Condition="'$(KpcTrimDiagnostics)' == 'true'">false</TrimmerSingleWarn>
     <WarningsAsErrors>$(WarningsAsErrors);CA1416;IL2026;IL2070;IL2072;IL2075;IL3050;IL3053;AVLN5001</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.5" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <!-- Explicit renderer/shaper: both selected in Program.cs; NuGet 4 wins over Avalonia's minimum 3.x. -->
-    <PackageReference Include="Avalonia.Skia" Version="12.1.5" />
-    <PackageReference Include="Avalonia.HarfBuzz" Version="12.1.5" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Skia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <PackageReference Include="FluentIcons.Avalonia" Version="2.1.345" />
-    <PackageReference Include="KeePassXC.Kdbx" Version="0.5.1" />
+    <PackageReference Include="KeePassXC.Kdbx" Version="0.5.3" />
     <!-- Already the KDBX and technology-test dependency; now used directly by KPC Argon2id. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="Yubico.YubiKey" Version="1.18.0" />
+    <PackageReference Include="Yubico.YubiKey" Version="1.18.2" />
     <!-- Pin CBOR to the patched .NET 10 servicing version (GHSA-vmv3-wvjp-wqpj; GHSA-jhxf-6qff-p2jg). -->
     <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
     <PackageReference Include="SkiaSharp" Version="4.154.0" />
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="4.154.0" />
     <!-- Version 4 of SkiaSharp.HarfBuzz requires HarfBuzz 14; do not leave Avalonia's older minimum in charge. -->
     <PackageReference Include="HarfBuzzSharp" Version="14.2.1.400" />
-    <PackageReference Include="QRCoder" Version="1.8.1" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="ZXing.Net" Version="0.16.11" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.2" />
-    <PackageReference Include="KeePassXC.CloudTransport" Version="1.0.4" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+    <PackageReference Include="KeePassXC.CloudTransport" Version="2.1.0" />
     <PackageReference Include="Meziantou.Framework.Unicode" Version="2.0.16" />
     <!-- Application branding: each ICO contains native sizes from 16 to 256 px. -->
     <AvaloniaResource Include="assets/CardPrint_black.ico" />
@@ -82,6 +82,7 @@
       <_AboutVerHarfBuzzSharp>@(PackageReference->WithMetadataValue('Identity','HarfBuzzSharp')->'%(Version)')</_AboutVerHarfBuzzSharp>
       <_AboutVerFluentIcons>@(PackageReference->WithMetadataValue('Identity','FluentIcons.Avalonia')->'%(Version)')</_AboutVerFluentIcons>
       <_AboutVerKeePass>@(PackageReference->WithMetadataValue('Identity','KeePassXC.Kdbx')->'%(Version)')</_AboutVerKeePass>
+      <_AboutVerCloudTransport>@(PackageReference->WithMetadataValue('Identity','KeePassXC.CloudTransport')->'%(Version)')</_AboutVerCloudTransport>
       <_AboutVerYubiKey>@(PackageReference->WithMetadataValue('Identity','Yubico.YubiKey')->'%(Version)')</_AboutVerYubiKey>
       <_AboutVerQRCoder>@(PackageReference->WithMetadataValue('Identity','QRCoder')->'%(Version)')</_AboutVerQRCoder>
     </PropertyGroup>
@@ -92,6 +93,7 @@
     <Error Condition="'$(_AboutVerHarfBuzzSharp)' == ''" Text="Missing HarfBuzzSharp package version for the About manifest." />
     <Error Condition="'$(_AboutVerFluentIcons)' == ''" Text="Missing FluentIcons package version for the About manifest." />
     <Error Condition="'$(_AboutVerKeePass)' == ''" Text="Missing KeePass package version for the About manifest." />
+    <Error Condition="'$(_AboutVerCloudTransport)' == ''" Text="Missing CloudTransport package version for the About manifest." />
     <Error Condition="'$(_AboutVerYubiKey)' == ''" Text="Missing YubiKey package version for the About manifest." />
     <Error Condition="'$(_AboutVerQRCoder)' == ''" Text="Missing QRCoder package version for the About manifest." />
     <Error Condition="'$(_AboutVerAvaloniaDesktop)' == ''" Text="Missing AvaloniaDesktop package version for the About manifest." />
@@ -101,7 +103,7 @@
     <Error Condition="'$(_AboutVerSkiaAssets)' == ''" Text="Missing SkiaAssets package version for the About manifest." />
     <Error Condition="'$(_AboutVerHarfBuzzAssets)' == ''" Text="Missing HarfBuzzAssets package version for the About manifest." />
     <WriteLinesToFile File="$(IntermediateOutputPath)AboutDependencyVersions.g.cs"
-      Lines="namespace KeePassXCCardPrint.Services { internal static class AboutDependencyVersions { public const string Avalonia = &quot;$(_AboutVerAvalonia)&quot;%3B public const string AvaloniaWin32 = &quot;$(_AboutVerAvaloniaWin32)&quot;%3B public const string AvaloniaDesktop = &quot;$(_AboutVerAvaloniaDesktop)&quot;%3B public const string AvaloniaSkia = &quot;$(_AboutVerAvaloniaSkia)&quot;%3B public const string AvaloniaThemes = &quot;$(_AboutVerAvaloniaThemes)&quot;%3B public const string AvaloniaHarfBuzz = &quot;$(_AboutVerAvaloniaHarfBuzz)&quot;%3B public const string SkiaAssets = &quot;$(_AboutVerSkiaAssets)&quot;%3B public const string SkiaSharpHarfBuzz = &quot;$(_AboutVerSkiaSharpHarfBuzz)&quot;%3B public const string SkiaSharp = &quot;$(_AboutVerSkiaSharp)&quot;%3B public const string HarfBuzzAssets = &quot;$(_AboutVerHarfBuzzAssets)&quot;%3B public const string HarfBuzzSharp = &quot;$(_AboutVerHarfBuzzSharp)&quot;%3B public const string FluentIcons = &quot;$(_AboutVerFluentIcons)&quot;%3B public const string KeePass = &quot;$(_AboutVerKeePass)&quot;%3B public const string YubiKey = &quot;$(_AboutVerYubiKey)&quot;%3B public const string QRCoder = &quot;$(_AboutVerQRCoder)&quot;%3B } }"
+      Lines="namespace KeePassXCCardPrint.Services { internal static class AboutDependencyVersions { public const string Avalonia = &quot;$(_AboutVerAvalonia)&quot;%3B public const string AvaloniaWin32 = &quot;$(_AboutVerAvaloniaWin32)&quot;%3B public const string AvaloniaDesktop = &quot;$(_AboutVerAvaloniaDesktop)&quot;%3B public const string AvaloniaSkia = &quot;$(_AboutVerAvaloniaSkia)&quot;%3B public const string AvaloniaThemes = &quot;$(_AboutVerAvaloniaThemes)&quot;%3B public const string AvaloniaHarfBuzz = &quot;$(_AboutVerAvaloniaHarfBuzz)&quot;%3B public const string SkiaAssets = &quot;$(_AboutVerSkiaAssets)&quot;%3B public const string SkiaSharpHarfBuzz = &quot;$(_AboutVerSkiaSharpHarfBuzz)&quot;%3B public const string SkiaSharp = &quot;$(_AboutVerSkiaSharp)&quot;%3B public const string HarfBuzzAssets = &quot;$(_AboutVerHarfBuzzAssets)&quot;%3B public const string HarfBuzzSharp = &quot;$(_AboutVerHarfBuzzSharp)&quot;%3B public const string FluentIcons = &quot;$(_AboutVerFluentIcons)&quot;%3B public const string KeePass = &quot;$(_AboutVerKeePass)&quot;%3B public const string CloudTransport = &quot;$(_AboutVerCloudTransport)&quot;%3B public const string YubiKey = &quot;$(_AboutVerYubiKey)&quot;%3B public const string QRCoder = &quot;$(_AboutVerQRCoder)&quot;%3B } }"
       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)AboutDependencyVersions.g.cs" />

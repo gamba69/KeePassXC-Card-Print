@@ -517,7 +517,7 @@ public sealed class CloudConfigurationSync : IDisposable
                 progress?.Report("sync.destination");
                 throw new InvalidOperationException("Cloud destination requires explicit selection in Settings.");
             }
-            using var transport = CloudTransportFactory.Create(CloudTransportAdapter.Options(profile),
+            await using var transport = CloudTransportFactory.Create(CloudTransportAdapter.Options(profile),
                 CloudTransportAdapter.Services(new TransferObserver(this)));
             progress?.Report("sync.remote");
             SetStatus("Checking");
@@ -528,8 +528,8 @@ public sealed class CloudConfigurationSync : IDisposable
             if (!forceUpload)
             {
                 if (forceDownload) { realTransfer = true; SetActivity("Downloading"); }
-                var remoteExists = await RetryAsync(() => transport.DownloadAsync(
-                    CloudConnectionStore.RemoteFilePath(profile), remoteFile, ct), ct);
+                var remoteExists = await transport.DownloadAsync(
+                    CloudConnectionStore.RemoteFilePath(profile), remoteFile, ct);
                 if (remoteExists) remote = CloudConfigurationArchive.ReadVerified(remoteFile, remoteStage);
             }
             if (background && !_started) return; // stopped while inspecting, before changing data
@@ -613,18 +613,17 @@ public sealed class CloudConfigurationSync : IDisposable
             _journal.LocalSignature = publishedSignature;
             _journal.Pending = true;
             SaveJournal();
-            await RetryAsync(async () =>
-            {
-                await transport.EnsureDirectoryAsync(CloudConnectionStore.RemoteFolder(profile), ct);
-                await transport.UploadAsync(outgoing, CloudConnectionStore.RemoteFilePath(profile),
-                    CloudWriteMode.Replace, ct);
-                return true;
-            }, ct);
+            // CloudConnection owns read retries and mutation outcome classification.
+            // Never retry a remote write in this logical operation. The next sync
+            // reads the actual snapshot and reconciles the persisted journal first.
+            await transport.EnsureDirectoryAsync(CloudConnectionStore.RemoteFolder(profile), ct);
+            await transport.UploadAsync(outgoing, CloudConnectionStore.RemoteFilePath(profile),
+                CloudWriteMode.Replace, ct);
             SetActivity("Verifying");
             progress?.Report("sync.confirm");
             var confirmation = Path.Combine(scratch, "confirmation.zip");
-            if (!await RetryAsync(() => transport.DownloadAsync(
-                CloudConnectionStore.RemoteFilePath(profile), confirmation, ct), ct))
+            if (!await transport.DownloadAsync(
+                CloudConnectionStore.RemoteFilePath(profile), confirmation, ct))
                 throw new IOException("Cloud verification download failed.");
             var confirmationStage = Path.Combine(scratch, "verified");
             var verified = CloudConfigurationArchive.ReadVerified(confirmation, confirmationStage);
@@ -656,11 +655,10 @@ public sealed class CloudConfigurationSync : IDisposable
         }
         catch (Exception ex)
         {
-            // A failed ordinary poll need not claim a local save failed.
-            if (dirty || realTransfer || flushOnly || Activity.Stage == "Pending") SetActivity("Error", ex.Message);
-            SetStatus(ex is CloudTransportException transportError &&
-                transportError.Kind is CloudFailureKind.Transient or CloudFailureKind.RateLimited || ex is IOException
-                ? "Offline" : "Error", ex.Message);
+            // Managed issues are safe diagnostics; uncertain writes are not an offline success.
+            var message = CloudTransportAdapter.ErrorText(ex);
+            if (dirty || realTransfer || flushOnly || Activity.Stage == "Pending") SetActivity("Error", message);
+            SetStatus(CloudTransportAdapter.IsOffline(ex) ? "Offline" : "Error", message);
             throw;
         }
         finally
@@ -672,19 +670,6 @@ public sealed class CloudConfigurationSync : IDisposable
         }
     }
 
-    private static async Task<T> RetryAsync<T>(Func<Task<T>> work, CancellationToken ct)
-    {
-        for (var attempt = 0; ; ++attempt)
-        {
-            ct.ThrowIfCancellationRequested();
-            try { return await work(); }
-            catch (CloudTransportException ex) when (
-                attempt < 2 && ex.Kind is CloudFailureKind.Transient or CloudFailureKind.RateLimited)
-            { await Task.Delay(TimeSpan.FromSeconds(1 << attempt), ct); }
-            catch (IOException) when (attempt < 2)
-            { await Task.Delay(TimeSpan.FromSeconds(1 << attempt), ct); }
-        }
-    }
     public void Dispose()
     {
         if (_disposed) return;
@@ -725,7 +710,13 @@ internal static class CloudTransportAdapter
         GoogleRefreshTokenTarget = CloudConnectionStore.GoogleRefreshTarget,
         ProtonCliExecutable = profile.Provider == "ProtonDrive"
             ? PlatformServices.Current.Cloud.ResolveProtonExecutable(profile.ProtonExecutable)
-            : profile.ProtonExecutable,
+            : null,
+        // The official CLI uses one OS-user authentication session. Its runtime
+        // serializes operations across participating apps; keep our cache separate.
+        ProtonAllowSharedSession = profile.Provider == "ProtonDrive",
+        ProtonDataDirectory = profile.Provider == "ProtonDrive" ? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "KeePassXC.CloudTransport", "Proton", "card-print-data") : null,
         Timeout = TimeSpan.FromSeconds(75)
     };
     public static CloudTransportServices Services(IProgress<CloudTransferProgress>? progress = null)
@@ -734,57 +725,75 @@ internal static class CloudTransportAdapter
         return progress is null ? services : services with { TransferProgress = progress };
     }
 
-    // Never touch configuration.zip while testing. A random independent object
-    // verifies authentication, folder creation, upload, download and deletion.
+    internal static bool IsOffline(Exception ex) =>
+        ex is not CloudOperationException { Issue.WriteOutcomeUnknown: true } &&
+        (CloudErrorClassifier.Classify(ex) is CloudFailureKind.Transient or CloudFailureKind.RateLimited || ex is IOException);
+
+    internal static string ErrorText(Exception ex) => ex is CloudOperationException operation
+        ? operation.Issue.Code + ": " + operation.Issue.Message : ex.Message;
+
+    internal static void RequireConnected(CloudConnectionStatus status)
+    {
+        if (status.Availability == CloudAvailability.Available &&
+            status.Authentication == CloudAuthenticationState.Authenticated) return;
+        throw new CloudOperationException(status.Issue ?? new CloudIssue("CONNECTION_NOT_VERIFIED",
+            CloudFailureKind.Unknown, CloudRecoveryAction.InspectDiagnostics, "Cloud connection was not verified."));
+    }
+
+    // The test uses an independent random object and never reads configuration.zip.
+    // Keep the same remote folder semantics; use the managed API for all operations.
     public static async Task VerifyAsync(CloudConnectionProfile profile, CancellationToken ct,
         IProgress<string>? progress = null,
         IProgress<CloudTransferProgress>? transferProgress = null)
     {
-        using var transport = CloudTransportFactory.Create(Options(profile), Services(transferProgress));
-        await VerifyWithTransportAsync(profile, transport, ct, progress, recordVerification: true);
+        await using var transport = CloudTransportFactory.Create(Options(profile), Services(transferProgress));
+        await VerifyWithTransportAsync(profile, transport.EnsureDirectoryAsync, transport.UploadAsync,
+            transport.DownloadAsync, transport.DeleteAsync, transport.GetInfoAsync, ct, progress);
+        CloudConnectionStore.MarkVerified(profile);
+        progress?.Report("test.complete");
     }
-    // Test seam: an isolated in-memory store proves the check never reads or
-    // modifies configuration.zip, without real cloud credentials or network.
+
+    // Narrow test seam for the application-level verification workflow, not a second transport.
     internal static async Task VerifyWithTransportAsync(CloudConnectionProfile profile,
-        ICloudTransport transport, CancellationToken ct, IProgress<string>? progress = null,
-        bool recordVerification = false)
+        Func<string, CancellationToken, Task> ensureDirectory,
+        Func<string, string, CloudWriteMode, CancellationToken, Task> upload,
+        Func<string, string, CancellationToken, Task<bool>> download,
+        Func<string, CancellationToken, Task> delete,
+        Func<string, CancellationToken, Task<CloudObjectInfo?>> getInfo,
+        CancellationToken ct, IProgress<string>? progress = null)
     {
         progress?.Report("test.connect");
         var folder = CloudConnectionStore.RemoteFolder(profile);
         var testFile = folder + "/.connection-test-" + Guid.NewGuid().ToString("N") + ".bin";
         var scratch = Path.Combine(Path.GetTempPath(), "kpc-cloud-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
-        var uploaded = false;
         try
         {
             var source = Path.Combine(scratch, "source.bin");
             var result = Path.Combine(scratch, "result.bin");
             File.WriteAllBytes(source, RandomNumberGenerator.GetBytes(1024));
-            await transport.EnsureDirectoryAsync(folder, ct);
+            await ensureDirectory(folder, ct);
+            if (await getInfo(testFile, ct) is not null)
+                throw new InvalidDataException("Cloud connection test object already exists.");
             progress?.Report("test.upload");
-            await transport.UploadAsync(source, testFile, CloudWriteMode.CreateNew, ct);
-            uploaded = true;
+            await upload(source, testFile, CloudWriteMode.CreateNew, ct);
             progress?.Report("test.download");
-            if (!await transport.DownloadAsync(testFile, result, ct) || !File.Exists(result) ||
+            if (!await download(testFile, result, ct) || !File.Exists(result) ||
                 !CryptographicOperations.FixedTimeEquals(
                     SHA256.HashData(File.ReadAllBytes(source)), SHA256.HashData(File.ReadAllBytes(result))))
                 throw new InvalidDataException("Cloud connection verification failed (SHA-256).");
             progress?.Report("test.cleanup");
-            await transport.DeleteAsync(testFile, ct);
-            uploaded = false;
-            if (recordVerification) CloudConnectionStore.MarkVerified(profile);
-            progress?.Report("test.complete");
+            await delete(testFile, ct);
+            if (await getInfo(testFile, ct) is not null)
+                throw new InvalidDataException("Cloud connection test object still exists.");
         }
         finally
         {
-            // Do not silently mark a connection verified if cleanup fails.
-            if (uploaded)
-            {
-                try { await transport.DeleteAsync(testFile, CancellationToken.None); }
-                catch (Exception) { /* Manual cleanup can be retried by the user. */ }
-            }
+            // Never blindly repeat a failed deletion or delete an unverified object.
+            // A failed probe can leave its random test object for manual cleanup.
             try { Directory.Delete(scratch, recursive: true); }
             catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
     public static async Task AuthenticateAsync(CloudConnectionProfile profile, CancellationToken ct,
@@ -792,22 +801,12 @@ internal static class CloudTransportAdapter
     {
         var options = Options(profile);
         CloudConnectionStore.InvalidateVerification();
-        if (options.Provider == CloudProvider.GoogleDrive)
-        {
-            using var http = new HttpClient { Timeout = options.Timeout };
-            var services = Services() with
-            {
-                GoogleOAuthCallbackPages = CloudOAuthCallbackPages.Create(language, darkTheme)
-            };
-            await new GoogleOAuthSession(options, services, http).LoginAsync(ct);
-        }
-        else if (options.Provider == CloudProvider.ProtonDrive)
-        {
-            using var transport = CloudTransportFactory.Create(options, Services());
-            if (!await ((ICloudAuthentication)transport).LoginAsync(ct))
-                throw new InvalidOperationException("Proton login was cancelled.");
-        }
-        else
+        if (options.Provider is not (CloudProvider.GoogleDrive or CloudProvider.ProtonDrive))
             throw new InvalidOperationException("Configure the connection credentials and run Test.");
+        var services = Services();
+        if (options.Provider == CloudProvider.GoogleDrive)
+            services = services with { GoogleOAuthCallbackPages = CloudOAuthCallbackPages.Create(language, darkTheme) };
+        await using var transport = CloudTransportFactory.Create(options, services);
+        RequireConnected(await transport.LoginAsync(ct));
     }
 }

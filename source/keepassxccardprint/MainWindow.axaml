@@ -955,6 +955,7 @@
                   </Grid>
                 </Border>
                 <ListBox Grid.Row="1" Classes="mapping-list" ItemsSource="{Binding HistoryArchiveCards}" BorderThickness="0"
+                         Background="{DynamicResource KpSurfaceBrush}" Foreground="{DynamicResource KpTextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" MinHeight="0">
                   <ListBox.Styles><Style Selector="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListBox.Styles>
                   <ListBox.ItemTemplate>
@@ -1135,7 +1136,6 @@
                       <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                       <StackPanel Spacing="7" MinWidth="268">
                         <TextBlock Text="{Binding UiPreviewSettings}" Classes="section-heading"/>
-                        <CheckBox Content="{Binding UiPreviewToolbarSide}" IsChecked="{Binding PreviewToolbarSidePreferred,Mode=TwoWay}"/>
                         <CheckBox Content="{Binding UiShowFullSheet}" IsChecked="{Binding PreviewShowSheet,Mode=TwoWay}" IsEnabled="{Binding PreviewSheetToggleEnabled}"/>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                           <TextBlock Text="{Binding UiWheelStep}" VerticalAlignment="Center"/>

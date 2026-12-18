@@ -78,6 +78,17 @@ internal static class ConfigurationFileSelfTests
             var store = new UiSettingsStore(root);
             store.Save(new UiSettings());
             check(CloudConfigurationArchive.Signature(root).Length == 64, "strict cloud snapshot accepts valid settings");
+            // Unknown JSON properties must not become active settings or prevent a strict load.
+            ConfigurationFile.WriteText(store.SettingsPath,
+                "{\"SchemaVersion\":1,\"PreviewToolbarDock\":\"side\",\"Theme\":\"dark\",\"PreviewWheelStepPercent\":12}");
+            var settings = store.LoadForCloud();
+            check(settings.Theme == "dark" && settings.PreviewWheelStepPercent == 12,
+                "removed toolbar setting does not affect reading current settings");
+            store.Save(settings);
+            using (var saved = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(store.SettingsPath)))
+                check(!saved.RootElement.TryGetProperty("PreviewToolbarDock", out _) &&
+                      saved.RootElement.GetProperty("Theme").GetString() == "dark",
+                    "removed toolbar setting is omitted on save without losing current settings");
             ConfigurationFile.WriteText(store.SettingsPath, "not-json");
             rejected = false;
             try { CloudConfigurationArchive.Signature(root); }

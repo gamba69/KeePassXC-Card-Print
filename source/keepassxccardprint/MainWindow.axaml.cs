@@ -389,7 +389,7 @@ public partial class MainWindow : Window
             if (loaded != _sourceWasLoaded) SetSourceConnectionExpanded(!loaded);
             _sourceWasLoaded = loaded;
         }
-        if (ReferenceEquals(sender, _vm) && e.PropertyName is nameof(ShellViewModel.PreviewDuplexControlsVisible) or nameof(ShellViewModel.PreviewToolbarSidePreferred))
+        if (ReferenceEquals(sender, _vm) && e.PropertyName == nameof(ShellViewModel.PreviewDuplexControlsVisible))
             Dispatcher.UIThread.Post(ApplyPreviewToolbarDock, DispatcherPriority.Loaded);
         if (ReferenceEquals(sender,_vm) && e.PropertyName == nameof(ShellViewModel.UiPreviewSettings))
             RefreshPreviewZoomPreset();
@@ -1700,7 +1700,7 @@ public partial class MainWindow : Window
         var toolbar = this.FindControl<StackPanel>("PreviewToolbar");
         if (top is null || side is null || toolbar is null) return;
         double width = this.FindControl<Grid>("PreviewPane")?.Bounds.Width ?? 0;
-        bool dockedSide = AdaptiveViewport.UseSideToolbar(_settings.PreviewToolbarDock, width, _vm.PreviewDuplexControlsVisible);
+        bool dockedSide = AdaptiveViewport.UseSideToolbar(width, _vm.PreviewDuplexControlsVisible);
         if (dockedSide && !ReferenceEquals(side.Content, toolbar))
         {
             top.Child = null;
@@ -1712,25 +1712,32 @@ public partial class MainWindow : Window
             top.Child = toolbar;
         }
         toolbar.Orientation = dockedSide ? Avalonia.Layout.Orientation.Vertical : Avalonia.Layout.Orientation.Horizontal;
-        // The same command groups follow the toolbar in either docking position.
+        var alignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
+        // Apply the same width and alignment to standalone commands and grouped
+        // commands. Flyout chevrons keep their existing horizontal layout.
+        void ArrangeTool(Control tool)
+        {
+            if (!tool.Classes.Contains("preview-tool")) return;
+            tool.Width = AdaptiveViewport.ToolbarButtonWidth(dockedSide, tool is Button { Flyout: not null });
+            tool.HorizontalAlignment = alignment;
+        }
         foreach (var child in toolbar.Children)
         {
             if (child is StackPanel group)
             {
                 group.Orientation = toolbar.Orientation;
-                group.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
-                // The mixed 29/42-DIP buttons remain centred in the side dock.
-                foreach(var tool in group.Children.OfType<Control>())
-                    tool.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
+                group.HorizontalAlignment = alignment;
+                foreach (var tool in group.Children.OfType<Control>()) ArrangeTool(tool);
             }
             else if (child is Border divider && divider.Classes.Contains("toolbar-divider"))
             {
-                divider.Width = dockedSide ? 18 : 1;
+                divider.Width = dockedSide ? 32 : 1;
                 divider.Height = dockedSide ? 1 : 18;
             }
+            else ArrangeTool(child);
         }
         toolbar.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
-        toolbar.HorizontalAlignment = dockedSide ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left;
+        toolbar.HorizontalAlignment = alignment;
         side.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
         top.IsVisible = !dockedSide;
         side.IsVisible = dockedSide;

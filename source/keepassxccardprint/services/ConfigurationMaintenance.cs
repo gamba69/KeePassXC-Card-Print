@@ -328,10 +328,9 @@ internal static class ConfigurationMaintenance
             {
                 // Credentials remain usable until this operation has completed.
                 // Never silently declare a partial (local-only) reset successful.
-                using var transport = CloudTransportFactory.Create(
+                await using var transport = CloudTransportFactory.Create(
                     CloudTransportAdapter.Options(profile), CloudTransportAdapter.Services());
-                if (!await transport.CheckConnectionAsync(ct))
-                    throw new IOException("Cloud cannot be reached. No local settings have been reset.");
+                CloudTransportAdapter.RequireConnected(await transport.CheckAsync(ct));
                 var remotePath = CloudConnectionStore.RemoteFilePath(profile);
                 var previous = Path.Combine(scratch, "previous.zip");
                 if (await transport.DownloadAsync(remotePath, previous, ct))

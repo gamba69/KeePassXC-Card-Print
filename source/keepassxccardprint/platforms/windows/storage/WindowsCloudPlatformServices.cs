@@ -24,55 +24,14 @@ internal sealed class WindowsCloudPlatformServices : ICloudPlatformServices
     public CloudTransportServices CreateServices() => new()
     {
         Secrets = _secrets,
-        Browser = new CloudBrowser(),
-        Cli = new CloudCli(),
-        ProtonLogin = new ProtonLogin()
+        Browser = new CloudBrowser()
+        // No host CLI runner or login launcher: the library owns the process,
+        // cancellation, diagnostics, and cross-application Proton session lock.
     };
 
     private sealed class CloudBrowser : ICloudBrowserLauncher
     {
         public void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-    }
-    private sealed class CloudCli : ICloudCliRunner
-    {
-        public async Task<string> RunAsync(string executable, TimeSpan timeout, CancellationToken ct,
-            params string[] args)
-        {
-            using var process = new Process();
-            process.StartInfo = new ProcessStartInfo(executable)
-            {
-                UseShellExecute = false, RedirectStandardOutput = true,
-                RedirectStandardError = true, CreateNoWindow = true
-            };
-            foreach (var arg in args) process.StartInfo.ArgumentList.Add(arg);
-            if (!process.Start()) throw new IOException("Proton CLI could not start.");
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(timeout);
-            var stdout = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderr = process.StandardError.ReadToEndAsync(timeoutCts.Token);
-            try { await process.WaitForExitAsync(timeoutCts.Token); }
-            catch { if (!process.HasExited) process.Kill(entireProcessTree: true); throw; }
-            var output = await stdout;
-            var error = await stderr;
-            if (process.ExitCode != 0) throw new IOException("Proton CLI failed: " + error);
-            return output;
-        }
-    }
-    private sealed class ProtonLogin : IProtonLoginLauncher
-    {
-        public async Task<bool> StartLoginAsync(string executable, CancellationToken ct)
-        {
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo(executable)
-                { UseShellExecute = false, CreateNoWindow = false }
-            };
-            process.StartInfo.ArgumentList.Add("auth");
-            process.StartInfo.ArgumentList.Add("login");
-            if (!process.Start()) return false;
-            await process.WaitForExitAsync(ct);
-            return process.ExitCode == 0;
-        }
     }
 }
 

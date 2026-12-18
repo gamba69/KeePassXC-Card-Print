@@ -349,8 +349,8 @@ public sealed partial class ShellViewModel
     public bool PrintReady => (IsOrdinaryPrintMode || (HasCurrentArchiveJob && !ArchiveBuildActive)) && _snapshot is not null && !Busy && _selectedCount>0 &&
         !TemplatePreviewForced && _hasPrintSelection && _previewSheets.Count>0 && !_previewExporting &&
         _previewCommittedRevision==_previewRevision && !_appearanceBuildQueued && !_previewTimer.IsEnabled;
-    public bool PreviewEmpty => ShowOrdinaryPrintPreview && !TemplatePreviewForced && _previewScene is null && !_previewUpdating &&
-        string.IsNullOrWhiteSpace(_previewError);
+    public bool PreviewEmpty => ShowOrdinaryPrintPreview && PreviewScene is null && !PreviewUpdating &&
+        string.IsNullOrWhiteSpace(PreviewError);
     public string PreviewCardCount => FormatPrintRepresentationCount();
     public string PreviewFaceLabel => !ShowOrdinaryPrintPreview ? "" : TemplatePreviewForced ? ForcedPreviewCaption : UiText.Tr(_previewShowSheet
         ? (_previewSheets.Count>0 && _previewSheets[_previewSheetIndex].Reverse?"Лист · оборот":"Лист · лицо")

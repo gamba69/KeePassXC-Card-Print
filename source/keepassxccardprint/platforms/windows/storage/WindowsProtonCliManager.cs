@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using KeePassXC.CloudTransport;
 using KeePassXCCardPrint.Platforms;
@@ -15,17 +13,20 @@ namespace KeePassXCCardPrint.Platforms.Windows.Storage;
 internal static class WindowsProtonCliManager
 {
     private static readonly Uri Index = new("https://proton.me/download/drive/cli/index.html");
-    private static readonly SemaphoreSlim Operations = new(1, 1);
     private const string Executable = "proton-drive.exe";
-    private static string ManagedPath => Path.Combine(Environment.GetFolderPath(
+    private static string ManagedPath => ProtonCliRuntime.ManagedExecutable;
+    private static string LegacyPath => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "keepassxccardprint", "tools", Executable);
 
     internal static string Resolve(string? explicitPath)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return Path.GetFullPath(Environment.ExpandEnvironmentVariables(explicitPath.Trim().Trim('"')));
+        if (File.Exists(ManagedPath)) return ManagedPath;
+        // Existing automatic configurations keep working until the user installs
+        // the shared managed CLI. Do not overwrite a legacy or PATH executable.
         foreach (var directory in new[] { AppContext.BaseDirectory,
-            Path.Combine(AppContext.BaseDirectory, "tools"), Path.GetDirectoryName(ManagedPath)! })
+            Path.Combine(AppContext.BaseDirectory, "tools"), Path.GetDirectoryName(LegacyPath)! })
         {
             var candidate = Path.Combine(directory, Executable);
             if (File.Exists(candidate)) return candidate;
@@ -91,50 +92,18 @@ internal static class WindowsProtonCliManager
         if (html.Length > 1_000_000) throw new InvalidDataException("Proton release index is too large.");
         return ParseIndex(html, RuntimeInformation.ProcessArchitecture);
     }
-    private static async Task<Version?> VersionAsync(string path, CancellationToken ct)
-    {
-        if (!File.Exists(path)) return null;
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo(path)
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            }
-        };
-        process.StartInfo.ArgumentList.Add("version");
-        process.StartInfo.Environment["PROTON_DRIVE_LOG_LEVEL"] = "ERROR";
-        if (!process.Start()) throw new IOException("Proton CLI did not start.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        try
-        {
-            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            var result = (await stdout) + " " + (await stderr);
-            var found = Regex.Match(result, @"(?<!\d)(\d+\.\d+\.\d+)(?!\d)");
-            if (process.ExitCode != 0 || !found.Success ||
-                !Version.TryParse(found.Groups[1].Value, out var version))
-                throw new InvalidDataException("Proton CLI did not report a valid version.");
-            return version;
-        }
-        catch
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            throw;
-        }
-    }
     internal static async Task<ProtonCliStatus> CheckAsync(string? configured, CancellationToken ct)
     {
         var path = Resolve(configured);
         if (!File.Exists(path)) return new ProtonCliStatus("missing", Path: path);
         try
         {
-            var installed = await VersionAsync(path, ct);
+            var installed = await ProtonCliRuntime.InspectAsync(path, ct);
+            if (!installed.Compatible)
+                return new ProtonCliStatus("error", Path: path, Error: "Unsupported Proton CLI version: " + installed.Version);
             var latest = await LatestAsync(ct);
-            return new ProtonCliStatus(latest.Version > installed ? "available" : "current",
-                installed?.ToString() ?? "", latest.Version.ToString(), path);
+            return new ProtonCliStatus(latest.Version > Version.Parse(installed.Version) ? "available" : "current",
+                installed.Version, latest.Version.ToString(), path);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception e) { return new ProtonCliStatus("error", Path: path, Error: e.Message); }
@@ -142,94 +111,23 @@ internal static class WindowsProtonCliManager
     internal static async Task<string> InstallAsync(string? configured, IProgress<int>? progress,
         CancellationToken ct)
     {
-        await Operations.WaitAsync(ct);
-        string? temp = null;
-        try
+        // Only the library-managed executable may be installed or replaced.
+        // An explicitly selected external binary is never silently redirected.
+        if (!string.IsNullOrWhiteSpace(configured) && !string.Equals(Resolve(configured),
+            ManagedPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Clear the external Proton CLI path to use the managed installation.");
+        var release = await LatestAsync(ct);
+        progress?.Report(-1);
+        if (File.Exists(ManagedPath))
         {
-            var release = await LatestAsync(ct);
-            var path = Resolve(configured);
-            // Never overwrite a binary found on PATH (or next to a different app)
-            // without explicit selection. Use this app's managed tools folder.
-            if (string.IsNullOrWhiteSpace(configured)) path = ManagedPath;
-            var current = await VersionAsync(path, ct);
-            if (current is not null && current >= release.Version) return path;
-            var folder = Path.GetDirectoryName(path)!;
-            Directory.CreateDirectory(folder);
-            temp = Path.Combine(folder, ".proton-cli-" + Guid.NewGuid().ToString("N") + ".exe");
-            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(12) })
-            using (var response = await http.GetAsync(release.Download, HttpCompletionOption.ResponseHeadersRead, ct))
-            {
-                response.EnsureSuccessStatusCode();
-                const long maxBytes = 450L * 1024 * 1024;
-                if (response.Content.Headers.ContentLength is > maxBytes)
-                    throw new InvalidDataException("Proton CLI download is too large.");
-                await using var source = await response.Content.ReadAsStreamAsync(ct);
-                await using var target = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, 131072, FileOptions.Asynchronous);
-                var buffer = new byte[131072]; long count = 0;
-                int read;
-                while ((read = await source.ReadAsync(buffer, ct)) > 0)
-                {
-                    count += read;
-                    if (count > maxBytes) throw new InvalidDataException("Proton CLI download is too large.");
-                    await target.WriteAsync(buffer.AsMemory(0, read), ct);
-                    progress?.Report(response.Content.Headers.ContentLength is long total && total > 0
-                        ? (int)Math.Clamp(count * 100 / total, 0, 100) : -1);
-                }
-                await target.FlushAsync(ct);
-            }
-            await using (var file = File.OpenRead(temp))
-            {
-                var digest = Convert.ToHexString(await SHA512.HashDataAsync(file, ct));
-                if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(digest),
-                    Convert.FromHexString(release.Sha512)))
-                    throw new InvalidDataException("Proton CLI SHA-512 verification failed.");
-            }
-            if (await VersionAsync(temp, ct) != release.Version)
-                throw new InvalidDataException("Downloaded Proton CLI version mismatch.");
-            // Never replace an executable while the transport is using it.
-            IDisposable? lease = null;
-            for (var i = 0; i < 120 && lease is null; i++)
-            {
-                lease = ProtonCliLease.TryBeginUpdate();
-                if (lease is null) await Task.Delay(500, ct);
-            }
-            if (lease is null) throw new TimeoutException("Proton CLI is in use; update postponed.");
-            using (lease)
-            {
-                var backup = path + ".previous." + Guid.NewGuid().ToString("N");
-                if (File.Exists(path))
-                {
-                    File.Replace(temp, path, backup);
-                    temp = null;
-                    try
-                    {
-                        if (await VersionAsync(path, CancellationToken.None) != release.Version)
-                            throw new InvalidDataException("Installed Proton CLI did not pass version check.");
-                    }
-                    catch { File.Replace(backup, path, null); throw; }
-                    try { File.Delete(backup); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
-                else
-                {
-                    File.Move(temp, path);
-                    temp = null;
-                    try
-                    {
-                        if (await VersionAsync(path, CancellationToken.None) != release.Version)
-                            throw new InvalidDataException("Installed Proton CLI did not pass version check.");
-                    }
-                    catch { File.Delete(path); throw; }
-                }
-            }
-            return path;
+            var installed = await ProtonCliRuntime.InspectAsync(ManagedPath, ct);
+            if (installed.Compatible && Version.Parse(installed.Version) >= release.Version)
+            { progress?.Report(100); return ManagedPath; }
         }
-        finally
-        {
-            if (temp is not null) try { File.Delete(temp); } catch (IOException) { }
-            Operations.Release();
-        }
+        // Release discovery and the trusted vendor digest are host inputs;
+        // downloading, validation, locking, and atomic replacement are library-owned.
+        await ProtonCliRuntime.InstallAsync(release.Version.ToString(), release.Sha512, ct);
+        progress?.Report(100);
+        return ManagedPath;
     }
 }

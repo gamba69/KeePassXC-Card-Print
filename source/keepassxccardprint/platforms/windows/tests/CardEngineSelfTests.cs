@@ -359,10 +359,14 @@ internal static class CardEngineSelfTests
             Check(AdaptiveViewport.RestrictionsHeight(240)==50 && AdaptiveViewport.RestrictionsHeight(800)==150,
                 "expanded print restrictions leave room for both mapping panes");
             Check(AdaptiveViewport.CompactToolbarWidth(true)==428 && AdaptiveViewport.CompactToolbarWidth(false)==397 &&
-                  AdaptiveViewport.UseSideToolbar("top",427,true) && !AdaptiveViewport.UseSideToolbar("top",428,true) &&
-                  AdaptiveViewport.UseSideToolbar("top",396,false) && !AdaptiveViewport.UseSideToolbar("top",397,false) &&
-                  AdaptiveViewport.UseSideToolbar("side",800,false),
-                "compact toolbar allows for wider flyout buttons and adaptive duplex visibility without clipping");
+                  AdaptiveViewport.UseSideToolbar(427,true) && !AdaptiveViewport.UseSideToolbar(428,true) &&
+                  AdaptiveViewport.UseSideToolbar(396,false) && !AdaptiveViewport.UseSideToolbar(397,false) &&
+                  !AdaptiveViewport.UseSideToolbar(800,false) && !AdaptiveViewport.UseSideToolbar(800,true) &&
+                  !AdaptiveViewport.UseSideToolbar(0,true) && !AdaptiveViewport.UseSideToolbar(double.NaN,true),
+                "toolbar docks automatically at the compact width, never pins to the side");
+            Check(AdaptiveViewport.ToolbarButtonWidth(true,false)==42 && AdaptiveViewport.ToolbarButtonWidth(true,true)==42 &&
+                  AdaptiveViewport.ToolbarButtonWidth(false,false)==29 && AdaptiveViewport.ToolbarButtonWidth(false,true)==42,
+                "side-docked tools have one width and horizontal tools restore their compact widths");
             var navigation = new UiSettings { ActiveTab = 2, TemplateRepresentationMode = "archive",
                 StandardTemplateSection = "mapping", ArchiveTemplateSection = "archive-parity", HistorySectionIndex = 2 };
             WorkspaceNavigation.Normalize(navigation);

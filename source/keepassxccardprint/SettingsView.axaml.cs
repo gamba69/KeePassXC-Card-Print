@@ -812,7 +812,7 @@ public partial class SettingsView : UserControl
         {
             _protonStatus = await PlatformServices.Current.Cloud.CheckProtonCliAsync(
                 executable, CancellationToken.None);
-            if (automatic && _protonStatus.State == "available" && Owner is { } owner &&
+            if (automatic && string.IsNullOrWhiteSpace(executable) && _protonStatus.State == "available" && Owner is { } owner &&
                 await AppConfirmations.AskAsync(owner,
                     L("Обновление Proton CLI", "Оновлення Proton CLI", "Proton CLI update"),
                     L("Доступна новая версия Proton Drive CLI. Скачать и установить с проверкой SHA-512?",
