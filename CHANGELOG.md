@@ -1,5 +1,21 @@
 # Changelog
 
+## [13.1.5] - 2026-12-19
+
+- Keep existing hyphens at the end of wrapped BitLocker recovery key and UUID lines. Prefer complete groups for two-line fitting and narrow columns. Add regression checks for exact reconstruction and measured widths.
+
+## [13.1.4] - 2026-12-19
+
+- Generate a deterministic synthetic password for the grouping regression test at runtime, preserving automatic grouping, zero marking and the partial final group. Keep repository privacy guard rules unchanged.
+
+## [13.1.3] - 2026-12-19
+
+- Replace quantized Unicode separators in passwords and grouped ordinary fields with exact fractional-space geometry. Measure and draw all grouped values (including OTP, recovery codes and phone numbers) at the same canonical font size using actual shaped glyph advances. Preserve fit modes and explicit field overrides, make the technical preset inherit global spacing, and cover actual paint positions, wrapping and continuous increments in regression tests.
+
+## [13.1.2] - 2026-12-19
+
+- Fix overlapping OTP text and QR codes when a field-level left/right placement differs from the template setting. Use the same resolved position for the QR and its text column in preview and print. Add rendering and hit-geometry regression tests for grouped and ungrouped OTP values.
+
 ## [13.1.1] - 2026-12-18
 
 - Complete the DATA recovery editing workflow with isolated working field projections, explicit group/icon conflict choices, revision-safe export and bounded conflict tracking. Preserve authenticated originals and all archived binary data; extend new-file round-trip and adversarial recovery regression coverage.

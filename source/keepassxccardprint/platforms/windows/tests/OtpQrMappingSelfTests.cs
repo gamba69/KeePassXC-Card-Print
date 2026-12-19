@@ -65,6 +65,73 @@ internal static class OtpQrMappingSelfTests
         check(left.QrInline && left.QrPosition=="left" && left.QrStrict,
             "mapped OTP preserves left-side text layout");
 
+        // The layout and actual paint must agree even when the field-level
+        // position conflicts with the template. Test the caption, secret,
+        // compact metadata and the full QR square (including quiet zone).
+        byte[] DrawInline(string expectedPosition, bool grouped)
+        {
+            var cards=CardLayoutEngine.Build([record],appearance,mapping);
+            var card=cards.Single(c=>c.Front.Lines.Any(l=>l.Kind==CardLineKind.Qr) ||
+                c.Continuation?.Lines.Any(l=>l.Kind==CardLineKind.Qr)==true);
+            bool back=!card.Front.Lines.Any(l=>l.Kind==CardLineKind.Qr);
+            var part=back?card.Continuation!:card.Front;
+            var qr=part.Lines.Single(l=>l.Kind==CardLineKind.Qr);
+            string context=$"{expectedPosition}/{appearance.TotpQrPosition}/{rule.GroupMode}";
+            check(qr.QrInline && qr.QrStrict && qr.QrPosition==expectedPosition &&
+                (qr.QrGroupedRows is not null)==grouped &&
+                !string.IsNullOrEmpty(qr.Label) && !string.IsNullOrEmpty(qr.QrMetadata),
+                "mapped inline OTP test includes all text and QR: "+context);
+
+            using var scene=CardSkiaRenderer.Record(card,appearance,back);
+            var regions=scene.HitRegions.Where(h=>h.Section=="qr" && h.Group=="totp").ToArray();
+            check(regions.Length==3,"QR, caption and value/metadata hit regions: "+context);
+            var square=regions[0].Bounds;
+            float px=CardSkiaRenderer.PixelsPerMillimetre;
+            float contentLeft=(float)appearance.PaddingMm*px;
+            float contentRight=scene.Width-contentLeft;
+            float expectedQrLeft=expectedPosition=="right"?contentRight-qr.FontPt*px:contentLeft;
+            check(Math.Abs(square.Left-expectedQrLeft)<.01f &&
+                Math.Abs(square.Width-qr.FontPt*px)<.01f &&
+                Math.Abs(square.Height-square.Width)<.01f,"mapped QR square placement: "+context);
+            foreach(var region in regions.Skip(1))
+            {
+                var bounds=region.Bounds;
+                check(bounds.Left>=contentLeft-.01f && bounds.Right<=contentRight+.01f &&
+                    (expectedPosition=="right"
+                        ? bounds.Right<=square.Left-2*px+.01f && Math.Abs(bounds.Left-contentLeft)<.01f
+                        : bounds.Left>=square.Right+2*px-.01f && Math.Abs(bounds.Right-contentRight)<.01f),
+                    "OTP text stays in the opposite column with a 2 mm gap: "+context);
+            }
+            return CardSkiaRenderer.Render(card,appearance,back);
+        }
+
+        foreach(var groupMode in new[]{"on","off"})
+        foreach(var position in new[]{"left","right"})
+        {
+            rule.GroupMode=groupMode;
+            rule.GroupSize=4;
+            rule.GroupSpaces=.2;
+            rule.QrPosition=position;
+            appearance.TotpQrPosition=position;
+            var reference=DrawInline(position,groupMode=="on");
+            try
+            {
+                foreach(var globalPosition in new[]{"left","center","right"}.Where(p=>p!=position))
+                {
+                    appearance.TotpQrPosition=globalPosition;
+                    var actual=DrawInline(position,groupMode=="on");
+                    try
+                    {
+                        check(reference.SequenceEqual(actual),
+                            "mapped OTP rendered pixels do not depend on global QR position: "+
+                            position+"/"+globalPosition+"/"+groupMode);
+                    }
+                    finally { Array.Clear(actual); }
+                }
+            }
+            finally { Array.Clear(reference); }
+        }
+
         rule.QrMode = "qr";
         var onlyQr = Lines(record,appearance,mapping);
         check(onlyQr.Count(l=>l.Kind==CardLineKind.Qr && l.Field==field)==1 &&

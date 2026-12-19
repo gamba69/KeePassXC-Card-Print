@@ -268,7 +268,7 @@ public static class CardLayoutEngine
                 AddGap(result,f,a,density);
                 continue;
             }
-            string value=DisplayValue(f,a);
+            string value=DisplayValue(f);
             string face=Family(f,a),weight=Weight(f,a);
             float tracking=Tracking(f,a);
             bool isNotes=f.Name.Equals("NOTES",StringComparison.OrdinalIgnoreCase)||f.Rule.Role=="multiline";
@@ -318,7 +318,7 @@ public static class CardLayoutEngine
                     int groupSize=f.Rule.GroupSize>=2?f.Rule.GroupSize:a.GroupSize;
                     double groupGap=f.Rule.GroupSpaces>0?f.Rule.GroupSpaces:a.GroupSpaces;
                     groupedQrRows=PackOtpGroups(f.Value,groupSize,groupGap,qrTextWidth,pt,face,weight,
-                        tracking,out qrGapMm);
+                        tracking,out qrGapMm,a.MarkZero);
                     // If even two entire groups cannot fit next to QR, a below-text QR is cleaner.
                     if(groupedQrRows is null || groupedQrRows.Any(row=>row.Length<2))inlineQr=false;
                 }
@@ -380,7 +380,7 @@ public static class CardLayoutEngine
                 if(otpType=="secret" && ShouldGroup(f,a,f.Value) && OtpCanGroup(f.Value))
                     normalOtpGroups=PackOtpGroups(f.Value,f.Rule.GroupSize>=2?f.Rule.GroupSize:a.GroupSize,
                         f.Rule.GroupSpaces>0?f.Rule.GroupSpaces:a.GroupSpaces,dataWidth,pt,face,weight,
-                        tracking,out normalGapMm);
+                        tracking,out normalGapMm,a.MarkZero);
                 // A phone-formatted USERNAME uses the SAME measured fractional gap
                 // as secret/TOTP groups. Literal spaces are kept only in diagnostic
                 // CardLine.Text; Skia never draws them as full-width glyphs.
@@ -395,8 +395,10 @@ public static class CardLayoutEngine
                     double phoneSpacing=f.Rule.GroupSpaces>0?f.Rule.GroupSpaces:
                         Math.Min(a.GroupSpaces,.2);
                     phoneRows=PackMeasuredGroups(phoneGroups,phoneSpacing,
-                        dataWidth,pt,face,weight,tracking,out phoneGapMm);
+                        dataWidth,pt,face,weight,tracking,out phoneGapMm,a.MarkZero);
                 }
+                var valueGroups=normalOtpGroups is not null || phoneRows is not null
+                    ? null : SplitValueGroups(f,a,value);
                 bool first=true;
                 if(phoneRows is not null)
                 {
@@ -415,6 +417,18 @@ public static class CardLayoutEngine
                         result.Add(new CardLine(CardLineKind.Value,string.Join(" ",groups),Height(pt,a),pt,
                             f.Rule.Role,f.Name,Label:first?leftLabel:null,Section:f.Rule.Section,
                             Weight:weight,TrackingPt:tracking,GroupedValue:groups,GroupGapMm:normalGapMm));
+                        first=false;
+                    }
+                }
+                else if(valueGroups is not null)
+                {
+                    double ratio=f.Rule.GroupSpaces>0?f.Rule.GroupSpaces:a.GroupSpaces;
+                    foreach(var row in GroupedValueLayout.Fit(valueGroups,ratio,dataWidth,pt,face,weight,
+                        tracking,a.MarkZero,f.Rule.Fit,a.ShortFitMinPct,a.SplitBoostPct))
+                    {
+                        result.Add(new CardLine(CardLineKind.Value,string.Join(" ",row.Groups),Height(row.Points,a),
+                            row.Points,f.Rule.Role,f.Name,Label:first?leftLabel:null,Section:f.Rule.Section,
+                            Weight:weight,TrackingPt:tracking,GroupedValue:row.Groups,GroupGapMm:row.GapMm));
                         first=false;
                     }
                 }
@@ -526,7 +540,7 @@ public static class CardLayoutEngine
     // Gaps are measured as a precise fraction of a real space glyph: no U+200A/U+2009
     // fallback, no wrap inside whitespace and no trailing invisible separators.
     internal static string[][]? PackOtpGroups(string secret,int groupSize,double ratio,float widthMm,
-        float fontPt,string family,string weight,float trackingPt,out float gapMm)
+        float fontPt,string family,string weight,float trackingPt,out float gapMm,bool markZero=false)
     {
         gapMm=0;
         if(widthMm<=0 || groupSize<2 || groupSize>16 || secret.Length==0)return null;
@@ -534,8 +548,8 @@ public static class CardLayoutEngine
         var groups=Enumerable.Range(0,(chars.Length+groupSize-1)/groupSize)
             .Select(i=>string.Concat(chars.Skip(i*groupSize).Take(groupSize))).ToArray();
         if(groups.Length==0)return null;
-        gapMm=CardTextMetrics.MeasureMm(" ",fontPt,family,weight)*(float)Math.Clamp(ratio,0,2);
-        float[] widths=groups.Select(g=>CardTextMetrics.MeasureMm(g,fontPt,family,weight,trackingPt)).ToArray();
+        gapMm=CardTextMetrics.GroupGapMm(ratio,fontPt,family,weight);
+        float[] widths=groups.Select(g=>CardTextMetrics.MeasureGroupedMm(g,fontPt,family,weight,trackingPt,markZero)).ToArray();
         if(widths.Any(w=>w>widthMm+.0001f))return null;
         var rows=new List<string[]>();
         // Balance the rows: e.g. 8 groups at up to 3 per line -> 3/3/2;
@@ -562,12 +576,12 @@ public static class CardLayoutEngine
     // Unicode spaces. For narrow cards choose the fewest rows that fit; within
     // that count, prefer balanced rows over a stranded final group.
     internal static string[][]? PackMeasuredGroups(string[] groups,double ratio,float widthMm,
-        float sizePt,string family,string weight,float trackingPt,out float gapMm)
+        float sizePt,string family,string weight,float trackingPt,out float gapMm,bool markZero=false)
     {
         gapMm=0;
         if(groups.Length is < 2 or > 10 || widthMm<=0 || !double.IsFinite(ratio))return null;
-        gapMm=CardTextMetrics.MeasureMm(" ",sizePt,family,weight)*(float)Math.Clamp(ratio,0,2);
-        var widths=groups.Select(g=>CardTextMetrics.MeasureMm(g,sizePt,family,weight,trackingPt)).ToArray();
+        gapMm=CardTextMetrics.GroupGapMm(ratio,sizePt,family,weight);
+        var widths=groups.Select(g=>CardTextMetrics.MeasureGroupedMm(g,sizePt,family,weight,trackingPt,markZero)).ToArray();
         if(widths.Any(w=>w>widthMm+.0001f))return null;
         string[][]? best=null;
         int bestRows=int.MaxValue;
@@ -681,7 +695,7 @@ public static class CardLayoutEngine
         float usableWidth = width - gapMm * (columns - 1);
         if (usableWidth <= 0) return null;
         float columnWidth = usableWidth / columns;
-        float textWidth = columnWidth - checkboxMm - textGapMm;
+        float textWidth = columnWidth - checkboxMm - textGapMm - .25f;
         if (textWidth < 6f) return null;
 
         float actualGroupGap=0;
@@ -691,7 +705,7 @@ public static class CardLayoutEngine
             if(grouped)
             {
                 var groups=PackOtpGroups(display[i],groupSize,groupRatio,textWidth,size,
-                    a.SecretFont,weight,tracking,out actualGroupGap);
+                    a.SecretFont,weight,tracking,out actualGroupGap,a.MarkZero);
                 if(groups is null)return null;
                 wrapped[i]=groups.Select(line=>string.Join(" ",line)).ToArray();
             }
@@ -746,36 +760,25 @@ public static class CardLayoutEngine
         return f.Rule.Role is "secret" or "totp" or "bitlocker";
     }
     private static int CharClass(char c)=>char.IsLower(c)?1:char.IsUpper(c)?2:char.IsDigit(c)?3:4;
-    public static string GroupText(string value,int groupSize,int minimum,double space=1.0)
+    // Keep the same eligibility rules as the old GroupText formatter, but
+    // return original characters in groups instead of inserting Unicode
+    // separators. Existing literal spaces, hyphens and emails are untouched.
+    private static string[]? SplitValueGroups(Field f,CardAppearance a,string value)
     {
-        if(groupSize is <2 or >16 || value.Length<minimum || value.Length<=groupSize ||
-           value.Any(c=>char.IsWhiteSpace(c)||c=='-'||c=='') ||
-           Regex.IsMatch(value,@"\A[^@\s]+@[^@\s]+\.[^@\s]+\z"))return value;
-        static string Sep(double s)
-        {
-            if (s <= 0.01) return string.Empty;
-            if (s < 0.15) return " ";
-            if (s < 0.30) return "  ";
-            if (s < 0.45) return " ";
-            if (s < 0.60) return "  ";
-            if (s < 0.85) return " ";
-            if (s < 1.15) return " ";
-            if (s < 1.40) return "  ";
-            if (s < 1.75) return "  ";
-            return "  ";
-        }
-        var separator=Sep(space);
+        int groupSize=f.Rule.GroupSize>=2?f.Rule.GroupSize:a.GroupSize;
+        if(!ShouldGroup(f,a,value) || groupSize is <2 or >16 || value.Length<a.GroupMinLength ||
+           value.Any(c=>char.IsWhiteSpace(c)||c=='-'||c=='\uE000') ||
+           Regex.IsMatch(value,@"\A[^@\s]+@[^@\s]+\.[^@\s]+\z"))return null;
         var chars=value.EnumerateRunes().Select(r=>r.ToString()).ToArray();
-        return string.Join(separator,Enumerable.Range(0,(chars.Length+groupSize-1)/groupSize)
-            .Select(i=>string.Concat(chars.Skip(i*groupSize).Take(groupSize))));
+        if(chars.Length<=groupSize)return null;
+        return Enumerable.Range(0,(chars.Length+groupSize-1)/groupSize)
+            .Select(i=>string.Concat(chars.Skip(i*groupSize).Take(groupSize))).ToArray();
     }
-    private static string DisplayValue(Field f,CardAppearance a)
-    {
-        var value=f.Name.Equals("URL",StringComparison.OrdinalIgnoreCase) || f.Rule.UrlMode!="full" ?
+
+    private static string DisplayValue(Field f) =>
+        f.Name.Equals("URL",StringComparison.OrdinalIgnoreCase) || f.Rule.UrlMode!="full" ?
             DisplayUrl(f.Value,f.Rule.UrlMode):f.Value;
-        return ShouldGroup(f,a,value)?GroupText(value,f.Rule.GroupSize>=2?f.Rule.GroupSize:a.GroupSize,
-                a.GroupMinLength,f.Rule.GroupSpaces>0?f.Rule.GroupSpaces:a.GroupSpaces):value;
-    }
+
     public static string DisplayUrl(string input,string mode)
     {
         if(mode=="full" || !Uri.TryCreate(input,UriKind.Absolute,out var uri))return input;

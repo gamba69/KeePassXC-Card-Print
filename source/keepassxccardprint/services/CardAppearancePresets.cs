@@ -224,7 +224,8 @@ public static class CardAppearancePresets
                 map["USERNAME"].PhoneFormat = true;
                 map["PASSWORD"].GroupMode = "on";
                 map["PASSWORD"].GroupSize = 4;
-                map["PASSWORD"].GroupSpaces = .65;
+                // Inherit the technical template's 0.65 space setting. Do not
+                // pin a redundant mapping override that masks later edits.
                 map["PASSWORD"].ValueWeight = "600";
                 map["RECOVERY KEY"].ValueSizePct = 92;
                 map["RECOVERY KEY"].GroupMode = "on";

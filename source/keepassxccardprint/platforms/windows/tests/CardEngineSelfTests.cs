@@ -341,6 +341,39 @@ internal static class CardEngineSelfTests
         LayoutFits(cards,appearance);
     }
 
+    private static void TestRecoveryKeyBreaks()
+    {
+        var a=Defaults();
+        const float pt=8;
+        string key=string.Join("-",Enumerable.Range(1,8).Select(i=>new string((char)('0'+i),6)));
+        string id=Guid.Parse("12345678-1234-5678-9012-123456789abc").ToString("D");
+        float Width(string text,float size)=>CardTextMetrics.MeasureMm(text,size,a.SecretFont,a.ValueWeight);
+        List<(string Text,float Points)> Fit(string value,float width,string mode)=>
+            CardTextMetrics.Fit(value,width,pt,a.SecretFont,a.ValueWeight,mode,100,115);
+        foreach(string value in new[]{key,id})
+        {
+            float wide=Width(value,pt)+1;
+            Check(Fit(value,wide,"split").Single().Text==value,"structured value fits unchanged");
+            foreach(string mode in new[]{"split","smart","wrap","shrink"})
+            {
+                float width=Width(value[..(value==key?28:19)],mode is "split" or "smart"?pt*115/100f:pt)+.1f;
+                var rows=Fit(value,width,mode);
+                Check(rows.Count==2 && string.Concat(rows.Select(r=>r.Text))==value &&
+                    rows[0].Text.EndsWith('-') && !rows[1].Text.StartsWith('-') &&
+                    rows.All(r=>Width(r.Text,r.Points)<=width+.001f),
+                    "structured value keeps separator on first line: "+mode);
+                if(value==key)Check(rows[0].Text==key[..28] && rows[1].Text==key[28..],
+                    "BitLocker has four complete groups on each line");
+            }
+        }
+        // 27 glyphs fit but the fourth delimiter would be the 28th.
+        float tight=Width(key[..27],pt)+.01f;
+        var narrow=Fit(key,tight,"split");
+        Check(narrow.Count==3 && narrow[0].Text==key[..21] &&
+            narrow.SkipLast(1).All(r=>r.Text.EndsWith('-')) &&
+            string.Concat(narrow.Select(r=>r.Text))==key,"narrow key wraps at previous complete group");
+    }
+
     public static int Run()
     {
         _checks = 0;
@@ -350,6 +383,8 @@ internal static class CardEngineSelfTests
             ConfigurationFileSelfTests.Run(Check);
             TestPasskeyQr();
             OtpQrMappingSelfTests.Run(Check);
+            GroupedSpacingSelfTests.Run(Check);
+            TestRecoveryKeyBreaks();
             PaginationSelfTests.Run(Check);
             HyphenationSelfTests.Run(Check);
             Check(AdaptiveViewport.MappingFraction(double.NaN)==.45 && AdaptiveViewport.MappingFraction(.99)==.75 &&
@@ -1704,7 +1739,7 @@ internal static class CardEngineSelfTests
                 "phone groups preserve every printed character in their original order");
             var phoneFirst=phoneLines[0];
             var phoneWeight=phoneFirst.Weight=="inherit"?phoneAppearance.ValueWeight:phoneFirst.Weight;
-            float expectedPhoneGap=CardTextMetrics.MeasureMm(" ",phoneFirst.FontPt,
+            float expectedPhoneGap=CardTextMetrics.MeasureGroupedMm(" ",phoneFirst.FontPt,
                 phoneAppearance.SecretFont,phoneWeight)*.2f;
             Check(phoneLines.All(l=>Math.Abs(l.GroupGapMm-expectedPhoneGap)<.001f),
                 "phone gap uses same exact 0.2 fractional space as recovery and OTP");
@@ -1740,7 +1775,7 @@ internal static class CardEngineSelfTests
                 .Single(l=>l.Field=="USERNAME" && l.Kind==CardLineKind.Value);
             Check(emailLine.GroupedValue is null && emailLine.Text==emailSample.UserName,
                 "ordinary login/email are never treated as phone groups");
-            var shortWidth=CardTextMetrics.MeasureMm("+380 (50)",9f,phoneAppearance.SecretFont,"400")*.82f;
+            var shortWidth=CardTextMetrics.MeasureGroupedMm("+380 (50)",9f,phoneAppearance.SecretFont,"400")*.82f;
             var wrappedPhone=CardLayoutEngine.PackMeasuredGroups(
                 ["+380","(50)","123","45","67"],.2,shortWidth,9f,
                 phoneAppearance.SecretFont,"400",0,out var tinyGap);
@@ -1760,7 +1795,7 @@ internal static class CardEngineSelfTests
             Check(spacedLines.Length>0 && spacedLines.All(l=>l.RecoveryGrouped),
                 "recovery uses measured groups, not inserted hair spaces");
             var oneRecovery=spacedLines[0];
-            var expectedRecoveryGap=CardTextMetrics.MeasureMm(" ",oneRecovery.FontPt,settings.SecretFont,
+            var expectedRecoveryGap=CardTextMetrics.MeasureGroupedMm(" ",oneRecovery.FontPt,settings.SecretFont,
                 oneRecovery.Weight=="inherit"?settings.ValueWeight:oneRecovery.Weight)*.2f;
             Check(Math.Abs(oneRecovery.RecoveryGroupGapMm-expectedRecoveryGap)<.001f,
                 "recovery 0.2 spacing matches real space-glyph fraction");
@@ -1843,7 +1878,7 @@ internal static class CardEngineSelfTests
                 var groups=rows.SelectMany(row=>row).ToArray();
                 Check(groups.SkipLast(1).All(g=>g.Length==4),
                     "QR-side TOTP wrapping never breaks a configured group");
-                float expectedGap=CardTextMetrics.MeasureMm(" ",qr.QrValuePt,settings.SecretFont,
+                float expectedGap=CardTextMetrics.MeasureGroupedMm(" ",qr.QrValuePt,settings.SecretFont,
                     qr.Weight=="inherit"?settings.ValueWeight:qr.Weight)*.2f;
                 Check(Math.Abs(qr.QrGroupGapMm-expectedGap)<.001f,
                     "fractional 0.2 group spacing is measured in true space width");
@@ -1865,7 +1900,7 @@ internal static class CardEngineSelfTests
                 "QR-below fallback retains atomic TOTP groups at exact spacing");
             Check(string.Concat(belowRows.SelectMany(l=>l.GroupedValue!))==inventedOtp,
                 "QR-below fallback preserves complete secret exactly");
-            Check(belowRows.All(l=>Math.Abs(l.GroupGapMm-CardTextMetrics.MeasureMm(" ",belowRows[0].FontPt,settings.SecretFont,settings.ValueWeight)*.2f)<.001f),
+            Check(belowRows.All(l=>Math.Abs(l.GroupGapMm-CardTextMetrics.MeasureGroupedMm(" ",belowRows[0].FontPt,settings.SecretFont,settings.ValueWeight)*.2f)<.001f),
                 "QR-below fallback preserves the fractional 0.2 space gap");
             LayoutFits(fallbackQrCards,settings);
             foreach(var card in fallbackQrCards){var png=Picture(card,settings);Array.Clear(png);}
@@ -1901,7 +1936,7 @@ internal static class CardEngineSelfTests
             settings.TotpQrPosition=originalPosition;
             // With seven groups, balance rows rather than producing a lone trailing group.
             float wrapGap;
-            float wideGroup=CardTextMetrics.MeasureMm("JBSW",(float)settings.ValueSizePt,settings.SecretFont,
+            float wideGroup=CardTextMetrics.MeasureGroupedMm("JBSW",(float)settings.ValueSizePt,settings.SecretFont,
                 settings.ValueWeight);
             var balanced=CardLayoutEngine.PackOtpGroups(inventedOtp[..28],4,.2,
                 wideGroup*3+1, (float)settings.ValueSizePt, settings.SecretFont,

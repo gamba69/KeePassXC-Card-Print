@@ -15,7 +15,7 @@ public static class CardSkiaRenderer
 {
     internal const float PixelsPerMillimetre = 7.5f;
     private static float Px(double mm)=>(float)mm*PixelsPerMillimetre;
-    private static float Pt(double pt)=>Px(pt*CardLayoutEngine.MmPerPoint);
+    internal static float Pt(double pt)=>Px(pt*CardLayoutEngine.MmPerPoint);
     private static SKColor Color(string? input,SKColor fallback)=>
         !string.IsNullOrEmpty(input) && SKColor.TryParse(input,out var c)?c:fallback;
     private static SKColor Styled(string? original,string originalDefault,string styled) =>
@@ -517,25 +517,33 @@ public static class CardSkiaRenderer
             }
         }
     }
-    // One measuring/drawing routine for grouped OTP values in both full-width
-    // and QR-side columns. Only the original group characters are drawn; a
-    // fractional inter-group gap is empty space, never an inserted Unicode glyph.
-    private static void DrawSeparatedGroups(ICardCanvas c,string[] groups,float x,float baseline,
+    // Every grouped field uses the same actual glyph advances for measuring
+    // and drawing. No separator glyph, tracking across groups or rounding of
+    // the requested fractional space is involved.
+    internal static void DrawSeparatedGroups(ICardCanvas c,string[] groups,float x,float baseline,
         float widthPx,float fontPx,SKColor color,string family,string weight,float trackingPt,
         float gapMm,bool markZero)
     {
-        float fontPt=fontPx/Pt(1);
-        var widths=groups.Select(g=>CardTextMetrics.MeasureMm(g,fontPt,family,weight,trackingPt)*PixelsPerMillimetre)
-            .ToArray();
-        float gapPx=Px(gapMm);
-        float total=widths.Sum()+Math.Max(0,groups.Length-1)*gapPx;
-        if(total>widthPx+1f)
-            throw new InvalidOperationException("Группы значения не помещаются по ширине карточки.");
-        float dx=x;
-        for(int j=0;j<groups.Length;j++)
+        var layouts=new List<ShapedTextLayout>(groups.Length);
+        try
         {
-            DrawText(c,groups[j],dx,baseline,fontPx,color,family,weight,trackingPt,markZero);
-            dx+=widths[j]+(j<groups.Length-1?gapPx:0);
+            foreach(var group in groups)
+                layouts.Add(ShapedTextEngine.CreateLayout(group,fontPx,family,weight,Pt(trackingPt),markZero));
+            float gapPx=Px(gapMm);
+            float total=layouts.Sum(l=>l.Width)+Math.Max(0,layouts.Count-1)*gapPx;
+            if(total>widthPx+1f)
+                throw new InvalidOperationException("Группы значения не помещаются по ширине карточки.");
+            using var paint=Paint(color);
+            float dx=x;
+            foreach(var layout in layouts)
+            {
+                c.DrawGlyphRuns(layout,dx,baseline,paint);
+                dx+=layout.Width+gapPx;
+            }
+        }
+        finally
+        {
+            foreach(var layout in layouts)layout.Dispose();
         }
     }
 
@@ -555,7 +563,9 @@ public static class CardSkiaRenderer
                 line.QrStrict);
             return;
         }
-        float textX=a.TotpQrPosition=="right"?x:x+side+Px(2);
+        // Use the same effective position as the QR itself. A field-level
+        // override may disagree with the template's legacy OTP position.
+        float textX=position=="right"?x:x+side+Px(2);
         float textWidth=width-side-Px(2);
         // The first BLACK modules (not the outer white quiet-zone square)
         // share their visible top with the caption ink. Keep the original

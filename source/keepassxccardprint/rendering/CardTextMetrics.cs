@@ -36,9 +36,23 @@ internal static class CardTextMetrics
         return ShapedTextEngine.Measure(text,sizePt,family,weight,trackingPt)*MmPerPoint;
     }
 
+    // Group geometry is calculated at the very same canonical pixel size as
+    // the drawing commands. Measuring at an 8 px font and scaling its advance
+    // to e.g. 21 px can introduce rounding errors in the inter-group distance.
+    internal static float MeasureGroupedMm(string text,float sizePt,string family,string weight,
+        float trackingPt=0,bool markZero=false)
+    {
+        using var layout=ShapedTextEngine.CreateLayout(text,CardSkiaRenderer.Pt(sizePt),family,weight,
+            CardSkiaRenderer.Pt(trackingPt),markZero);
+        return layout.Width/CardSkiaRenderer.PixelsPerMillimetre;
+    }
+
+    internal static float GroupGapMm(double ratio,float sizePt,string family,string weight) =>
+        MeasureGroupedMm(" ",sizePt,family,weight)*(float)(double.IsFinite(ratio)?Math.Clamp(ratio,0,2):1);
+
     // Keeps every rune and every whitespace character. Concatenating result equals normalized input.
     internal static List<string> WrapExact(string source,float widthMm,float sizePt,string family,
-                                             string weight="regular",float trackingPt=0)
+                                             string weight="regular",float trackingPt=0,bool keepHyphens=false)
     {
         if (widthMm<=0) throw new InvalidOperationException("Недостаточно места для текста.");
         string normalized=source.Replace("\r\n","\n").Replace('\r','\n');
@@ -50,7 +64,7 @@ internal static class CardTextMetrics
             int start=0;
             while(start<runes.Length)
             {
-                int end=start; int spaceBreak=-1; var part=new StringBuilder();
+                int end=start; int spaceBreak=-1,hyphenBreak=-1; var part=new StringBuilder();
                 while(end<runes.Length)
                 {
                     string candidate = part.ToString()+runes[end];
@@ -59,9 +73,17 @@ internal static class CardTextMetrics
                         throw new InvalidOperationException("Один символ не помещается при выбранном шрифте.");
                     part.Append(runes[end]);
                     if(char.IsWhiteSpace(runes[end][0]))spaceBreak=end+1;
+                    if(keepHyphens && runes[end]=="-")hyphenBreak=end+1;
                     end++;
                 }
-                if(end<runes.Length && spaceBreak>start+1 && spaceBreak>start+(end-start)/2)
+                if(keepHyphens && end<runes.Length)
+                {
+                    if(hyphenBreak>start)end=hyphenBreak;
+                    // An oversized block may need splitting. Leave a character
+                    // with its delimiter if the delimiter alone would overflow.
+                    else if(runes[end]=="-" && end>start+1)end--;
+                }
+                else if(end<runes.Length && spaceBreak>start+1 && spaceBreak>start+(end-start)/2)
                     end=spaceBreak;
                 result.Add(string.Concat(runes[start..end]));
                 start=end;
@@ -73,8 +95,13 @@ internal static class CardTextMetrics
     internal static List<(string Text,float Points)> Fit(string source,float widthMm,float pointSize,
         string family,string weight,string mode,int shrinkFloor,int splitBoost,float trackingPt=0)
     {
+        // A recovery key has 55 characters. The two equally central cuts
+        // straddle its fourth dash. Only a cut AFTER the dash is legal.
+        bool structured=(source.Length==55 && System.Text.RegularExpressions.Regex.IsMatch(
+            source,@"\A[0-9]{6}(?:-[0-9]{6}){7}\z")) ||
+            (source.Length==36 && Guid.TryParseExact(source,"D",out _));
         if (source.Contains('\n') || source.Contains('\r') || mode=="wrap")
-            return WrapExact(source,widthMm,pointSize,family,weight,trackingPt).Select(s=>(s,pointSize)).ToList();
+            return WrapExact(source,widthMm,pointSize,family,weight,trackingPt,structured).Select(s=>(s,pointSize)).ToList();
         if (MeasureMm(source,pointSize,family,weight,trackingPt)<=widthMm)
             return [(source,pointSize)];
         if (mode is "shrink" or "smart")
@@ -93,13 +120,14 @@ internal static class CardTextMetrics
             foreach(var middle in Enumerable.Range(1,Math.Max(0,chars.Length-1))
                          .OrderBy(x=>Math.Abs(x-chars.Length/2f)))
             {
+                if(structured && chars[middle-1]!="-")continue;
                 string left=string.Concat(chars[..middle]),right=string.Concat(chars[middle..]);
                 if(MeasureMm(left,boosted,family,weight,trackingPt)<=widthMm &&
                    MeasureMm(right,boosted,family,weight,trackingPt)<=widthMm)
                     return [(left,boosted),(right,boosted)];
             }
         }
-        return WrapExact(source,widthMm,pointSize,family,weight,trackingPt)
+        return WrapExact(source,widthMm,pointSize,family,weight,trackingPt,structured)
             .Select(s=>(s,pointSize)).ToList();
     }
 }
