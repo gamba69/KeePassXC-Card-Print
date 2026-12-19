@@ -172,7 +172,7 @@ public sealed partial class ScannerView : UserControl
     private readonly Grid _workspaceBody = new(){MinHeight=0};
     private readonly TextBlock _workspaceTransport = new(){FontSize=11,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right,TextTrimming=TextTrimming.CharacterEllipsis,IsVisible=false};
     private Control? _cameraWorkspace;
-    private Control? _archiveWorkspace;
+    private ScannerArchiveWorkspace? _archiveWorkspace;
     private int _workspaceIndex;
     private Window? _workspaceOwner;
     private int _generation, _pending, _page, _rotation;
@@ -390,6 +390,7 @@ public sealed partial class ScannerView : UserControl
         _dashboard=new ScannerDashboard(_diagnosticsText);_diagnosticCard=new Border{Padding=new Thickness(9),Child=_dashboard};_diagnosticCard.Classes.Add("settings-card");right.Children.Add(_diagnosticCard);
         _cameraWorkspace=new ScrollViewer{Content=right,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         _archiveWorkspace=new ScannerArchiveWorkspace();
+        _archiveWorkspace.ActionStateChanged=busy=>{_modal=busy;UpdateControls();if(!busy&&_active)SelectWorkspace(_workspaceIndex);};
         var sidebar=new Grid{RowDefinitions=new RowDefinitions("Auto,*,Auto,Auto"),RowSpacing=5,MinHeight=0,Margin=new Thickness(6)};
         var switches=new StackPanel{Orientation=Orientation.Horizontal,Spacing=3,HorizontalAlignment=HorizontalAlignment.Left};
         for(int i=0;i<_workspaceButtons.Length;i++)
@@ -408,7 +409,7 @@ public sealed partial class ScannerView : UserControl
         DataContextChanged+=(_,_)=>
         {
             if(DataContext is KeePassXCCardPrint.ViewModels.ShellViewModel vm&&!ReferenceEquals(vm.Settings,_settings))
-            { _results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
+            { _archiveWorkspace?.Clear();_results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
         };
         Content=sidebar;SelectWorkspace(0);
         _scroll.SizeChanged += (_, _) => RenderSurface();
@@ -725,7 +726,7 @@ public sealed partial class ScannerView : UserControl
     }
     internal async Task ActivateAsync(UiSettings settings, Action? preferencesChanged = null)
     {
-        if(!ReferenceEquals(_settings,settings)) { _results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
+        if(!ReferenceEquals(_settings,settings)) { _archiveWorkspace?.Clear();_results.Clear();_protocol.ClearAll();ResetProtocolSource();_workspaceIndex=0; }
         _settings = settings; _preferencesChanged = preferencesChanged;
         if(Owner is { } owner && !ReferenceEquals(owner,_workspaceOwner))
         {
@@ -748,7 +749,7 @@ public sealed partial class ScannerView : UserControl
     }
     private void OnWorkspaceOwnerClosed(object? sender,EventArgs e)
     {
-        _results.Clear();_protocol.ClearAll();ResetProtocolSource();
+        _archiveWorkspace?.Clear();_results.Clear();_protocol.ClearAll();ResetProtocolSource();
         if(_workspaceOwner is not null)_workspaceOwner.Closed-=OnWorkspaceOwnerClosed;
         _workspaceOwner=null;
     }
@@ -2031,7 +2032,13 @@ public sealed partial class ScannerView : UserControl
     }
     private Task AutoPresent(bool live)
     {
-        var valid = _hits.Where(h => h.Payload.Allowed(_all.IsChecked == true)).ToList();
+        // Archive fragments are independent of the single-result application QR UI.
+        // Accept all visible archive codes, even on a sheet containing multiple QRs.
+        if(!_modal&&_active&&!_selectingRegion&&_previewPanPointer is null)
+            foreach(var hit in _hits.Where(h=>h.Payload.IsArchive))
+                AcceptArchiveHit(hit,automatic:true);
+        if(_hits.Any(h=>h.Payload.IsArchive))return Task.CompletedTask;
+        var valid = _hits.Where(h => !h.Payload.IsArchive && h.Payload.Allowed(_all.IsChecked == true)).ToList();
         ObserveProtocolInvalid(live,_hits.Any(h=>h.Payload.Kind==ScannerKind.Invalid),_hits.Count>0||_diagnostics is {Located:false,FinderPoints:0});
         if(live)
         {
@@ -2046,6 +2053,7 @@ public sealed partial class ScannerView : UserControl
     private Task Present(ScannerHit hit,bool automatic,bool forceSelection=false)
     {
         if(_modal||!_active||Owner is null||!hit.Payload.Allowed(_all.IsChecked==true))return Task.CompletedTask;
+        if(hit.Payload.IsArchive){AcceptArchiveHit(hit,automatic);return Task.CompletedTask;}
         if(_cameraLive)_presence.Suppress(hit.Payload.Fingerprint);
         try
         {
@@ -2066,6 +2074,16 @@ public sealed partial class ScannerView : UserControl
         }
         catch { if(_active)ReportPreviewError(T("Не удалось открыть результат","Не вдалося відкрити результат","Could not open result")); }
         return Task.CompletedTask;
+    }
+    private void AcceptArchiveHit(ScannerHit hit,bool automatic)
+    {
+        if(_archiveWorkspace is null||_modal||!_active)return;
+        if(_archiveWorkspace.Accept(hit.Payload))
+        {
+            SelectWorkspace(2);
+            if(automatic&&_sound.IsChecked==true)ScannerNative.Beep();
+        }
+        else if(!automatic||hit.Payload.Kind!=ScannerKind.Archive)SelectWorkspace(2);
     }
     private Rect Rotate(ScannerHit h) => Rotate(new ScannerSearchRegion(h.X,h.Y,h.Width,h.Height));
     private Rect Rotate(ScannerSearchRegion h) => _rotation switch

@@ -46,6 +46,7 @@ internal static class KpcPrintTests
         Case("empty archive reverse honors shared artwork and anonymization",()=>EmptyArchiveReverse(token));
         Case("visible custom icons without binary icons, actual DATA backs and face anchoring",()=>HeaderIconsAndDuplex(token));
         Case("card identity, exact packet, encrypted record round trip",()=>EndToEnd(token));
+        Case("archive recovery session and new KDBX",()=>KpcRecoveryTests.Run(folder,token));
         Case("sheet mirroring, margins, first slot, ordinary ledger isolation",()=>Sheets(token));
         Case("calibration validation and isolation",()=>CalibrationValidation(token));
         Case("30 text/binary M/Q/H raster round trips",()=>CalibrationRaster(token));
@@ -312,12 +313,14 @@ internal static class KpcPrintTests
         var heading=ArchiveTemplateStyle.HeaderRecord(source,original,path,request.Selection,true,identity.RecordId(source,entry.Uuid));
         var profile=ArchiveTemplateStyle.Profile(Appearance(true),50,4,[heading],true);
         using var plan=KpcPrintPlan.Build(source,identity,[request],options,profile,context,token,Appearance(true));
+        using var recovery=new KpcRecoverySession();
         var fragments=new List<(KpcDataHeader Header,byte[] Bytes)>();
         foreach(var card in plan.Cards)foreach(bool back in new[]{false,true})
         {
             token.ThrowIfCancellationRequested();var side=back?card.ArchiveBack:card.ArchiveFront;if(side is null)continue;
             Check(!side.Label.Contains("Synthetic hidden title",StringComparison.Ordinal),"anonymized caption");
-            using var p=ScanCard(card,Appearance(true),back);Check(p.Kind==ScannerKind.Binary,"binary DATA preserved");
+            using var p=ScanCard(card,Appearance(true),back);Check(p.Kind==ScannerKind.Archive&&p.Allowed(false),"binary DATA routed independently of application filter");
+            Check(recovery.Add(p.Bytes)==RecoveryAdmission.Added,"actual raster QR admitted to recovery session");
             using var packet=KpcPacketCodec.Decode(p.Bytes);var header=KpcPacketCodec.ReadData(packet.Payload.Span);
             Check(packet.CardId==side.CardId&&packet.Side==side.Side&&header==side.Header,"actual QR header matches print plan");
             fragments.Add((header,packet.Payload.Span[KpcPacketCodec.DataHeaderSize..].ToArray()));
@@ -341,11 +344,14 @@ internal static class KpcPrintTests
                 token.ThrowIfCancellationRequested();var sheet=sheets[page];var card=sheet.Slots.Single().Card;
                 var side=sheet.Reverse?card.ArchiveBack:card.ArchiveFront;if(side is null)continue;
                 using var bitmap=pdf.Render(page,true);using var scan=Scan(bitmap,$"archive PDF page {page+1}, V{side.Version}, side {side.Side}");
+                Check(scan.Kind==ScannerKind.Archive&&recovery.Add(scan.Bytes)==RecoveryAdmission.Duplicate,"PDF QR uses same recovery session");
                 using var packet=KpcPacketCodec.Decode(scan.Bytes);var header=KpcPacketCodec.ReadData(packet.Payload.Span);
                 Check(packet.CardId==side.CardId&&packet.Side==side.Side&&header==side.Header&&
                     packet.Payload.Span[KpcPacketCodec.DataHeaderSize..].SequenceEqual(ordered[header.Index].Bytes),"archive PDF actual bytes and physical side identity");
             }
             using var doc=KpcArchiveCore.Open(envelope,h.RecordId,h.RevisionId,context,token);
+            var recovered=recovery.Revisions.Single();recovery.Recover(recovered,FixtureCredential,token);
+            Check(recovered.Document!.Entry.Uuid==entry.Uuid&&recovered.Document.Entry.Attachments.Single().Data.Span.SequenceEqual(data),"scanner recovery restores original record");
             Check(doc.Entry.Uuid==entry.Uuid&&doc.Entry.Fields.Any(f=>f.Name=="Extra"&&f.Value=="e\u0301中"&&f.IsProtected)&&doc.Entry.Attachments.Single().Data.Span.SequenceEqual(data),"reconstructed original data");
         }
         finally{CryptographicOperations.ZeroMemory(envelope);foreach(var f in fragments)CryptographicOperations.ZeroMemory(f.Bytes);}

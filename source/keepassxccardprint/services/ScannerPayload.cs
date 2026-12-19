@@ -2,10 +2,11 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using KeePassXCCardPrint.Archive;
 
 namespace KeePassXCCardPrint.Services;
 
-internal enum ScannerKind { Totp, Passkey, Url, Text, Binary, Invalid, Calibration }
+internal enum ScannerKind { Totp, Passkey, Url, Text, Binary, Invalid, Calibration, Archive, ArchiveInvalid, ArchiveUnsupported }
 
 internal sealed class ScannerPayload : IDisposable
 {
@@ -24,8 +25,9 @@ internal sealed class ScannerPayload : IDisposable
     internal string UserHandle { get; private init; } = "";
     internal string PrivateKey { get; private init; } = "";
     internal QrCalibrationSpec? Calibration { get; private init; }
-    internal bool Allowed(bool all) => Kind is ScannerKind.Totp or ScannerKind.Passkey or ScannerKind.Calibration || all && Kind != ScannerKind.Invalid;
-    internal string Label => Kind switch { ScannerKind.Totp => "TOTP", ScannerKind.Passkey => "Passkey", ScannerKind.Url => "URL", ScannerKind.Text => "Text", ScannerKind.Binary => "Binary", ScannerKind.Calibration => "QR TEST", _ => "Invalid" };
+    internal bool IsArchive => Kind is ScannerKind.Archive or ScannerKind.ArchiveInvalid or ScannerKind.ArchiveUnsupported;
+    internal bool Allowed(bool all) => IsArchive || Kind is ScannerKind.Totp or ScannerKind.Passkey or ScannerKind.Calibration || all && Kind != ScannerKind.Invalid;
+    internal string Label => Kind switch { ScannerKind.Totp => "TOTP", ScannerKind.Passkey => "Passkey", ScannerKind.Url => "URL", ScannerKind.Text => "Text", ScannerKind.Binary => "Binary", ScannerKind.Calibration => "QR TEST", ScannerKind.Archive => "KPC-1 DATA", ScannerKind.ArchiveInvalid => "KPC invalid", ScannerKind.ArchiveUnsupported => "KPC unsupported", _ => "Invalid" };
     internal string Fingerprint => Convert.ToHexString(SHA256.HashData(Bytes));
     internal ScannerPayload Copy() => new()
     {
@@ -37,6 +39,16 @@ internal sealed class ScannerPayload : IDisposable
     internal static ScannerPayload Parse(string text, byte[]? binary = null)
     {
         var bytes = binary ?? Encoding.UTF8.GetBytes(text);
+        if(binary is not null && KpcPacketCodec.HasMagic(bytes))
+        {
+            try
+            {
+                using var packet=KpcPacketCodec.Decode(bytes);
+                return new(){Kind=packet.Type==KpcPacketType.Data?ScannerKind.Archive:ScannerKind.ArchiveUnsupported,Bytes=bytes};
+            }
+            catch(KpcException ex)
+            { return new(){Kind=ex.Code==KpcError.Unsupported?ScannerKind.ArchiveUnsupported:ScannerKind.ArchiveInvalid,Bytes=bytes}; }
+        }
         if(QrCalibrationSpec.HasPrefix(bytes))
         {
             var calibration=QrCalibrationSpec.Parse(bytes);

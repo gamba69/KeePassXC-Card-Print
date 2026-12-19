@@ -1,5 +1,13 @@
 # Changelog
 
+## [13.1.1] - 2026-12-18
+
+- Complete the DATA recovery editing workflow with isolated working field projections, explicit group/icon conflict choices, revision-safe export and bounded conflict tracking. Preserve authenticated originals and all archived binary data; extend new-file round-trip and adversarial recovery regression coverage.
+
+## [13.1.0] - 2026-12-18
+
+- Introduce RAM-only KPC-1 DATA recovery sessions, exact binary routing, bounded fragment assembly, explicit authentication, revision selection and verified new-file KDBX export. Preserve ordinary scanner results and isolate calibration and unsupported archive packet types. Add recovery regression tests; full recovery acceptance remains pending.
+
 ## [13.0.8] - 2026-12-18
 
 - Preserve the DATA card-type badge on decorative archive reverses. Use the same header measurement, drawing and hit regions; honor the template badge and header visibility settings without creating another QR fragment.
