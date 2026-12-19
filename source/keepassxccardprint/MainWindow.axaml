@@ -1083,18 +1083,39 @@
             <Button Classes="preview-tool" Width="42" ToolTip.Tip="{Binding UiPrintRepresentation}" AutomationProperties.Name="{Binding UiPrintRepresentation}">
               <Button.Flyout>
                 <MenuFlyout>
-                  <MenuItem Header="{Binding PrintModeOrdinaryLabel}" CommandParameter="standard" Click="OnPrintRepresentationMode"
-                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewStandardRepresentationSelected,Mode=OneWay}"/>
-                  <MenuItem Header="{Binding PrintModeArchiveLabel}" CommandParameter="archive" Click="OnPrintRepresentationMode"
-                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewArchiveRepresentationSelected,Mode=OneWay}"/>
-                  <MenuItem Header="{Binding PrintModeAllLabel}" CommandParameter="all" Click="OnPrintRepresentationMode"
-                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewAllRepresentationSelected,Mode=OneWay}"/>
+                  <MenuItem AutomationProperties.Name="{Binding PrintModeOrdinaryLabel}" CommandParameter="standard" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewStandardRepresentationSelected,Mode=OneWay}">
+                    <MenuItem.Header>
+                      <StackPanel Orientation="Horizontal" Spacing="8" IsHitTestVisible="False">
+                        <fi:FluentIcon Icon="Payment" IconSize="Size20" IconVariant="Regular" Width="18" Height="18" FontSize="18"/>
+                        <TextBlock Text="{Binding PrintModeOrdinaryLabel}" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </MenuItem.Header>
+                  </MenuItem>
+                  <MenuItem AutomationProperties.Name="{Binding PrintModeArchiveLabel}" CommandParameter="archive" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewArchiveRepresentationSelected,Mode=OneWay}">
+                    <MenuItem.Header>
+                      <StackPanel Orientation="Horizontal" Spacing="8" IsHitTestVisible="False">
+                        <fi:FluentIcon Icon="Vault" IconSize="Size20" IconVariant="Regular" Width="18" Height="18" FontSize="18"/>
+                        <TextBlock Text="{Binding PrintModeArchiveLabel}" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </MenuItem.Header>
+                  </MenuItem>
+                  <MenuItem AutomationProperties.Name="{Binding PrintModeAllLabel}" CommandParameter="all" Click="OnPrintRepresentationMode"
+                            ToggleType="Radio" GroupName="PreviewRepresentation" IsChecked="{Binding PreviewAllRepresentationSelected,Mode=OneWay}">
+                    <MenuItem.Header>
+                      <StackPanel Orientation="Horizontal" Spacing="8" IsHitTestVisible="False">
+                        <fi:FluentIcon Icon="DocumentMultiple" IconSize="Size20" IconVariant="Regular" Width="18" Height="18" FontSize="18"/>
+                        <TextBlock Text="{Binding PrintModeAllLabel}" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </MenuItem.Header>
+                  </MenuItem>
                 </MenuFlyout>
               </Button.Flyout>
               <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                 <Grid Width="20" Height="20">
-                  <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewStandardRepresentationSelected}"/>
-                  <fi:FluentIcon Icon="Archive" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewArchiveRepresentationSelected}"/>
+                  <fi:FluentIcon Icon="Payment" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewStandardRepresentationSelected}"/>
+                  <fi:FluentIcon Icon="Vault" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewArchiveRepresentationSelected}"/>
                   <fi:FluentIcon Icon="DocumentMultiple" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewAllRepresentationSelected}"/>
                 </Grid>
                 <fi:FluentIcon Icon="ChevronDown" IconSize="Size20" IconVariant="Regular" Width="10" Height="10" FontSize="10"/>
@@ -1112,10 +1133,7 @@
               <Button Classes="preview-tool" Classes.representation-selected="{Binding PreviewIsBack}"
                       IsVisible="{Binding PreviewDuplexControlsVisible}" IsEnabled="{Binding PreviewDuplexAvailable}"
                       Click="OnPreviewToggleSide" ToolTip.Tip="{Binding UiPreviewToggleSide}" AutomationProperties.Name="{Binding UiPreviewToggleSide}">
-                <Grid Width="20" Height="20">
-                  <fi:FluentIcon Icon="DocumentOnePage" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewIsFront}"/>
-                  <fi:FluentIcon Icon="DocumentCopy" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20" IsVisible="{Binding PreviewIsBack}"/>
-                </Grid>
+                <fi:FluentIcon Icon="FlipHorizontal" IconSize="Size20" IconVariant="Regular" Width="20" Height="20" FontSize="20"/>
               </Button>
             </StackPanel>
             <Border Classes="toolbar-divider"/>

@@ -1,5 +1,17 @@
 # Changelog
 
+## [13.1.8] - 2026-12-19
+
+- Render the card and safe in the preview selector and its menu using FluentIcon Payment and Vault. Remove the temporary geometry bindings and retain the existing build checks.
+
+## [13.1.7] - 2026-12-19
+
+- Use the existing Fluent card and vault artwork for ordinary and archive preview modes. Show matching icons beside localized menu labels and keep the radio selection indicator visible.
+
+## [13.1.6] - 2026-12-19
+
+- Distinguish ordinary card selection, single-card view and side flipping with separate Fluent icons in both preview toolbar orientations. Keep the selected state for the reverse side.
+
 ## [13.1.5] - 2026-12-19
 
 - Keep existing hyphens at the end of wrapped BitLocker recovery key and UUID lines. Prefer complete groups for two-line fitting and narrow columns. Add regression checks for exact reconstruction and measured widths.
