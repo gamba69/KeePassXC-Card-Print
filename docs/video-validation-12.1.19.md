@@ -1,5 +1,7 @@
 # Video subsystem validation before 12.2.0
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 ## Scope and status
 
 This is a release gate, not a record of successful Windows tests. The 12.1.19 changes address calibration state transitions, source identity, prompt admission and one color-queue cleanup path. Review was limited to available source and the incremental patches. Windows Native AOT, native codec execution, real cameras, and prolonged operation still require validation. Do not remove an existing decoder or FFmpeg CLI until the equivalent coverage is demonstrated.

@@ -1,5 +1,7 @@
 # AMF, Vulkan Video and comparable QR throughput (12.2.30)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 - AMF is offered on AMD adapters only. `h264_amf` / `hevc_amf` use an AMF device derived from the selected D3D11 device, not a default AMF device. Hardware output must remain AMF surfaces. Vulkan uses native `h264` / `hevc` with the Vulkan hardware configuration. Both use the existing serialized FFmpeg transfer path; no custom asynchronous readback or software fallback is claimed.
 - Vulkan mapping uses the DXGI adapter LUID, a temporary Vulkan 1.3 instance, `vkGetPhysicalDeviceProperties2` and `VkPhysicalDeviceIDProperties`. The created FFmpeg device's actual physical LUID is checked again before binding. No guessed vendor indices, name matching, CPU Vulkan devices or ambiguous matches. No Vulkan SDK installation is required to build the native bridge. Runtime/driver support, video extensions and format support remain subject to live verification.
 - Registration alone is not proof of decoding. Both routes use the existing compatibility gate, live frame validation, selection and diagnostic policy. The compatibility cache revision is bumped.

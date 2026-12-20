@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using Avalonia.Threading;
 using KeePassXCCardPrint.Models;
+using KeePassXCCardPrint.Rendering;
 using KeePassXCCardPrint.Services;
 
 namespace KeePassXCCardPrint.ViewModels;
@@ -554,13 +555,44 @@ public sealed partial class ShellViewModel
         UpdateMappingStatus();
     }
     private FieldRule GetRule(string key) => _map.TryGetValue(key,out var r) ? r : FieldMappingDefaults.Infer(key);
-    private VaultRecord? CurrentMappingRecord() => VaultRecords.FirstOrDefault(r=>r.Selected) ?? VaultRecords.FirstOrDefault(r=>r.Visible);
+    private Guid? _mappingRecordId;
+
+    private VaultRecord? CurrentMappingRecord()
+    {
+        var card = MappingScopeCurrent && (uint)_cardIndex < (uint)_cardParts.Count
+            ? _cardParts[_cardIndex] : null;
+        bool back = TemplatePreviewForced ? _templatePreviewMode?.Id == "back" : _backSide;
+        return ResolveMappingRecord(VaultRecords, card, back);
+    }
+
+    internal static VaultRecord? ResolveMappingRecord(IEnumerable<VaultRecord> records, PhysicalCard? card, bool back)
+    {
+        // Rendered parts are snapshots. Only use their identity while the selection is changing.
+        var part = back ? card?.Continuation ?? card?.Front : card?.Front;
+        VaultRecord? selected = null, visible = null;
+        foreach (var record in records)
+        {
+            if (record.Visible) visible ??= record;
+            if (!record.Selected) continue;
+            if (part is null || record.Uuid == part.Record.Uuid) return record;
+            selected ??= record;
+        }
+        return selected ?? visible;
+    }
+
+    private void SyncCurrentMappingRecord()
+    {
+        if (!MappingScopeCurrent || !_mappingInitialized || _mappingLoadingEditor) return;
+        if (CurrentMappingRecord()?.Uuid != _mappingRecordId) RebuildMapping();
+    }
+
     public void RebuildMapping()
     {
         if(MappingEditor is null)return;
         var old=_selectedMappingRow?.Field;
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"GROUP","USERNAME","PASSWORD","URL","NOTES"};
         var record=MappingScopeCurrent ? CurrentMappingRecord(): null;
+        _mappingRecordId = record?.Uuid;
         if(record is not null)
         {
             names.Clear(); names.Add("GROUP");
@@ -590,7 +622,8 @@ public sealed partial class ShellViewModel
             .Where(x=>record is null || x.Rule.Visibility!="hidden" || PasskeyExport.IsPasskeyAttribute(x.Name))
             .OrderBy(x=>FieldMappingDefaults.SectionRank(x.Rule.Section))
             .ThenBy(x=>x.Rule.Order).ThenBy(x=>x.Name,StringComparer.OrdinalIgnoreCase).ToList();
-        _selectedMappingRow=null;
+        if (list.Count == 0) SelectedMappingRow = null;
+        else _selectedMappingRow = null;
         FieldRows.Clear();
         int position=0;
         foreach(var x in list)
@@ -644,8 +677,7 @@ public sealed partial class ShellViewModel
     private void UpdateUrlPreviewStatus()
     {
         if (MappingEditor is null) return;
-        var record = VaultRecords.FirstOrDefault(x => x.Selected) ??
-                     VaultRecords.FirstOrDefault(x => x.Visible);
+        var record = CurrentMappingRecord();
         var rule = GetRule("URL");
         MappingEditor.SetUrlPreviewStatus(UrlSourceSelector.ExplainForMapping(record,
             rule.UrlSource, rule.Visibility, _appearance.PrintUrl,

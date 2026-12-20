@@ -42,6 +42,13 @@ labels, ordering and rendering rules. The global print restrictions below the ma
 editor take precedence over per-field rules. Field captions are user-defined values;
 changing the UI language does not translate them automatically.
 
+Enable **Selected entry fields in mapping order** and step through cards in the actual
+preview. The list follows the displayed entry in mapping order. A reverse
+belonging to another entry shows its fields. A decorative back keeps the front
+entry. The selected field stays selected when available, otherwise the first
+available field is selected. Disable this filter to see all known fields.
+**All columns (detailed table)** changes the table detail independently of this filter.
+
 ## 4. Design the front and reverse
 
 Select a template at the top. Create an editable personal copy of a built-in template;
@@ -85,7 +92,29 @@ with GDI raster fallback under the application's supported failure rules.
 PDF and raster exports contain sensitive information and should be handled
 like plaintext secret documents.
 
-## 7. Protect the output
+## 7. Print and recover archive cards
+
+1. Choose **Ordinary** for readable cards, **Archive** for machine-readable DATA
+   fragments or **All** for both. Select the source fields deliberately. A full
+   archive can include values hidden by the ordinary template.
+2. Choose encryption and keep the separate recovery password safe. Anonymizing
+   an archive does not hide the ordinary cards in a combined job.
+3. Prepare the archive. Check both sides and every fragment number. A decorative
+   reverse can carry a DATA label without containing a QR code.
+4. In the scanner, open **Archive** to review the DATA fragments collected from
+   images, PDF pages or a camera. Complete the intended revision, authenticate
+   it as required, review the fields and resolve group or icon conflicts.
+5. Export to a **new KDBX** and verify it in KeePassXC before ending the session.
+   Keep the original backup. The recovery session exists only in memory.
+
+## 8. Check print status
+
+Tracking can write results into the source KDBX. Back up the database before
+printing and avoid simultaneous changes. A successful submission to a printer
+does not confirm physical output. If the footer reports a pending save, check
+the database and retry the save before deciding whether to print again.
+
+## 9. Protect the output
 
 - Keep printed cards out of sight and store them securely.
 - Retrieve printouts immediately; do not assume the operating system or

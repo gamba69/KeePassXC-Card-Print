@@ -1,5 +1,7 @@
 # 12.7.24 — Deep audit before the transport upgrade
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 ## Scope and evidence
 
 Reviewed the available 12.7.17–12.7.23 patch chain, reconstructed affected source files, upstream 12.7.16 reference code, Roadmap 2.0 §5.3, Technical Design 3.0 §19 and TZ 4.0 §40. The user reported that RELEASE 12.7.23 succeeded. No complete current checkout, Windows runtime, .NET SDK or hardware was available for this review. A context-application check is not a complete repository build or a test execution. The new regression cases require execution on Windows. This document is an engineering handoff, not an unconditional acceptance certificate.

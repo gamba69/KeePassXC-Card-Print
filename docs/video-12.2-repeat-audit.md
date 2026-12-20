@@ -1,5 +1,7 @@
 # Repeat video source review — 12.2.42
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 Base: 12.2.41 corrective patch applied to source at GitHub commit `4cca85ded905b4f0b2a3571c2cb14b90a636cfd6` (12.2.40). No remote changes. Review of the cited source and patch is not a successful Native AOT build or physical hardware acceptance.
 
 ## Findings and fixes

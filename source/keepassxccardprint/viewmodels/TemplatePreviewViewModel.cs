@@ -168,6 +168,7 @@ public sealed partial class ShellViewModel
         : _templatePreviewDemo ? TemplateEditorLayout.L(_settings.Language,"Демо","Демо","Demo") : "";
     private void NotifyTemplatePreview()
     {
+        SyncCurrentMappingRecord();
         _templateHoverRegion=null;
         NotifyTemplateHighlight();
         NotifyPreviewPrerequisites();

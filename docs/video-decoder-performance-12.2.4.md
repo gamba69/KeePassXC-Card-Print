@@ -1,5 +1,7 @@
 # Live decoder performance (12.2.4)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 The decoder inventory is a compatibility check. Its 640 × 368 synthetic
 fixture does not certify real-time performance at 1080p, 4K or any other size.
 Live stream diagnostics now show a separate observation for the active

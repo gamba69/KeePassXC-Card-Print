@@ -28,6 +28,19 @@ are omitted too. Entries with no printable values produce no cards. Long
 secrets, recovery codes and TOTP fields receive dedicated layout handling. Compact fractional gaps avoid
 ordinary full-space characters in grouped secrets.
 
+Enable **Selected entry fields in mapping order** and step through cards in the actual
+preview. The list follows the displayed entry in mapping order. A reverse
+belonging to another entry shows its fields. A decorative back keeps the front
+entry. The selected field stays selected when available, otherwise the first
+available field is selected. Disable this filter to see all known fields.
+**All columns (detailed table)** changes the table detail independently of this filter.
+
+The URL example follows the same entry. Group spacing is a fraction of a space
+in the selected font. For example, 0.65 uses 65% of its advance. Field overrides
+take precedence. Existing hyphens in UUIDs and BitLocker keys stay at the end
+of the preceding line when wrapping between groups. For TOTP with both text
+and QR, check the field's left/right placement before changing the template.
+
 The global print restrictions below the mapping editor apply to every entry.
 A prohibited field cannot be printed even if its individual mapping rule allows it.
 If allowed globally, the per-field rule decides its visibility and formatting.
@@ -98,6 +111,13 @@ can be enabled temporarily for troubleshooting; they are not a substitute for
 measuring printed output.
 
 For release validation, see the [template editor regression checklist](template-editor-validation.md).
+
+## Archive and tracking
+
+Use the [archive printing guide](kpc-1-printing.md) for content selection and
+[scanner guide](scanner.md) for recovery. Review [output tracking](kpc-output-tracking.md)
+before changing the source file. [Clear print data](kpc-print-management.md)
+affects the database and is separate from resetting application settings.
 
 ## Handling printed cards
 

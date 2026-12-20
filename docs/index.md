@@ -16,6 +16,8 @@ permalink: /
 
 # Turn KeePassXC entries into print-ready cards
 
+**Version 13.1.10 · Windows x64 · .NET 10 Native AOT**
+
 Prepare compact, readable cards for secure physical storage, with precise
 front-and-back control, a live preview and printer-aware output.
 
@@ -52,6 +54,10 @@ front-and-back control, a live preview and printer-aware output.
 | Area | What is available |
 | --- | --- |
 | Database | Local `.kdbx` reading, optional key file and supported YubiKey challenge-response |
+| Archive | KPC-1 DATA cards, optional encryption and recovery to a new KDBX |
+| Scanner | Images, PDFs, local and network cameras, QR results and archive sessions |
+| Tracking | Print results and archive revisions stored in the source database |
+| Configuration | Optional cloud sync and connection diagnostics |
 | Layout | Front and reverse templates, field mapping, font choices and custom labels |
 | Secrets | TOTP QR codes and recovery-code columns with print checkboxes |
 | Paper | A3, A4, A5, A6, Letter and Legal; selectable physical card positions |

@@ -17,6 +17,14 @@ Thank you for helping improve KeePassXC Card Print.
   UI. Keep the single application version in the project file.
 - Preserve `[PASS]` and `[FAIL]` per assertion in all automated tests.
 
+## Documentation for every patch
+
+Increment the project version, update README and the Pages overview, and prepend
+the dated changelog entry. Review all current guides against the source, including
+security, configuration, build and recovery behavior. Check links and any changes
+to dependency notices. Preserve versioned audits and protocol identifiers.
+The build checks version consistency. Content review remains a separate step.
+
 ## Before submitting a change
 
 Run `build.bat` on a supported Windows build machine. GitHub Actions also

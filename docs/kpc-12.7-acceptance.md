@@ -1,5 +1,7 @@
 # KPC 12.7 acceptance review — 12.7.23
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 ## Scope and evidence
 
 Static review against Roadmap 2.0 section 5.3 (M01–M15), Technical Design 3.0 and TZ 4.0, using the read-only upstream 12.7.16 source and the local patch chain through 12.7.22. The user reported successful Managed Regression for 12.7.22 and successful RELEASE for 12.7.20. The full Windows application and hardware were not executed during this review. This is a release candidate, not a signed-off acceptance report.

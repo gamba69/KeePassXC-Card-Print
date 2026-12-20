@@ -1,5 +1,7 @@
 # Independent KeePassXC compatibility gate (12.3.5)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 This is a test-only dependency. The product and its ordinary UI continue to use
 KeePassXC.Kdbx via NuGet. No CLI binary, XML exporter or external process is
 added to the product. The full build and GitHub Actions already run Regression

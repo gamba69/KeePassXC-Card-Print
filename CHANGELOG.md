@@ -1,5 +1,13 @@
 # Changelog
 
+## [13.1.10] - 2026-12-20
+
+- Update the README, site, workflow and technical guides for archive printing and recovery, print tracking, scanner operation, mapping and privacy. Check documentation versions against the project before building.
+
+## [13.1.9] - 2026-12-20
+
+- Keep the current-entry mapping list and URL preview in sync with card navigation and duplex sides. Retain the selected field when available.
+
 ## [13.1.8] - 2026-12-19
 
 - Render the card and safe in the preview selector and its menu using FluentIcon Payment and Vault. Remove the temporary geometry bindings and retain the existing build checks.

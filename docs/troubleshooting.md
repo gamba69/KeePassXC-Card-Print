@@ -56,3 +56,17 @@ Use the About tab's safe copy feature and supply the first `[FAIL]` line,
 Windows version, display scale, the problem's steps to reproduce and the
 selected output mode. Redact all paths, account names, device serials,
 credentials and generated cards. Never upload a real KDBX database.
+
+## Field list does not follow the card
+
+Use Actual preview, select two entries with different fields and enable the
+current-entry filter in Template → Field mapping. Step between entries in
+single-card view. Several parts of the same entry share a field list. Hidden
+fields are omitted. All columns affects table detail, not entry selection.
+
+## Archive recovery is incomplete
+
+Check both sides for actual QR symbols and compare the entry, revision and
+missing fragment numbers. Do not mix reprints from different revisions.
+See [recovery](scanner.md#recover-an-archive). If only print status is missing,
+check [pending writes](kpc-output-tracking.md) before printing again.

@@ -88,6 +88,21 @@ $sourceVersion = $versionMatch.Groups[1].Value.Trim()
 Write-Host "BUILD SOURCE: $sourceVersion" -ForegroundColor Cyan
 Write-Host "SOURCE ROOT: $root" -ForegroundColor Cyan
 if ($sourceVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid application version.' }
+# Check the version published in the package, on Pages and in release history.
+foreach ($docPath in @('README.md', 'docs/index.md', 'CHANGELOG.md')) {
+    $docText = Get-Content -LiteralPath (Join-Path $root $docPath) -Raw -Encoding UTF8
+    if ($docPath -eq 'CHANGELOG.md') {
+        $docPattern = '(?m)^## \[([^\]\r\n]+)\]'
+    } else {
+        $docPattern = '(?m)^\*\*Version ([0-9.]+) '
+    }
+    $docVersion = [regex]::Match($docText, $docPattern).Groups[1].Value
+    if ($docVersion -ne $sourceVersion) {
+        throw "DOCUMENTATION VERSION: $docPath must show $sourceVersion (found '$docVersion')."
+    }
+}
+Write-Host '[PASS] README, Pages and changelog match the project version.' -ForegroundColor Green
+
 # Build contract checks for the current source tree.
 $programText = Get-Content -LiteralPath (Join-Path $sourceRoot 'platforms\windows\Program.cs') -Raw -Encoding UTF8
 $xpsCanvasText = Get-Content -LiteralPath (Join-Path $root 'source\keepassxccardprint\platforms\windows\printing\XpsCardCanvas.cs') -Raw -Encoding UTF8

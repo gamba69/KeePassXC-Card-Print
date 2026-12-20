@@ -1,4 +1,4 @@
-# FFmpeg runtime licensing (12.2.37)
+# FFmpeg runtime licensing
 
 Card Print source remains MIT. The independently managed Windows x64 FFmpeg component is downloaded directly from FFmpeg-Builds. The recommended upstream distribution is LGPL Shared `n9.1-7-gb19b76de55` from the monthly release `autobuild-2026-11-30-12-45`; its exact archive digest is recorded in `FfmpegBuild.Recommended`. The user may explicitly select another compatible dated LGPL Shared stable-branch asset. There is no self-built FFmpeg, component mirror, or bundled FFmpeg in the application ZIP.
 

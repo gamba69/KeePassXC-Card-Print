@@ -1,5 +1,7 @@
 # NVIDIA and QSV device paths (12.2.24)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 - `cuda`: generic `h264`/`hevc` with CUDA hardware acceleration (NVDEC).
 - `cuvid`: `h264_cuvid`/`hevc_cuvid`, same CUDA device type but different decoder.
 - `qsv`: unchanged saved ID, derived from an Intel D3D11 device.

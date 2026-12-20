@@ -1,4 +1,4 @@
-# Print tracking management (12.7.22)
+# Print tracking management
 
 - The current compact KDBX state is the only real tracking authority. The former root-UUID JSON file is read solely for explicit import. Import requires an authenticated open, user ownership confirmation, at least one matching live entry, no pending slot, and no identity conflict. Existing ordinary facts win; counts, dates, and verification are not invented. A verified migration marker prevents automatic repetition. Old files remain available for manual recovery and are not automatically deleted across root-identical clones.
 - Settings shows persisted encoded bytes and counts of the effective state (including pending). Retry, accept a checkpoint, discard an unresolved operation, and clear are explicit controls. Accept is limited to a durable observed-output checkpoint; a reservation alone is never proof. Discard of a reserved operation retains any earlier Ready delta. The exact protected slot and authenticated database binding are checked. No action repeats printing. If a replacement left an inflight backup, preserve it and require manual inspection/recovery, not silent deletion or rollback.

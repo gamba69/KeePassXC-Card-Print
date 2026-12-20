@@ -1,5 +1,7 @@
 # KPC-META/1 compact state — 12.7.0 development candidate
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 Baseline `25b685f716011386e51a282cde63d7c2c425a092`. Dependency: KeePassXC.Kdbx 0.5.1, `f9cb52071baa5e7ab0bdb50bd9872ff9ef0ba2fc`.
 
 This candidate implements the compact state codec, pure state mutations and verified encrypted candidate preparation. It is **not the complete 12.7 release** and is not connected to the active print ledger. Do not activate the store on a real database until the complete 12.7 writer, pending/retry, ownership, identity, migration/clear, localization and regression gate have been implemented and qualified. The old experimental store remains only to validate and explicitly convert its format. No source replacement is performed by this patch.

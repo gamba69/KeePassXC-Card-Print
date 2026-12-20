@@ -1,8 +1,8 @@
-# KPC-1 archive printing (12.6)
+# KPC-1 archive printing
 
-Requires the archive core in 12.5.1. Select records, switch the print representation to Archive or All, and explicitly prepare the job. The selection is made from the detached KDBX source, not formatted print text. Full record, printed fields (with ambiguous source mapping refused), or selected original names are supported. History, attachments and custom icons are opt-in. Encryption is optional, with a separate recovery password; anonymization requires encryption and never hides ordinary cards in All mode. The job is RAM-only. New preparation creates new revisions. Preview navigation, PDF and printing reuse its matrices and Card IDs. Closing the vault or changing selected records/representation discards it. No permanent archive identity registry, manifest, recovery session, or parity is implemented in this phase.
+Select records, switch the print representation to Archive or All, and explicitly prepare the job. The selection is made from the detached KDBX source, not formatted print text. Full record, printed fields (with ambiguous source mapping refused), or selected original names are supported. History, attachments and custom icons are opt-in. Encryption is optional, with a separate recovery password; anonymization requires encryption and never hides ordinary cards in All mode. The job is RAM-only. New preparation creates new revisions. Preview navigation, PDF and printing reuse its matrices and Card IDs. Closing the vault or changing selected records/representation discards it. Archive identities and output status are tracked separately in the KDBX. See [recovery](scanner.md#recover-an-archive) for the DATA workflow.
 
-## Unified card template (12.6.19)
+## Unified card template
 
 Both card types use the same physical dimensions, margins, header, footer,
 frame, background, fonts, palette and sheet settings. Archive-specific controls
@@ -12,9 +12,13 @@ and caption area before fragmentation. Mandatory DATA and side identifiers
 remain visible independently of optional header/footer controls. The QR quiet
 zone and mandatory caption strip remain white with black ink.
 
-Use the existing DEMO data source and prepare an actual archive job; there is
-no separate synthetic archive preview. An existing job keeps its dimensions,
-matrices and identifiers. Prepare a new archive to apply template changes.
+Use the synthetic archive sample in the template editor to check the design.
+Switch to actual preview and prepare the selected entries before output.
+Verify each DATA face and the fragment number within its entry. A decorative
+back can retain the DATA badge without adding a fragment. A blank back stays
+blank. Inspect the revised sheet layout after changing duplex or pairing.
+The database root is omitted from displayed group paths only.
+
 Anonymization suppresses original titles, groups, icons and optional captions.
 Protected or excluded optional field values are not printed. Old template
 archive-only geometry and style keys are ignored in favor of common settings.
@@ -34,7 +38,7 @@ At 50 mm including the four-module quiet zone, ECC Q:
 
 Smaller symbols reduce the maximum QR version and capacity; the module floor cannot be bypassed. All limits are provisional pending physical tests. Application QR profiles are a separate global minimum module size; an existing mapping's stricter rule wins. Existing profiles default to legacy template behavior (no new minimum), so old templates retain their prior geometry. The same five levels are available explicitly. Application codes are never fragmented. A layout which cannot fit an unsplit code fails. ECC remains the field's setting.
 
-Each DATA packet is 108 bytes of overhead plus one nonempty contiguous envelope fragment. The balanced fragment algorithm in the technical design minimizes fragment count and then maximum fragment length. One QR per physical face. Different records can share opposite faces only if the one-record-per-card option is off. Single-sided jobs never contain a reverse. Duplex archive jobs must use both faces of the same sheet, not sequential simplex printing. Archival cards use black/white vector runs, not a textual representation of packet bytes. Both card types always use the same template dimensions and physical sheet grid. Archive cards are not marked as ordinary printed record parts; archive history is only a submission indication, not proof of completeness. Permanent archive tracking remains a later phase.
+Each DATA packet is 108 bytes of overhead plus one nonempty contiguous envelope fragment. The balanced fragment algorithm in the technical design minimizes fragment count and then maximum fragment length. One QR per physical face. Different records can share opposite faces only if the one-record-per-card option is off. Single-sided jobs never contain a reverse. Duplex archive jobs must use both faces of the same sheet, not sequential simplex printing. Archival cards use black/white vector runs, not a textual representation of packet bytes. Both card types always use the same template dimensions and physical sheet grid. Archive cards are not marked as ordinary printed record parts; the [tracking session](kpc-output-tracking.md) records archive revisions and physical sides. Inspect the paper to confirm output. Use a separate recovery test to verify completeness.
 
 ## Calibration
 

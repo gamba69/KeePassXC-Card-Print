@@ -51,3 +51,16 @@ PDF export is vector where the configured renderer supports it. Raster export
 uses the requested resolution. Both forms can contain plaintext secrets.
 Export destinations are chosen by the user; do not upload exported documents
 to issue trackers, analytics systems or untrusted cloud services.
+
+## Ordinary and archive output
+
+The card and safe icons distinguish ordinary and archive cards. **All**
+includes both. A sheet may contain several entries. Inspect each physical
+side before output, especially when pairing different records. A DATA badge
+alone does not identify a scannable face. See [archive preparation](kpc-1-printing.md).
+
+Preview and calibration do not count as output. A closed export, a spooler
+submission and a physically confirmed card are distinct results. If a metadata
+write is pending, [retry the save](kpc-output-tracking.md) without resubmitting
+the job. Review [print history and cleanup](kpc-print-management.md) before
+clearing any results.

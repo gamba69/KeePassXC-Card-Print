@@ -9,16 +9,20 @@ and the user's operational practices.
 
 ## KDBX access
 
-Card Print opens source databases read-only through the published
-`KeePassXC.Kdbx` package. The package owns KDBX parsing, authentication, key-file
-handling, resource limits and composite-key derivation. Hardware challenge
-responses are passed in memory via its public provider interface; the host
-handles the device transport. No temporary key files or private library fields
-are used. The caller-owned composite key and database snapshot are disposed
-once the existing print projection is built. Managed strings and printed
-material cannot be guaranteed erased. The application does not save the source
-database. See the library's [security policy](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.4.5/SECURITY.md)
-for the limits of its development release and interoperability evidence.
+Card Print uses the published KeePassXC.Kdbx package for authenticated database
+access. The host handles hardware challenge-response. An interactive tracking
+session retains the composite key until the session closes and active operations
+release it. Managed strings and external buffers cannot be guaranteed erased.
+
+Opening and previewing do not record output. Print tracking, archive identity
+allocation, migration and clearing print data can **write to the source KDBX**.
+Back up the database and avoid concurrent writers. Inspect uncertain writes
+before retrying. See [output tracking](docs/kpc-output-tracking.md) and
+[print data management](docs/kpc-print-management.md).
+
+KPC-1 DATA recovery exports a separate new database. Protect unencrypted
+archive codes as plaintext. Keep the recovery password apart from the cards.
+See the [library security policy](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.5.3/SECURITY.md).
 
 ## Protecting sensitive data
 

@@ -8,7 +8,7 @@ redistributors must review all applicable upstream licenses and notices.
 
 The project currently declares Avalonia, Avalonia Desktop/Win32/Skia/HarfBuzz,
 Avalonia Fluent theme, SkiaSharp, HarfBuzzSharp, FluentIcons.Avalonia,
-KeePassXC.Kdbx (MIT), Yubico.YubiKey SDK, QRCoder, ZXing.Net (Apache-2.0), FlashCap
+KeePassXC.Kdbx (MIT), KeePassXC.CloudTransport, Yubico.YubiKey SDK, QRCoder, ZXing.Net (Apache-2.0), FlashCap
 and bblanchon.PDFium.Win32 (PDFium and bundled third-party components).
 The exact NuGet package versions are generated into the About tab from the project references.
 Find upstream package license information and redistribution requirements in
@@ -22,8 +22,8 @@ its existing cryptographic dependency and the explicitly pinned KPC Argon2id
 provider. Consult the [Bouncy Castle C# license](https://www.bouncycastle.org/licence.html)
 and the package's notices. System.Formats.Cbor implements the CBOR encoding;
 its existing dependency and upstream license are unchanged.
-See [KeePassXC-Kdbx 0.5.0](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.5.0)
-and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.5.0/LICENSE).
+See [KeePassXC-Kdbx 0.5.3](https://github.com/gamba69/KeePassXC-Kdbx/tree/0.5.3)
+and [license](https://github.com/gamba69/KeePassXC-Kdbx/blob/0.5.3/LICENSE).
 
 <details>
 <summary>KeePassXC.Kdbx MIT license</summary>

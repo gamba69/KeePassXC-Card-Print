@@ -4,7 +4,7 @@
 
 ![KeePassXC Card Print — editor and printed-card collage](docs/images/hero-collage.png)
 
-**Version 10.1.3 · Windows x64 · .NET 10 Native AOT**
+**Version 13.1.10 · Windows x64 · .NET 10 Native AOT**
 
 KeePassXC Card Print is a portable desktop application for preparing and printing
 compact account-information cards from a KeePassXC-compatible KDBX database.
@@ -17,12 +17,23 @@ an official KeePassXC project**.
 > recovery codes, and other sensitive account data. Use a trusted local
 > computer and printer. Keep printed cards, exported PDFs, and backups secure.
 
+**Before printing** — Print tracking can update the source KDBX. Keep a backup
+and avoid concurrent edits. Archive QR codes can contain more data than the
+visible card. Use archive encryption and keep the recovery password separately.
+
 ## Features
 
 - Open local KDBX databases with a master password, optional key file and
   supported YubiKey HMAC-SHA1 challenge-response flow.
+- Choose ordinary cards, KPC-1 archive cards or both. Inspect each DATA face
+  and its fragment number before printing.
+- Scan QR codes from images, PDF pages or cameras. Assemble DATA fragments in
+  memory, review recovered entries and export a new KDBX file.
+- Synchronize settings through a configured cloud provider and use connection
+  diagnostics to investigate failures. Configuration sync does not back up the vault.
 - Select individual entries for printing, use quick filters and track printed
-  card status. No entry is shown in the preview when no entries are selected.
+  card status. Actual output requires a selection. Template samples are for design only.
+- Follow the current preview entry in the field list or show all known fields.
 - Map data fields and configure labels, spacing, grouping, typography,
   checkboxes, URL handling, phone-number formatting, icons, QR codes and notes.
 - Use the unified **Template** tab to configure mapping, appearance and both card sides.
@@ -167,7 +178,7 @@ registry.
 Passwords, TOTP values and KDBX database contents are not intentionally saved
 in application configuration. However, if explicitly enabled, saved settings
 can include **paths** to the KDBX database and key file, hashed selection IDs,
-printer names, entry UUIDs and print history. Do not treat a settings backup as
+printer names and entry UUIDs. Older backups may also contain print history. Do not treat a settings backup as
 anonymous. See [Configuration](docs/configuration.md) and
 [Security](SECURITY.md).
 
@@ -180,6 +191,8 @@ storage switch for a controlled transfer.
 | Topic | Documentation |
 | --- | --- |
 | Preparing the application | [Building and portable distribution](docs/building.md) |
+| Archive cards | [Prepare and print](docs/kpc-1-printing.md) · [Scan and recover](docs/scanner.md) |
+| Print data | [Output tracking](docs/kpc-output-tracking.md) · [History and cleanup](docs/kpc-print-management.md) |
 | Daily use | [Card design and workflow](docs/usage.md) |
 | Public documentation | [GitHub Pages home](docs/index.md), [User guide](docs/guide.md), [Gallery](docs/gallery.md), [Privacy](docs/privacy.md) |
 | Front/back and printing | [Printing, duplex, calibration and exports](docs/printing.md) |

@@ -1,5 +1,7 @@
 # KDBX archive recovery writer (12.3.4)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 The internal `KdbxArchiveWriter.Write` operation accepts a detached
 `ArchiveDatabase`, an explicit new nonempty password, a new `.kdbx` path,
 optional cancellation and a structural progress observer. It is a service for

@@ -1,5 +1,7 @@
 # Hardware interface registry (12.2.21)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 This change establishes the extension boundary, not new hardware decoders.
 CPU and D3D11VA remain the only runnable paths. The installed pinned FFmpeg
 runtime and its ABI, transport, queue, pixel conversion and scanner paths

@@ -1,6 +1,6 @@
 # Testing and build contracts
 
-## Stage 0: independent test hosts
+## Independent test hosts
 
 See [`tests/`](../tests/README.md). Full release and clean builds run the
 headless [`Regression`](../tests/regression/README.md) in managed and Native AOT
@@ -68,3 +68,14 @@ printer/GUI evaluation.
 Do not weaken assertions to obtain a green build. Fix the tested contract or
 update an assertion when the intended behaviour intentionally changes. Tests
 must not log genuine passwords, user paths, KDBX contents or TOTP values.
+
+## Documentation and preview regression checks
+
+- Run the build preflight on the source tree. In a disposable copy, change only
+  the README version and confirm that the build stops at the documentation check.
+  Repeat separately for the Pages overview and the first changelog release.
+- Use two synthetic records with different extra fields. Verify next, previous,
+  duplex partners, decorative backs, the URL example and the all-fields scope.
+- Check grouped text, a wrapped BitLocker key and TOTP text beside a QR on both
+  sides. Compare preview and PDF. Scan a synthetic DATA set and reopen the new
+  KDBX. See [scanner verification](scanner.md#verify-with-synthetic-data).

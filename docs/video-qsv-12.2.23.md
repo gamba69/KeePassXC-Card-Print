@@ -1,5 +1,7 @@
 # Intel QSV live decoding (12.2.23)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 QSV is an additional configuration of the existing live scanner, not a
 transport or a replacement for D3D11VA. It uses the pinned FFmpeg runtime's
 `h264_qsv` and `hevc_qsv` decoders. Only Intel DXGI adapters are enumerated.

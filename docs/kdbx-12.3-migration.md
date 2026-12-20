@@ -1,5 +1,7 @@
 # KDBX dependency migration (12.3.0)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 Card Print uses `KeePassXC.Kdbx` 0.4.5 from NuGet.org, not a source copy or a
 local package feed. The existing print projection, database selection, mapping,
 preview and scanner are unchanged. Source databases are opened read-only.

@@ -881,6 +881,7 @@ public sealed partial class ShellViewModel
     }
     private void NotifyCardPreview()
     {
+        SyncCurrentMappingRecord();
         _templateHoverRegion=null;
         NotifyTemplateHighlight();
         foreach(var name in new[]{nameof(PreviewCardCount),nameof(PreviewFaceLabel),nameof(PreviewEmpty),

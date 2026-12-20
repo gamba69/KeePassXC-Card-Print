@@ -136,6 +136,10 @@ A separate compile-time dependency manifest derives package versions from
 `PackageReference` declarations. Windows-specific package declarations are
 kept in `platforms/windows/windows-packages.props`.
 
+The build compares the README and Pages version lines and the first changelog
+release with that project value before compilation. Follow the
+[release checklist](releasing.md) for every patch, including documentation fixes.
+
 Do not add version numbers to application
 source files or XAML titles. Platform folders and all other repository folders
 use lowercase names; source filenames and class names retain their natural

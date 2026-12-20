@@ -1,5 +1,7 @@
 # KPC metadata commit foundation (12.7.10)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 Baseline: 12.7.9 / 37391ec3e2820c33e5867f4ba859d2ec459e4434.
 
 The read-only KDBX projection distinguishes absent metadata from invalid or

@@ -1,3 +1,5 @@
+using KeePassXCCardPrint.Models;
+using KeePassXCCardPrint.Rendering;
 using KeePassXCCardPrint.Services;
 
 namespace KeePassXCCardPrint.ViewModels;
@@ -18,6 +20,26 @@ public static class MappingSelfTests
         }
         try
         {
+            {
+                var firstRecord = new VaultRecord { Uuid = Guid.NewGuid(), Selected = true, Visible = true };
+                var nextRecord = new VaultRecord { Uuid = Guid.NewGuid(), Selected = true, Visible = false };
+                var records = new[] { firstRecord, nextRecord };
+                var frontPart = new CardPart(new VaultRecord { Uuid = nextRecord.Uuid }, [], 1, 1);
+                var backPart = new CardPart(new VaultRecord { Uuid = firstRecord.Uuid }, [], 1, 1);
+                var card = new PhysicalCard(frontPart, backPart);
+                Check(ShellViewModel.ResolveMappingRecord(records, card, false) == nextRecord,
+                    "preview front resolves the live record instead of the first checked row");
+                Check(ShellViewModel.ResolveMappingRecord(records, card, true) == firstRecord,
+                    "duplex back follows the paired record");
+                Check(ShellViewModel.ResolveMappingRecord(records, new PhysicalCard(frontPart, null), true) == nextRecord,
+                    "decorative back keeps the front record");
+                nextRecord.Selected = false;
+                Check(ShellViewModel.ResolveMappingRecord(records, card, false) == firstRecord,
+                    "stale preview falls back to the remaining selection");
+                firstRecord.Selected = false;
+                Check(ShellViewModel.ResolveMappingRecord(records, null, false) == firstRecord,
+                    "empty selection falls back to a visible record");
+            }
             var rule=FieldMappingDefaults.Infer("PASSWORD");
             var editor=new MappingEditor("ru");
             editor.Load("PASSWORD",rule);

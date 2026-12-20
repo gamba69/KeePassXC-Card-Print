@@ -1,4 +1,4 @@
-# Print output tracking (12.7.18)
+# Print output tracking
 
 The existing local optimistic writer is used, with its documented race and
 local NTFS limitations. Opening/preview and calibration do not create a print

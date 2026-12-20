@@ -1,5 +1,7 @@
 # 12.2.37 video acceptance checklist
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 The following is a test plan, not a record of completed hardware tests. Use the published Windows x64 Native AOT build with its matching native bridge. Do not treat registration or a successful device creation as proof of actual decoding.
 
 ## Build and fixtures

@@ -1,4 +1,4 @@
-# KPC freshness (12.7.21)
+# KPC freshness
 
 Freshness is independent of evidence of physical output. A current source does
 not mean that a card exists. Comparison refers to the authenticated open

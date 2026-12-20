@@ -1,5 +1,7 @@
 # D3D12VA, DXVA2 and CUDA driver diagnostics (12.2.25)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 ## Live decoder paths
 
 - D3D12VA: native `h264` / `hevc` decoders, `d3d12va` device type and `d3d12` hardware pixel format. The pinned FFmpeg uses the DXGI ordinal and requires a D3D12 feature-level 12_0 device. Device creation alone does not prove video decode support.

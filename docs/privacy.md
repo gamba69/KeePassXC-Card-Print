@@ -35,12 +35,25 @@ operated by this project.
 Depending on the selected settings, local application data can include
 file paths to KDBX databases and key files, per-database selection identifiers,
 entry UUIDs, custom mapping labels, templates, printer names, calibration and
-print history. The application does not intentionally store decrypted entry
+legacy print history. The application does not intentionally store decrypted entry
 passwords or TOTP values in its configuration files.
 
 Settings can be stored beside the portable application in `data/` or in
 `%LOCALAPPDATA%\keepassxccardprint` on Windows. Settings backups may contain
 the same identifying metadata and must be protected.
+
+## Database writes, cameras and cloud connections
+
+Print results and archive identities can be saved inside the source KDBX.
+Pending updates are protected locally with Windows DPAPI. Clearing print data
+in the database does not erase old backups or external copies. A tracking
+session may hold the composite key in memory while the vault is open.
+
+Network cameras send frames over the configured connection. Use trusted,
+encrypted sources and check the camera's own recording settings. Optional
+configuration sync sends settings to the chosen provider. It is separate from
+vault backup. Archive recovery holds fragments in memory and writes a new
+database on explicit export. Protect unencrypted archive QR codes as secrets.
 
 ## Printing, files and third parties
 

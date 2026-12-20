@@ -1,5 +1,7 @@
 # KPC-META/1 preparation layer (12.6.4)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 This is an intermediate development patch on 12.6.3, not completion of the 12.7 gate.
 The metadata repository is exercised through the regression hosts. Existing print tracking and cloud configuration behaviour remain unchanged; no production source database is updated by this patch.
 

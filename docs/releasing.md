@@ -8,16 +8,24 @@ does **not** publish the release. The only supported binary target for now is
 ## 1. Verify the source version
 
 The sole application version is the `<Version>` in
-`source/keepassxccardprint/KeePassXCCardPrint.csproj`, e.g. `7.1.1`.
-Commit the reviewed code and confirm all required checks have passed.
+`source/keepassxccardprint/KeePassXCCardPrint.csproj`.
+For every patch, increment the final component and synchronize the version
+lines in `README.md` and `docs/index.md` and the first release in `CHANGELOG.md`.
+Review the guides, security policy, dependency notices and package contents.
+Keep historical audit baselines intact. Run the Windows release checks.
 
 ## 2. Create and push the tag manually
 
-Both `vN.N.N` and `N.N.N` are accepted, for example:
+Use three or four numeric components with an optional leading `v`. From the
+reviewed source root in PowerShell, read the version directly from the project.
 
-```sh
-git tag -a v7.1.1 -m "KeePassXC Card Print 7.1.1"
-git push origin v7.1.1
+```powershell
+$project = [xml](Get-Content 'source/keepassxccardprint/KeePassXCCardPrint.csproj' -Raw)
+$version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+$tag = "v$version"
+git tag -a $tag -m "KeePassXC Card Print $version"
+if ($LASTEXITCODE -ne 0) { throw 'Tag creation failed' }
+git push origin $tag
 ```
 
 Alternatively, create the tag in the GitHub web UI. The prefix is optional,
@@ -28,7 +36,7 @@ published version's tag.
 ## 3. Create a draft Release manually
 
 On GitHub, open **Releases** → **Draft a new release**. Choose the **already
-existing exact tag** (`v7.1.1` and `7.1.1` are different tag names), fill in
+existing exact tag** (`vX.Y.Z` and `X.Y.Z` are different tag names), fill in
 the release title and notes, and choose **Save draft**. Do not publish it yet.
 
 ## 4. Run the release workflow manually
@@ -43,8 +51,8 @@ The workflow:
 1. Verifies that the exact tag exists and that its release is still a draft.
 2. Checks out the tagged commit (not the current development branch).
 3. Confirms that the tag version matches the project's version.
-4. Downloads the required .NET SDK, NuGet dependencies and verified portable
-   fonts, compiles the Windows XPS bridge and publishes Native AOT.
+4. Downloads the required .NET SDK and NuGet dependencies, verifies bundled
+   fonts, compiles the Windows XPS and video bridges and publishes Native AOT.
 5. Runs all mandatory pre-AOT and native self-tests. Any failure stops the job.
 6. Produces the portable ZIP and SHA-256 checksum, verifies their contents,
    then attaches **both** files to the existing draft.
@@ -65,7 +73,8 @@ Check the build logs and every `[PASS]`/`[FAIL]` test entry. Download the ZIP
 and verify the checksum locally. In PowerShell:
 
 ```powershell
-$zip = 'KeePassXCCardPrint-7.1.1-win-x64.zip'
+# Use the project version from step 2 in the directory with both downloads.
+$zip = "KeePassXCCardPrint-$version-win-x64.zip"
 $expected = (Get-Content "$zip.sha256" -Raw).Trim().Split(' ')[0]
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ($expected -ne $actual) { throw 'SHA-256 mismatch' }
@@ -84,12 +93,12 @@ Only after the manual acceptance checks, open the draft on GitHub and click
 The release contains two attached files:
 
 ```text
-KeePassXCCardPrint-7.1.1-win-x64.zip
-KeePassXCCardPrint-7.1.1-win-x64.zip.sha256
+KeePassXCCardPrint-<version>-win-x64.zip
+KeePassXCCardPrint-<version>-win-x64.zip.sha256
 ```
 
 The ZIP contains the portable executable, any runtime native DLLs copied by
-`.NET publish`, `KpcXpsBridge.dll`, eight verified variable TTFs, their font
+`.NET publish`, `KpcXpsBridge.dll`, `KpcVideoBridge.dll`, eight verified variable TTFs, their font
 licenses, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `README.md`. The package
 excludes user settings, KDBX data, debug symbols, test logs, source files and
 build caches. The `.sha256` file uses the standard SHA-256 checksum format with

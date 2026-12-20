@@ -29,12 +29,15 @@ files would be overwritten.
 | `domains.json` | Configured authentication-subdomain rules | User-entered presentation rules |
 | `appearance-template-source.json` | Selected personal template filename | Template filename |
 | `templates/*.json` | Personal card designs | User-entered template labels |
-| `print-tracking/*.json` | Per-database entry print state and job history | Entry UUIDs, printer names |
+| `print-tracking/*.json` | Legacy tracking files for explicit migration | Entry UUIDs, printer names |
 | `backups/` | Settings backups when a storage switch replaces target files | May contain all of the above |
 
 Do not commit these files. Their contents are local state rather than product
-source. A fresh 6.2.5 installation starts from its own configuration defaults;
-**there is no automatic import of earlier application formats**.
+source. The current source of print status is compact KPC-META/1 state in the
+KDBX. A protected local pending update may remain when the database is busy.
+Reopen the database or retry a ready update from the footer. Do not delete
+pending state to clear history. Use the [print management controls](kpc-print-management.md).
+Configuration sync excludes legacy tracking files. Older backups may retain them.
 
 ## Safe settings transfer
 

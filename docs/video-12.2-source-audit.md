@@ -1,5 +1,7 @@
 # Video source audit — 12.2.41
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 Base: `4cca85ded905b4f0b2a3571c2cb14b90a636cfd6` (`main`, project version 12.2.40).
 
 This is a source review and corrective patch, **not** a Windows hardware acceptance certificate. The source was inspected from the identified GitHub commit; no changes were written to GitHub. Full checkout/build, runtime execution, driver measurements and long runs are not claimed by this record.

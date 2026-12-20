@@ -19,6 +19,7 @@ resource and runtime validation.
 ```text
 .github/workflows/               Windows CI
 source/keepassxccardprint/
+  archive/                       KPC-1 packets, print plans, recovery sessions and edits
   assets/                        Embedded images and icon frames
   controls/                      Avalonia controls
   models/                        KDBX record view models
@@ -84,6 +85,15 @@ those are not wrapped unnecessarily.
 
 The Windows XPS bridge is strictly a print backend, not a second layout
 engine. Platform calls cannot alter shared card geometry or model selection.
+
+## Archive and configuration boundaries
+
+Ordinary cards use the printable projection. Archive preparation selects original
+fields from the detached source and produces binary DATA faces. The scanner
+separates calibration, ordinary results and DATA. Recovery edits operate on a
+working copy and export a new file. The [tracking writer](kpc-output-tracking.md)
+updates source metadata separately. KeePassXC.CloudTransport handles settings
+sync and connection diagnostics. Read-only diagnostics do not verify writes.
 
 ## Security properties
 

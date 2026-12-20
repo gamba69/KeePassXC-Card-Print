@@ -1,5 +1,7 @@
 # D3D11VA readback validation (12.2.3)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [scanner guide](scanner.md).
+
 Default live path: three CPU-readable staging textures, asynchronous copy,
 nonblocking Map, and one row-wise CPU copy directly into the reusable AVFrame
 pool. Synchronous decoder verification still uses FFmpeg transfer. NV12/P010

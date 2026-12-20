@@ -1,5 +1,7 @@
 # KDBX archive source snapshot (12.3.3)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 The source snapshot is a detached typed model built from the already opened
 `KeePassXC.Kdbx` 0.4.5 database. The existing printable projection (`VaultRecord`)
 is intentionally unchanged; it retains its old normalization, URL selection,

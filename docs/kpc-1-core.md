@@ -1,5 +1,7 @@
 # KPC Archive Protocol 1.0 — core implementation (12.5.0)
 
+> **Historical engineering record.** Versions, limitations and test results below refer to this milestone. For current operation see [archive printing](kpc-1-printing.md), [recovery](scanner.md#recover-an-archive) and [print tracking](kpc-print-management.md).
+
 Implementation baseline: Card Print 12.4.9 (`45d68f4`). Technical Design 1.2
 and TZ 2.2 define the target. This is the **core** profile, not a completed paper
 archive or a final compatibility promise for all service payloads. Printing,
